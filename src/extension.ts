@@ -3,6 +3,7 @@ import { VisualPreparation } from "./rendering/visual-preparation.ts";
 import type { ToolsOptions } from "@earendil-works/pi-coding-agent";
 import { defaultFeatures } from "./extension/features.ts";
 import { COMMUNICATION, installCommunication } from "./extension/communication.ts";
+import { WORKFLOW } from "./extension/workflow.ts";
 import { BUILTIN_TOOL_NAMES, createDiamondTools, wrapWithDiamondRenderer, type BuiltinToolName, type OriginalTool } from "./tools/renderer.ts";
 import { installMediaTools } from "./media/tools.ts";
 import { createFileNavigation } from "./extension/file-navigation.ts";
@@ -21,11 +22,17 @@ export function createGrokStyleExtension(pi: ExtensionApiLike, deps: GrokStyleDe
 	const navigation = createFileNavigation(pi, { ...deps, communication: features.communication });
 	const chrome = createSessionChrome(pi, { CustomEditor: deps.CustomEditor, features });
 
-	pi.on("before_agent_start", (event, ctx) => {
-		const sections = (event.systemPromptOptions as { sections?: Record<string, string> } | undefined)?.sections;
-		installCommunication(sections, features.communication);
-		if (sections || !features.communication) return undefined;
-		return { systemPrompt: `${event.systemPrompt}\n\n<communication>\n${COMMUNICATION}\n</communication>` };
+	pi.on("before_agent_start", (event) => {
+		const options = event.systemPromptOptions as { sections?: Record<string, string> } | undefined;
+		if (options?.sections) {
+			options.sections.workflow = WORKFLOW;
+			installCommunication(options.sections, features.communication);
+			return;
+		}
+		return {
+			systemPrompt: `${event.systemPrompt}\n\n<workflow>\n${WORKFLOW}\n</workflow>` +
+				(features.communication ? `\n\n<communication>\n${COMMUNICATION}\n</communication>` : ""),
+		};
 	});
 	const diamondHooks = {
 		preparation,

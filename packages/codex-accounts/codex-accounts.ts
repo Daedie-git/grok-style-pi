@@ -48,6 +48,20 @@ const SWITCH_MARK = "[codex-accounts]";
 const QUOTA_COOLDOWN_MS = 15 * 60_000;
 const THROTTLE_COOLDOWN_MS = 2 * 60_000;
 
+/** pi-web-search's report of a failed virtual-model search, on `pi.events`. */
+export const VIRTUAL_SEARCH_FAILED = "web_search:virtual_failed";
+type AccountRegistry = Pick<ExtensionContext["modelRegistry"], "find" | "hasConfiguredAuth">;
+
+export interface VirtualSearchFailure {
+	model: { provider: string; id: string };
+	target: { provider: string; id: string; api: string };
+	errorMessage?: string;
+	httpStatus?: number;
+	errorEvent?: unknown;
+	/** Select the physical model for this search's retry, or return undefined to skip it. */
+	retryWith?(selectModel: (registry: AccountRegistry) => Model<Api> | undefined): void;
+}
+
 interface StreamQuota {
 	code?: string;
 	resetsAt?: number;
@@ -76,10 +90,11 @@ export function limitUntil(
 	message: Pick<AssistantMessage, "stopReason" | "errorMessage">,
 	stream: StreamQuota | undefined,
 	now: number,
+	httpStatus?: number,
 ): { until: number; reported: boolean } | undefined {
 	if (message.stopReason !== "error") return undefined;
 	const text = message.errorMessage ?? "";
-	if (!stream && !LIMIT_TEXT.test(text)) return undefined;
+	if (!stream && httpStatus !== 429 && !LIMIT_TEXT.test(text)) return undefined;
 	if (stream?.resetsAt) return { until: Math.max(now + 60_000, stream.resetsAt), reported: true };
 	const minutes = /try again in ~?\s*(\d+)\s*min/i.exec(text);
 	if (minutes) return { until: now + Math.max(1, Number(minutes[1])) * 60_000, reported: true };
@@ -93,10 +108,13 @@ export function limitUntil(
  * shorten or drop each other's deadlines.
  */
 class LimitStore {
-	constructor(
-		private readonly dir: string,
-		private readonly now: () => number,
-	) {}
+	private readonly dir: string;
+	private readonly now: () => number;
+
+	constructor(dir: string, now: () => number) {
+		this.dir = dir;
+		this.now = now;
+	}
 
 	private entries(): { name: string; id: string; until: number }[] {
 		let names: string[] = [];
@@ -143,14 +161,18 @@ export function accountPool(pi: ExtensionAPI, options: AccountPoolOptions): (mod
 	const usable = (id: string, t: number) => !(store.until(id) > t);
 
 	/** Accounts that are logged in and have this model, with their physical model. */
-	const candidates = (ctx: ExtensionContext, modelId: string) =>
+	const candidates = (registry: AccountRegistry, modelId: string) =>
 		options.accounts.flatMap((id) => {
-			const model = ctx.modelRegistry.find(id, modelId);
-			return model && ctx.modelRegistry.hasConfiguredAuth(model) ? [{ id, model }] : [];
+			const model = registry.find(id, modelId);
+			return model && registry.hasConfiguredAuth(model) ? [{ id, model }] : [];
 		});
 
-	const pick = (ctx: ExtensionContext, modelId: string, prefer?: string, avoid?: string): Model<Api> => {
-		const all = candidates(ctx, modelId);
+	/** A logged-in account other than `failed` that has this model and is not on cooldown. */
+	const alternative = (registry: AccountRegistry, modelId: string, failed: string, t: number) =>
+		candidates(registry, modelId).find((c) => c.id !== failed && usable(c.id, t));
+
+	const pick = (registry: AccountRegistry, modelId: string, prefer?: string, avoid?: string): Model<Api> => {
+		const all = candidates(registry, modelId);
 		if (all.length === 0) {
 			throw new Error(`No logged-in account has ${modelId}. Run /login for ${options.accounts.map(label).join(" or ")}.`);
 		}
@@ -181,10 +203,10 @@ export function accountPool(pi: ExtensionAPI, options: AccountPoolOptions): (mod
 					const failed = request.failed.model.provider;
 					// Only a limit moves accounts; other failures retry where they were.
 					const moved = request.failed.message.errorMessage?.includes(SWITCH_MARK);
-					return { model: moved ? pick(ctx, modelId, undefined, failed) : pick(ctx, modelId, failed), thinkingLevel };
+					return { model: moved ? pick(ctx.modelRegistry, modelId, undefined, failed) : pick(ctx.modelRegistry, modelId, failed), thinkingLevel };
 				}
 				// Stay on the account that answered last, so its prompt cache stays warm.
-				return { model: pick(ctx, modelId, request.previous?.model.provider), thinkingLevel };
+				return { model: pick(ctx.modelRegistry, modelId, request.previous?.model.provider), thinkingLevel };
 			},
 		});
 	};
@@ -203,6 +225,20 @@ export function accountPool(pi: ExtensionAPI, options: AccountPoolOptions): (mod
 			registered.set(id, key);
 		}
 	};
+
+	// Searches through a virtual model (pi-web-search) run outside the agent loop, so
+	// message_end never sees their limit errors. The search reports the failure instead.
+	pi.events.on(VIRTUAL_SEARCH_FAILED, (data) => {
+		const failure = data as VirtualSearchFailure;
+		const failed = failure?.target?.provider;
+		if (failure?.model?.provider !== options.virtualProvider || !options.accounts.includes(failed)) return;
+		const t = now();
+		const limit = limitUntil({ stopReason: "error", errorMessage: failure.errorMessage }, streamQuota(failure.errorEvent, t), t, failure.httpStatus);
+		if (limit === undefined) return;
+		store.mark(failed, limit.until);
+		// The search invokes this selector after all listeners return and only when it can retry.
+		failure.retryWith?.((registry) => alternative(registry, failure.model.id, failed, now())?.model);
+	});
 
 	pi.on("provider_stream_event", (event) => {
 		if (!options.accounts.includes(event.provider)) return;
@@ -223,7 +259,7 @@ export function accountPool(pi: ExtensionAPI, options: AccountPoolOptions): (mod
 		store.mark(message.provider, limit.until);
 		// Only the virtual models can move to another account.
 		if (ctx.model?.provider !== options.virtualProvider) return;
-		const next = candidates(ctx, message.model).find((c) => c.id !== message.provider && usable(c.id, t));
+		const next = alternative(ctx.modelRegistry, message.model, message.provider, t);
 		if (!next) return;
 		const minutes = Math.max(1, Math.round((limit.until - t) / 60_000));
 		const when = limit.reported ? `resets in ~${minutes} min` : `will be tried again in ~${minutes} min`;

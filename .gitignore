@@ -3,3 +3,4 @@ node_modules/
 .DS_Store
 coverage/
 captures/
+/packages/herdr-app-mods/mods/*/gpui-kit.d.ts

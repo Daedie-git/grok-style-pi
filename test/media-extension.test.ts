@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import media, { createMediaExtension } from "../integrations/media.ts";
 import { dispatchFileLink } from "../src/navigation/file-link-bridge.ts";
-import type { OpenTarget } from "../src/navigation/open-in-cursor.ts";
+import type { OpenTarget } from "../src/navigation/open-in-vscode.ts";
 import { assertDiamondGestures } from "./fixtures/diamond-gestures.ts";
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lXcAAAAASUVORK5CYII=";

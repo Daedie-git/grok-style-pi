@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { createCursorWorkspaceOpener } from "../src/navigation/cursor-workspace.ts";
+import { createVSCodeWorkspaceOpener } from "../src/navigation/vscode-workspace.ts";
 
 function deferred<T>() {
 	let resolve!: (value: T) => void;
@@ -12,7 +12,7 @@ function deferred<T>() {
 }
 
 async function fixture(t: TestContext) {
-	const root = await mkdtemp(join(tmpdir(), "cursor-workspace-"));
+	const root = await mkdtemp(join(tmpdir(), "vscode-workspace-"));
 	t.after(() => rm(root, { recursive: true, force: true }));
 	await mkdir(join(root, ".git"));
 	const notifications: { message: string; kind?: string }[] = [];
@@ -29,7 +29,7 @@ test("concurrent first opens await one refresh; later opens are immediate", asyn
 	const started = deferred<void>(), finish = deferred<void>();
 	const order: string[] = [];
 	let refreshes = 0;
-	const opener = createCursorWorkspaceOpener({
+	const opener = createVSCodeWorkspaceOpener({
 		open: async () => { order.push("open"); },
 		refresh: async (workspace, options) => {
 			assert.equal(workspace, root);
@@ -54,10 +54,10 @@ test("concurrent first opens await one refresh; later opens are immediate", asyn
 	assert.equal(notifications.length, 2);
 });
 
-test("refresh failure warns once without preventing Cursor from opening", async t => {
+test("refresh failure warns once without preventing VS Code from opening", async t => {
 	const { target, ctx, notifications } = await fixture(t);
 	let opened = 0, refreshed = 0;
-	const opener = createCursorWorkspaceOpener({
+	const opener = createVSCodeWorkspaceOpener({
 		open: async () => { opened++; },
 		refresh: async () => { refreshed++; throw new Error("CMake configure failed\x1b[2J"); },
 	});
@@ -75,7 +75,7 @@ test("untrusted and foreign workspaces open without executing build configuratio
 	const { target, ctx, notifications } = await fixture(t);
 	const other = await fixture(t);
 	let opens = 0, refreshes = 0;
-	const opener = createCursorWorkspaceOpener({
+	const opener = createVSCodeWorkspaceOpener({
 		open: async () => { opens++; },
 		refresh: async () => { refreshes++; throw new Error("must not execute"); },
 	});
@@ -92,7 +92,7 @@ test("session replacement aborts pending refresh and never opens the old target"
 	const started = deferred<void>(), finish = deferred<void>();
 	let oldSignal: AbortSignal | undefined;
 	let opened = 0, refreshes = 0;
-	const opener = createCursorWorkspaceOpener({
+	const opener = createVSCodeWorkspaceOpener({
 		open: async () => { opened++; },
 		refresh: async (_workspace, options) => {
 			refreshes++;
@@ -119,10 +119,10 @@ test("session replacement aborts pending refresh and never opens the old target"
 
 test("ordinary non-native workspaces are silent and launcher errors still propagate", async t => {
 	const { target, ctx, notifications } = await fixture(t);
-	const opener = createCursorWorkspaceOpener({
-		open: async () => { throw new Error("Cursor not found"); },
+	const opener = createVSCodeWorkspaceOpener({
+		open: async () => { throw new Error("VS Code not found"); },
 		refresh: async () => ({ status: "skipped" }),
 	});
-	await assert.rejects(opener.open(target, ctx), /Cursor not found/);
+	await assert.rejects(opener.open(target, ctx), /VS Code not found/);
 	assert.deepEqual(notifications, []);
 });

@@ -1,9 +1,9 @@
 import { getCapabilities } from "@earendil-works/pi-tui";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { cursorFileUrl, linkifyCodeReferences, type FileReference } from "./code-links.ts";
+import { vscodeFileUrl, linkifyCodeReferences, type FileReference } from "./code-links.ts";
 import { createFileLinkBridge } from "./file-link-bridge.ts";
 import { installFileLinkHandler } from "./file-link-handler.ts";
-import type { OpenTarget } from "./open-in-cursor.ts";
+import type { OpenTarget } from "./open-in-vscode.ts";
 
 type SessionLinksDeps = {
 	enabled: boolean;
@@ -27,7 +27,7 @@ export function createSessionLinks(pi: { registerMarkdownTransformer?: Extension
 		return linkifyCodeReferences(markdown, cwd, undefined, reference => {
 			if (deps.accepts && !deps.accepts(reference.path)) return undefined;
 			return process.platform === "linux" ? bridge.urlFor({ ...reference, cwd })
-				: deps.fallbackUrl?.(reference) ?? cursorFileUrl(reference.path, reference.line, reference.column);
+				: deps.fallbackUrl?.(reference) ?? vscodeFileUrl(reference.path, reference.line, reference.column);
 		});
 	});
 	function startSession(ctx: ExtensionContext) {

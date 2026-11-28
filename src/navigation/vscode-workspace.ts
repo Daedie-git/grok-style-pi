@@ -2,15 +2,15 @@ import { realpath } from "node:fs/promises";
 import { resolve } from "node:path";
 import { refreshCompileCommands } from "./compile-commands.ts";
 import { sanitizeToolText } from "../tools/diamond.ts";
-import { findGitRoot, openInCursor, workspaceFor, type OpenTarget } from "./open-in-cursor.ts";
+import { findGitRoot, openInVSCode, workspaceFor, type OpenTarget } from "./open-in-vscode.ts";
 
-export type CursorOpenContext = {
+export type VSCodeOpenContext = {
 	cwd: string;
 	isProjectTrusted?: () => boolean;
 	ui: { notify?(message: string, kind?: "info" | "warning" | "error"): void };
 };
 
-export type CursorWorkspaceDeps = {
+export type VSCodeWorkspaceDeps = {
 	open?: (target: OpenTarget) => Promise<void>;
 	refresh?: typeof refreshCompileCommands;
 };
@@ -20,8 +20,8 @@ async function canonical(path: string): Promise<string> {
 }
 
 /** Per-session ownership: concurrent first opens share regeneration, never a cached module-global job. */
-export function createCursorWorkspaceOpener(deps: CursorWorkspaceDeps = {}) {
-	const launch = deps.open ?? openInCursor;
+export function createVSCodeWorkspaceOpener(deps: VSCodeWorkspaceDeps = {}) {
+	const launch = deps.open ?? openInVSCode;
 	const refresh = deps.refresh ?? refreshCompileCommands;
 	let lifetime = new AbortController();
 	const workspaces = new Map<string, Promise<void>>();
@@ -32,7 +32,7 @@ export function createCursorWorkspaceOpener(deps: CursorWorkspaceDeps = {}) {
 			lifetime = new AbortController();
 			workspaces.clear();
 		},
-		async open(target: OpenTarget, ctx?: CursorOpenContext): Promise<boolean> {
+		async open(target: OpenTarget, ctx?: VSCodeOpenContext): Promise<boolean> {
 			const signal = lifetime.signal;
 			const workspace = await canonical(workspaceFor(target.path, target.cwd));
 			if (signal.aborted) return false;
@@ -53,9 +53,9 @@ export function createCursorWorkspaceOpener(deps: CursorWorkspaceDeps = {}) {
 						try {
 							const result = await refresh(workspace, { signal, onProgress: message => notify(message, "info") });
 							if (result.status === "refreshed") notify(result.message ?? "Refreshed compile_commands.json", "info");
-							else if (result.message) notify(`${result.message} Opening Cursor without refresh; /reload to retry.`, "warning");
+							else if (result.message) notify(`${result.message} Opening VS Code without refresh; /reload to retry.`, "warning");
 						} catch (error) {
-							notify(`Could not refresh compile_commands.json: ${error instanceof Error ? error.message : String(error)}. Opening Cursor anyway; /reload to retry.`, "warning");
+							notify(`Could not refresh compile_commands.json: ${error instanceof Error ? error.message : String(error)}. Opening VS Code anyway; /reload to retry.`, "warning");
 						}
 					})();
 					workspaces.set(workspace, pending);

@@ -1,5 +1,5 @@
 import type { TuiMouseEvent } from "@earendil-works/pi-tui";
-import { openInCursor, type OpenTarget } from "../navigation/open-in-cursor.ts";
+import { openInVSCode, type OpenTarget } from "../navigation/open-in-vscode.ts";
 import type { ToolArgs } from "./diamond.ts";
 
 /**
@@ -86,7 +86,7 @@ export function handleDiamondClick(event: TuiMouseEvent, surface: ClickSurface, 
 
 export function defaultModifierOpen(target: OpenTarget): void {
 	// Standalone renderers have no notification UI. Never leak a launcher rejection.
-	void openInCursor(target).catch(() => {});
+	void openInVSCode(target).catch(() => {});
 }
 
 /** The file a tool call names, or undefined when it names none. */

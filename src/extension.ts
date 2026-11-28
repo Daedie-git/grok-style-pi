@@ -6,7 +6,7 @@ import { COMMUNICATION, installCommunication } from "./extension/communication.t
 import { BUILTIN_TOOL_NAMES, createDiamondTools, wrapWithDiamondRenderer, type BuiltinToolName, type OriginalTool } from "./tools/renderer.ts";
 import { installMediaTools } from "./media/tools.ts";
 import { createFileNavigation } from "./extension/file-navigation.ts";
-import type { OpenTarget } from "./navigation/open-in-cursor.ts";
+import type { OpenTarget } from "./navigation/open-in-vscode.ts";
 import { createSessionChrome } from "./extension/session-chrome.ts";
 import type { ExtensionApiLike, GrokStyleDeps, GrokStyleRuntime, SessionContext } from "./extension/types.ts";
 

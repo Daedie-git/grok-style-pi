@@ -220,7 +220,7 @@ function unchanged(a: Snapshot | undefined, b: Snapshot | undefined) {
 }
 
 // Pin the original inode instead of renaming over a path that another writer may
-// have replaced after our snapshot check. Cursor opens only after publication.
+// have replaced after our snapshot check. VS Code opens only after publication.
 async function updateCopy(root: string, staged: string, expected: Snapshot | undefined, signal?: AbortSignal) {
   if ((await fs.stat(staged)).size > 32 * 1024 * 1024) throw new Error("Generated database exceeds automatic copy limit; use a symlink");
   const content = await fs.readFile(staged);

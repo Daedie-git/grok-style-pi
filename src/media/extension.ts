@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { pathToFileURL } from "node:url";
 import { isMediaPath, openMedia } from "../navigation/open-media.ts";
-import type { OpenTarget } from "../navigation/open-in-cursor.ts";
+import type { OpenTarget } from "../navigation/open-in-vscode.ts";
 import { createSessionLinks } from "../navigation/session-links.ts";
 import { installMediaTools } from "./tools.ts";
 

@@ -1,18 +1,18 @@
 import { existsSync } from "node:fs";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import type { Parent, RootContent } from "mdast";
-import { absPath } from "./open-in-cursor.ts";
+import { absPath } from "./open-in-vscode.ts";
 
 export type FileReference = { path: string; line: number; column: number };
 
 const LINE_SUFFIX = /(?::(\d+)(?::(\d+))?|#L(\d+)(?:C(\d+))?)$/;
 
 /** Fallback target for consumers without an extension-owned link transport. */
-export function cursorFileUrl(absolutePath: string, line = 1, column = 1): string {
+export function vscodeFileUrl(absolutePath: string, line = 1, column = 1): string {
 	const slash = absolutePath.replaceAll("\\", "/");
 	const rooted = slash.startsWith("/") ? slash : `/${slash}`;
 	const encoded = rooted.split("/").map((segment) => segment.endsWith(":") ? segment : encodeURIComponent(segment)).join("/");
-	return `cursor://file${encoded}:${Math.max(1, line)}:${Math.max(1, column)}`;
+	return `vscode://file${encoded}:${Math.max(1, line)}:${Math.max(1, column)}`;
 }
 
 export function parseFileReference(text: string): FileReference | undefined {
@@ -73,7 +73,7 @@ export function linkifyCodeReferences(
 	markdown: string,
 	cwd: string,
 	exists: (path: string) => boolean = existsSync,
-	urlFor: (reference: FileReference) => string | undefined = reference => cursorFileUrl(reference.path, reference.line, reference.column),
+	urlFor: (reference: FileReference) => string | undefined = reference => vscodeFileUrl(reference.path, reference.line, reference.column),
 ): string {
 	const replacements = inlineCodeSpans(markdown).flatMap((span) => {
 		const reference = parseFileReference(span.text);

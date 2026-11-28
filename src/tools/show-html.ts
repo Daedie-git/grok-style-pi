@@ -2,7 +2,7 @@ import { stat } from "node:fs/promises";
 import { extname } from "node:path";
 import { Type } from "typebox";
 import { captureHtmlPreview } from "../media/html-preview.ts";
-import { absPath, type OpenTarget } from "../navigation/open-in-cursor.ts";
+import { absPath, type OpenTarget } from "../navigation/open-in-vscode.ts";
 import { createShowImageTool } from "./show-image.ts";
 
 /** HTML shares the image diamond and gesture contract; its target remains the original page. */

@@ -6,7 +6,7 @@ import test from "node:test";
 import { createShowHtmlTool } from "../src/tools/show-html.ts";
 import { captureHtmlPreview } from "../src/media/html-preview.ts";
 import { isMediaPath } from "../src/navigation/open-media.ts";
-import type { OpenTarget } from "../src/navigation/open-in-cursor.ts";
+import type { OpenTarget } from "../src/navigation/open-in-vscode.ts";
 import { assertDiamondGestures } from "./fixtures/diamond-gestures.ts";
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lXcAAAAASUVORK5CYII=";

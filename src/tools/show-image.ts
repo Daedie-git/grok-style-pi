@@ -3,7 +3,7 @@ import { convertToPng } from "@earendil-works/pi-coding-agent";
 import { extname } from "node:path";
 import { Image, truncateToWidth, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { absPath, type OpenTarget } from "../navigation/open-in-cursor.ts";
+import { absPath, type OpenTarget } from "../navigation/open-in-vscode.ts";
 import { fileTarget, handleDiamondClick } from "./interaction.ts";
 import { sanitizeToolText } from "./diamond.ts";
 

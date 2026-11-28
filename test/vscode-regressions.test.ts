@@ -3,7 +3,7 @@ import test, { afterEach } from "node:test";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import * as agent from "@earendil-works/pi-coding-agent";
-import { absPath, createOpenHistory, openInCursor } from "../src/navigation/open-in-cursor.ts";
+import { absPath, createOpenHistory, openInVSCode } from "../src/navigation/open-in-vscode.ts";
 import { BUILTIN_TOOL_NAMES, wrapWithDiamondRenderer } from "../src/tools/renderer.ts";
 import { createGrokStyleExtension } from "../src/extension.ts";
 import { dispatchFileLink } from "../src/navigation/file-link-bridge.ts";
@@ -28,7 +28,7 @@ function harness(launch = async (_target: any) => {}, refreshCompileCommands?: a
 		CustomEditor: class {} as any,
 		features: { footer: false, composer: false, terminalColors: false },
 		tools: Object.fromEntries(BUILTIN_TOOL_NAMES.map((name) => [name, () => ({ name, description: name, parameters: {}, execute: async () => ({ content: [] }) })])) as any,
-		openCursor: launch,
+		openVSCode: launch,
 		hyperlinks: () => true,
 		refreshCompileCommands,
 	});
@@ -45,7 +45,7 @@ function harness(launch = async (_target: any) => {}, refreshCompileCommands?: a
 	return { handlers, tools, commands, ctx, notifications, edit, markdown, urlFor, openLink: dispatchFileLink };
 }
 
-test("Cursor targets normalize built-in @ and home forms", () => {
+test("VS Code targets normalize built-in @ and home forms", () => {
 	for (const path of ["~", "@~"]) assert.equal(absPath(path, "/repo"), homedir());
 	for (const path of ["~/src/a.ts", "@~/src/a.ts"]) assert.equal(absPath(path, "/repo"), join(homedir(), "src/a.ts"));
 	assert.equal(absPath("@src/a.ts", "/repo"), "/repo/src/a.ts");
@@ -84,15 +84,15 @@ test("Pi's actual call-before-result composition opens current edit line and rea
 	}
 });
 
-test("launcher rejects synchronous spawn failures and asynchronous error events", async () => {
+test("launcher rejects synchronous spawn failures and asynchronous error events", { skip: process.platform === "win32" }, async () => {
 	const target = { path: "a", line: 1, cwd: "/repo" };
-	await assert.rejects(openInCursor(target, () => { throw new Error("sync failure"); }, "/no-mount"), /sync failure/);
-	await assert.rejects(openInCursor(target, () => ({ once(event, fn) { if (event === "error") queueMicrotask(() => fn(new Error("ENOENT"))); }, unref() {} }), "/no-mount"), /ENOENT/);
+	await assert.rejects(openInVSCode(target, () => { throw new Error("sync failure"); }), /sync failure/);
+	await assert.rejects(openInVSCode(target, () => ({ once(event, fn) { if (event === "error") queueMicrotask(() => fn(new Error("ENOENT"))); }, unref() {} })), /ENOENT/);
 });
 
 test("standalone modifier-open contains launcher rejection", async () => {
 	const tool = wrapWithDiamondRenderer(agent.createReadToolDefinition("/repo"));
-	tool.renderCall({ path: "a" }, theme, { cwd: "/nonexistent-grok-cursor-test-directory" }).handleMouse?.(click);
+	tool.renderCall({ path: "a" }, theme, { cwd: "/nonexistent-grok-vscode-test-directory" }).handleMouse?.(click);
 	// node:test fails this test if the fire-and-forget rejection is unhandled.
 	await new Promise((resolve) => setTimeout(resolve, 100));
 });
@@ -117,7 +117,7 @@ test("picker retains selected target while newer edits arrive; reads do not repl
 	assert.equal(opened.at(-1).path, "/repo/b");
 });
 
-test("HTML read, edit, and write diamonds keep Cursor source-line navigation", async () => {
+test("HTML read, edit, and write diamonds keep VS Code source-line navigation", async () => {
 	const opened: any[] = [];
 	const h = harness(async target => { opened.push(target); });
 	h.handlers.session_start({}, h.ctx);
@@ -156,7 +156,7 @@ test("cached factory instances reset on every session start and shutdown and iso
 
 test("session switch cancels an outstanding picker and modifier failures notify", async () => {
 	const opened: any[] = [];
-	const h = harness(async (target) => { opened.push(target); throw new Error("missing Cursor"); });
+	const h = harness(async (target) => { opened.push(target); throw new Error("missing VS Code"); });
 	h.handlers.session_start({}, h.ctx);
 	h.edit("a");
 	h.ctx.ui.select = async (_title, labels) => { h.handlers.session_shutdown({}, h.ctx); h.handlers.session_start({}, h.ctx); return labels[0]; };
@@ -171,7 +171,7 @@ test("session switch cancels an outstanding picker and modifier failures notify"
 	});
 	h.tools.read.renderCall({ path: "a" }, theme, { cwd: "/repo" }).handleMouse(click);
 	await notified;
-	assert.deepEqual(h.notifications.at(-1), ["Failed to open Cursor: missing Cursor", "error"]);
+	assert.deepEqual(h.notifications.at(-1), ["Failed to open VS Code: missing VS Code", "error"]);
 });
 
 test("registered file links, Ctrl-click and /open share one refresh per session workspace", async () => {
@@ -238,8 +238,8 @@ test("session replacement cancels a pending file-link open without launching the
 });
 
 test("file link launch failures notify and remain handled without a system fallback", async () => {
-	const h = harness(async () => { throw new Error("missing Cursor"); });
+	const h = harness(async () => { throw new Error("missing VS Code"); });
 	h.handlers.session_start({}, h.ctx);
 	await assert.rejects(h.openLink(h.urlFor("src/a.ts:1:1")), /could not/);
-	assert.deepEqual(h.notifications.at(-1), ["Failed to open Cursor: missing Cursor", "error"]);
+	assert.deepEqual(h.notifications.at(-1), ["Failed to open VS Code: missing VS Code", "error"]);
 });

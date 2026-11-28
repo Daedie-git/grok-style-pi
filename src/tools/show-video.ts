@@ -2,7 +2,7 @@ import { stat } from "node:fs/promises";
 import { extname } from "node:path";
 import { getCapabilities, Image, truncateToWidth, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { absPath, type OpenTarget } from "../navigation/open-in-cursor.ts";
+import { absPath, type OpenTarget } from "../navigation/open-in-vscode.ts";
 import { sanitizeToolText } from "./diamond.ts";
 import { fileTarget, handleDiamondClick } from "./interaction.ts";
 import { playVideoFrames } from "./video-frames.ts";

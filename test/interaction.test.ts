@@ -8,7 +8,7 @@ import { createShowImageTool } from "../src/tools/show-image.ts";
 import { createHerdrNotificationRenderer } from "../src/subagents/notification-style.ts";
 import { assertDiamondGestures } from "./fixtures/diamond-gestures.ts";
 import { createShowVideoTool } from "../src/tools/show-video.ts";
-import type { OpenTarget } from "../src/navigation/open-in-cursor.ts";
+import type { OpenTarget } from "../src/navigation/open-in-vscode.ts";
 
 const theme = { fg: (_token: string, value: string) => value } as any;
 const ev = (extra: Record<string, unknown> = {}) => ({ type: "click", button: "left", x: 4, y: 0, width: 40, ...extra }) as any;

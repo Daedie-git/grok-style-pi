@@ -1,8 +1,8 @@
 import type { ToolsOptions, ModelRegistry, ExtensionAPI, CustomEditor } from "@earendil-works/pi-coding-agent";
 import type { FooterContext } from "../chrome/footer.ts";
 import type { Features } from "./features.ts";
-import type { OpenTarget } from "../navigation/open-in-cursor.ts";
-import type { CursorWorkspaceDeps } from "../navigation/cursor-workspace.ts";
+import type { OpenTarget } from "../navigation/open-in-vscode.ts";
+import type { VSCodeWorkspaceDeps } from "../navigation/vscode-workspace.ts";
 import type { OriginalTool, ToolFactoryMap } from "../tools/renderer.ts";
 import type { SectionTable } from "../tools/section.ts";
 
@@ -47,7 +47,7 @@ export type GrokStyleDeps = {
 	getToolOptions?: (ctx: SessionContext) => ToolsOptions;
 	wrapTool?: (tool: OriginalTool) => OriginalTool;
 	features?: Partial<Features>;
-	openCursor?: (target: OpenTarget) => Promise<void>;
-	refreshCompileCommands?: CursorWorkspaceDeps["refresh"];
+	openVSCode?: (target: OpenTarget) => Promise<void>;
+	refreshCompileCommands?: VSCodeWorkspaceDeps["refresh"];
 	hyperlinks?: () => boolean;
 };

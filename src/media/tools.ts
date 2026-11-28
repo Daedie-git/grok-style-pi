@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import type { OpenTarget } from "../navigation/open-in-cursor.ts";
+import type { OpenTarget } from "../navigation/open-in-vscode.ts";
 import { createShowImageTool } from "../tools/show-image.ts";
 import { createShowHtmlTool } from "../tools/show-html.ts";
 import { createShowVideoTool } from "../tools/show-video.ts";

@@ -22,7 +22,7 @@ import {
 } from "./diamond.ts";
 import type { ToolsOptions, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, wrapTextWithAnsi, type TuiMouseEvent } from "@earendil-works/pi-tui";
-import { openInCursor, type OpenTarget } from "../navigation/open-in-cursor.ts";
+import { openInVSCode, type OpenTarget } from "../navigation/open-in-vscode.ts";
 import type { VisualPreparation } from "../rendering/visual-preparation.ts";
 import { languageForPath } from "../rendering/highlight.ts";
 import { createdRows, paintRows, type RenderRow } from "../rendering/diff-render.ts";

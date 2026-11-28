@@ -1,19 +1,19 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createSessionLinks } from "../navigation/session-links.ts";
 import { isMediaPath, openMedia } from "../navigation/open-media.ts";
-import { createOpenHistory, absPath, type OpenTarget } from "../navigation/open-in-cursor.ts";
-import { createCursorWorkspaceOpener, type CursorOpenContext } from "../navigation/cursor-workspace.ts";
+import { createOpenHistory, absPath, type OpenTarget } from "../navigation/open-in-vscode.ts";
+import { createVSCodeWorkspaceOpener, type VSCodeOpenContext } from "../navigation/vscode-workspace.ts";
 import type { ExtensionApiLike, GrokStyleDeps } from "./types.ts";
 
-type FileNavigationDeps = Pick<GrokStyleDeps, "openCursor" | "refreshCompileCommands" | "hyperlinks"> & {
+type FileNavigationDeps = Pick<GrokStyleDeps, "openVSCode" | "refreshCompileCommands" | "hyperlinks"> & {
 	communication: boolean;
 };
 
 /** Owns file-opening commands, links, history, and their session lifetime. */
 export function createFileNavigation(pi: ExtensionApiLike, deps: FileNavigationDeps) {
 	const { rememberOpen, lastOpen, recentOpens, clear } = createOpenHistory();
-	const cursor = createCursorWorkspaceOpener({ open: deps.openCursor, refresh: deps.refreshCompileCommands });
-	let openContext: CursorOpenContext | undefined;
+	const vscode = createVSCodeWorkspaceOpener({ open: deps.openVSCode, refresh: deps.refreshCompileCommands });
+	let openContext: VSCodeOpenContext | undefined;
 	let sessionGeneration = 0;
 	const links = createSessionLinks(pi, {
 		enabled: deps.communication, hyperlinks: deps.hyperlinks, open: openLinkedTarget,
@@ -32,9 +32,9 @@ export function createFileNavigation(pi: ExtensionApiLike, deps: FileNavigationD
 	async function openTarget(target: OpenTarget, ctx = openContext): Promise<boolean> {
 		const generation = sessionGeneration;
 		const notify = ctx?.ui.notify?.bind(ctx.ui);
-		try { return await cursor.open(target, ctx); }
+		try { return await vscode.open(target, ctx); }
 		catch (error) {
-			if (generation === sessionGeneration) notify?.(`Failed to open Cursor: ${error instanceof Error ? error.message : String(error)}`, "error");
+			if (generation === sessionGeneration) notify?.(`Failed to open VS Code: ${error instanceof Error ? error.message : String(error)}`, "error");
 			return false;
 		}
 	}
@@ -46,20 +46,20 @@ export function createFileNavigation(pi: ExtensionApiLike, deps: FileNavigationD
 		const line = event.toolName === "edit" && typeof details?.firstChangedLine === "number" ? details.firstChangedLine : 1;
 		rememberOpen({ path: absPath(path, ctx.cwd), line, cwd: ctx.cwd });
 	});
-	async function openLast(ctx: CursorOpenContext) {
+	async function openLast(ctx: VSCodeOpenContext) {
 		const target = lastOpen();
 		if (!target) {
 			ctx.ui.notify?.("No edited files in this session yet", "warning");
 			return;
 		}
-		if (await openTarget(target, ctx)) ctx.ui.notify?.(`Cursor ${target.path}:${target.line}`, "info");
+		if (await openTarget(target, ctx)) ctx.ui.notify?.(`VS Code ${target.path}:${target.line}`, "info");
 	}
 	pi.registerShortcut?.("ctrl+alt+o", {
-		description: "Open last edited file in Cursor at the change line",
+		description: "Open last edited file in VS Code at the change line",
 		handler: async (ctx) => { await openLast(ctx); },
 	});
 	pi.registerCommand?.("open", {
-		description: "Open last edited file in Cursor (usage: /open [pick])",
+		description: "Open last edited file in VS Code (usage: /open [pick])",
 		handler: async (args, ctx) => {
 			if (args.trim() === "pick") {
 				const generation = sessionGeneration;
@@ -69,10 +69,10 @@ export function createFileNavigation(pi: ExtensionApiLike, deps: FileNavigationD
 					return;
 				}
 				const labels = recents.map((target) => `${target.path}:${target.line}`);
-				const selected = await ctx.ui.select("Open in Cursor", labels);
+				const selected = await ctx.ui.select("Open in VS Code", labels);
 				if (!selected || generation !== sessionGeneration) return;
 				const target = recents[labels.indexOf(selected)];
-				if (target && await openTarget(target, ctx)) ctx.ui.notify(`Cursor ${target.path}:${target.line}`, "info");
+				if (target && await openTarget(target, ctx)) ctx.ui.notify(`VS Code ${target.path}:${target.line}`, "info");
 				return;
 			}
 			await openLast(ctx);
@@ -80,7 +80,7 @@ export function createFileNavigation(pi: ExtensionApiLike, deps: FileNavigationD
 	});
 
 	function startSession(ctx: ExtensionContext) {
-		cursor.reset();
+		vscode.reset();
 		openContext = ctx;
 		clear();
 		sessionGeneration++;
@@ -89,7 +89,7 @@ export function createFileNavigation(pi: ExtensionApiLike, deps: FileNavigationD
 
 	function dispose() {
 		links.dispose();
-		cursor.reset();
+		vscode.reset();
 		openContext = undefined;
 		clear();
 		sessionGeneration++;

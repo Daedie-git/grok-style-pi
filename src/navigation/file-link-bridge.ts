@@ -3,7 +3,7 @@ import { lstatSync, mkdirSync } from "node:fs";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { OpenTarget } from "./open-in-cursor.ts";
+import type { OpenTarget } from "./open-in-vscode.ts";
 
 export const FILE_LINK_SCHEME = "grok-pi-file";
 const LINK = /^grok-pi-file:\/\/open\/([a-f0-9]{32})\/([a-f0-9]{64})$/;

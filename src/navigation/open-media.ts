@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { stat } from "node:fs/promises";
 import { extname } from "node:path";
-import { absPath, type OpenTarget } from "./open-in-cursor.ts";
+import { absPath, type OpenTarget } from "./open-in-vscode.ts";
 
 const MEDIA_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".avif", ".tif", ".tiff",
 	".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".html", ".htm"]);

@@ -389,9 +389,7 @@ export class SidecarCli {
 				const settled = await this.settle(local, runner, ref, id);
 				return await this.deliver(slot, record, settled.runner, ref, settled.snapshot, id, kind, globals.slot);
 			} finally {
-				// stop --fresh may have forgotten the slot meanwhile; its conversation must stay discarded.
-				if (slot.read()?.agentId === record.agentId) slot.write({ ...record, inflight: undefined });
-				slot.finishRequest(Math.floor(Date.now() / 1000));
+				await slot.completeRequest(record.agentId, id, Math.floor(Date.now() / 1000));
 			}
 		} finally {
 			release();
@@ -791,17 +789,22 @@ export class SidecarCli {
 		} else this.io.stdout(agent.paneState ? `${agent.herdrName} is idle and its pane is closed\n` : `${agent.herdrName} is idle; its pane closes once it settles\n`);
 		if (fresh) {
 			// A request still finishing (launcher checks) would write its slot back; wait for it unless forced.
+			let release: (() => void) | undefined;
 			if (!force) {
 				const now = new AbortController();
 				now.abort();
-				const release = await slot.lock(now.signal).catch(() => undefined);
+				release = await slot.lock(now.signal).catch(() => undefined);
 				if (!release) { this.io.stderr("sidecar: a request is finishing on this slot; retry, or pass --force\n"); return EXIT.busy; }
-				release();
 			}
-			// A rebound profiled worker must not run the previous checkout's acceptance commands.
-			if (record.profile) new Checks(this.dir, slot.name).clear();
-			slot.forget();
-			this.io.stdout(`slot ${globals.slot} forgotten; the next request starts a new conversation\n`);
+			try {
+				await slot.withStateLock(() => {
+					if (slot.read()?.agentId !== record.agentId) return;
+					// A rebound profiled worker must not run the previous checkout's acceptance commands.
+					if (record.profile) new Checks(this.dir, slot.name).clear();
+					slot.forget();
+					this.io.stdout(`slot ${globals.slot} forgotten; the next request starts a new conversation\n`);
+				});
+			} finally { release?.(); }
 		}
 		return EXIT.report;
 	}

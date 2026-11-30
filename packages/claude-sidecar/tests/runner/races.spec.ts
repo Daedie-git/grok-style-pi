@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { fork, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -61,6 +62,116 @@ test("a request takes its owner from the transcript SessionStart recorded", asyn
 	const result = await f.runWith({ env: { CLAUDE_CODE_SESSION_ID: undefined } }, "ask", "task");
 	assert.equal(result.code, EXIT.report, result.stderr);
 	assert.equal((await f.store()!.listAgents())[0].parentSessionFile, transcript);
+});
+
+for (const transient of [true, false]) {
+	test(`a ${transient ? "transient" : "permanent"} slot rename failure does not leave the sidecar band busy`, async (t) => {
+		const f = fixture(t, () => ({ type: "completed", result: "done" }));
+		const dir = join(f.root, "state");
+		const record = join(dir, "runner", "sc-w1-p1.json");
+		const request = join(dir, "sc-w1-p1.request.json");
+		const failures = new Set<fs.PathLike>();
+		const rename = fs.renameSync;
+		const mocked = t.mock.method(fs, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
+			if ((to === record || (transient && to === request)) && existsSync(request) && !failures.has(to)) {
+				failures.add(to);
+				throw Object.assign(new Error("rename denied"), { code: transient ? "EPERM" : "EISDIR" });
+			}
+			rename(from, to);
+		});
+		syncBuiltinESMExports();
+		try {
+			const result = await f.run("ask", "task");
+			assert.equal(typeof JSON.parse(readFileSync(request, "utf8")).finished, "number", "band still shows the finished request as busy");
+			assert.deepEqual([...failures], transient ? [record, request] : [record]);
+			assert.equal(result.code, transient ? EXIT.report : EXIT.failed, result.stderr);
+			if (transient) assert.equal(JSON.parse(readFileSync(record, "utf8")).inflight, undefined);
+			assert.equal(readdirSync(join(dir, "runner")).some((name) => name.endsWith(".tmp")), false);
+		} finally {
+			mocked.mock.restore();
+			syncBuiltinESMExports();
+		}
+	});
+}
+
+test("a slot record read denial does not leave a completed request busy", async (t) => {
+	const f = fixture(t, () => ({ type: "completed", result: "done" }));
+	const dir = join(f.root, "state");
+	const record = join(dir, "runner", "sc-w1-p1.json");
+	const request = join(dir, "sc-w1-p1.request.json");
+	const read = fs.readFileSync;
+	let reads = 0;
+	const mocked = t.mock.method(fs, "readFileSync", (...args: Parameters<typeof fs.readFileSync>) => {
+		// The first read after beginRequest is deliver's ownership check; the second is completion's.
+		if (args[0] === record && existsSync(request) && ++reads === 2) {
+			throw Object.assign(new Error("read denied"), { code: "EACCES" });
+		}
+		return read(...args);
+	});
+	syncBuiltinESMExports();
+	try {
+		const result = await f.run("ask", "task");
+		assert.equal(result.code, EXIT.report, result.stderr);
+		assert.equal(reads, 2);
+		assert.equal(typeof JSON.parse(readFileSync(request, "utf8")).finished, "number");
+	} finally {
+		mocked.mock.restore();
+		syncBuiltinESMExports();
+	}
+});
+
+test("slot record retries are serialized with forced forgetting", async (t) => {
+	const f = fixture(t, () => ({ type: "completed", result: "done" }));
+	const dir = join(f.root, "state");
+	const record = join(dir, "runner", "sc-w1-p1.json");
+	mkdirSync(join(dir, "runner"), { recursive: true });
+	const { DatabaseSync } = await import("node:sqlite");
+	const contender = new DatabaseSync(join(dir, "runner", "sc-w1-p1.state.lock.sqlite"));
+	const rename = fs.renameSync;
+	let stop: ReturnType<typeof f.run> | undefined;
+	const mocked = t.mock.method(fs, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
+		if (to === record && !stop && existsSync(join(dir, "sc-w1-p1.request.json"))) {
+			assert.throws(() => contender.exec("BEGIN EXCLUSIVE"), { errcode: 5 });
+			stop = f.run("stop", "--fresh", "--force");
+			throw Object.assign(new Error("rename denied"), { code: "EPERM" });
+		}
+		rename(from, to);
+	});
+	syncBuiltinESMExports();
+	try {
+		const result = await f.run("ask", "task");
+		assert.equal(result.code, EXIT.report, result.stderr);
+		assert.ok(stop);
+		assert.match((await stop).stdout, /forgotten/);
+		assert.equal(existsSync(record), false);
+	} finally {
+		mocked.mock.restore();
+		syncBuiltinESMExports();
+		contender.close();
+	}
+});
+
+test("a failed answer-marker write preserves duplicate protection", async (t) => {
+	const f = fixture(t, (_prompt, n) => n === 1 ? { type: "needs-answer", result: "Continue?" } : { type: "completed", result: "done" });
+	assert.equal((await f.run("ask", "task")).code, EXIT.question);
+	const pending = join(f.root, "state", "sc-w1-p1.pending");
+	const rename = fs.renameSync;
+	const mocked = t.mock.method(fs, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
+		if (to === pending) throw Object.assign(new Error("rename denied"), { code: "EISDIR" });
+		rename(from, to);
+	});
+	syncBuiltinESMExports();
+	try {
+		const result = await f.run("answer", "yes");
+		assert.equal(result.code, EXIT.failed);
+		assert.match(result.stderr, /rename denied/);
+	} finally {
+		mocked.mock.restore();
+		syncBuiltinESMExports();
+	}
+	assert.equal((await f.run("answer", "yes")).code, EXIT.duplicate);
+	assert.equal((await f.run("wait")).code, EXIT.report);
+	assert.equal(f.prompts.length, 2);
 });
 
 test("two answers to one question deliver only the first", async (t) => {

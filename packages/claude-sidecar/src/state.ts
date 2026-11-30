@@ -38,10 +38,24 @@ export function slotName(owner: string, slot: string): string {
 	return slot === "1" ? owner : `${owner}-${slot}`;
 }
 
-function writeAtomic(path: string, text: string): void {
+function writeAtomic(path: string, text: string, retryReplacement = false): void {
 	const temporary = `${path}.${randomUUID()}.tmp`;
-	writeFileSync(temporary, text);
-	renameSync(temporary, path);
+	try {
+		writeFileSync(temporary, text);
+		// Windows can transiently deny replacement while another process has the destination open.
+		for (let attempt = 0; ; attempt++) {
+			try {
+				renameSync(temporary, path);
+				return;
+			} catch (error) {
+				if (!retryReplacement || attempt >= 5 || !["EPERM", "EACCES", "EBUSY"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+				Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10 * (attempt + 1));
+			}
+		}
+	} catch (error) {
+		try { rmSync(temporary, { force: true }); } catch {} // Keep the original write error.
+		throw error;
+	}
 }
 
 function readText(path: string): string | undefined {
@@ -89,10 +103,26 @@ export class SlotState {
 		writeAtomic(this.path(".request.json"), JSON.stringify({ id, started, ...(machine ? { machine } : {}) }) + "\n");
 	}
 
-	finishRequest(finished: number): void {
-		const text = readText(this.path(".request.json"));
-		if (!text) return;
-		try { writeAtomic(this.path(".request.json"), JSON.stringify({ ...JSON.parse(text), finished }) + "\n"); } catch {}
+	async completeRequest(agentId: string, id: string, finished: number): Promise<void> {
+		await this.withStateLock(() => {
+			try {
+				// A forced stop may have forgotten the conversation while it was running.
+				const record = this.read();
+				if (record?.agentId === agentId) {
+					writeAtomic(join(this.dir, "runner", `${this.name}.json`), JSON.stringify({ ...record, inflight: undefined }) + "\n", true);
+				}
+			} finally {
+				// Even if reading or saving the slot record fails, tell the band and Herdr this request ended.
+				const path = this.path(".request.json");
+				const text = readText(path);
+				if (text) {
+					try {
+						const request = JSON.parse(text);
+						if (request?.id === id) writeAtomic(path, JSON.stringify({ ...request, finished }) + "\n", true);
+					} catch {}
+				}
+			}
+		});
 	}
 
 	pending(id: string | undefined, answered?: string): void {
@@ -123,6 +153,12 @@ export class SlotState {
 	/** One launcher per slot at a time. */
 	lock(signal?: AbortSignal): Promise<() => void> {
 		return acquireLock(join(this.dir, "runner", `${this.name}.lock`), signal);
+	}
+
+	/** Serialize completion retries with forced forgetting, without waiting for the run to end. */
+	async withStateLock<T>(action: () => T): Promise<T> {
+		const release = await acquireLock(join(this.dir, "runner", `${this.name}.state.lock`), undefined, 10);
+		try { return action(); } finally { release(); }
 	}
 
 	/** Slots of this owner that the runner front-end manages. */

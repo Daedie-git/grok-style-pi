@@ -1,11 +1,11 @@
 {
   "name": "daedie-sidecar",
   "owner": { "name": "Daedie-git" },
-  "metadata": { "version": "0.20.5", "description": "Persistent pi and Claude Code sidecars." },
+  "metadata": { "version": "0.20.6", "description": "Persistent pi and Claude Code sidecars." },
   "plugins": [
     {
       "name": "claude-sidecar",
-      "version": "0.20.5",
+      "version": "0.20.6",
       "source": "./packages/claude-sidecar",
       "description": "Persistent pi and Claude Code sidecars in Herdr."
     }

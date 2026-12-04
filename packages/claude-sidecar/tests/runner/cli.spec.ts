@@ -21,7 +21,7 @@ test("ask starts a Pi sidecar owned by the Claude session and prints its report"
 	assert.equal(body.join("\n"), "## Verdict\nship");
 	assert.match(f.prompts[0], /Review the parser\./);
 	assert.match(f.prompts[0], /your final reply is the report/);
-	assert.deepEqual(f.starts[0].slice(2), ["--model", "openai-codex/gpt-6.2-astra", "--thinking", "high"]);
+	assert.deepEqual(f.starts[0].slice(2), ["--model", "openai-codex/gpt-6.2-sol", "--thinking", "high"]);
 	const status = await f.run("--slot", "2", "status");
 	assert.match(status.stdout, /^slot 2: adversarial-reviewer · pi · sidecar-2-adversarial-reviewer · completed/m);
 	const report = await f.run("--slot", "2", "report");
@@ -78,7 +78,8 @@ test("piModel selects the pi model unless overridden by SIDECAR_MODEL or --model
 		[sol, sol, {}, []],
 		[roles, astra, {}, []],
 		[roles, sol, {}, ["--role", "implementer"]],
-		[{ implementer: sol }, astra, {}, []],
+		[{ default: astra }, astra, {}, []],
+		[{ implementer: sol }, sol, {}, []],
 		[roles, astra, { SIDECAR_MODEL: "gpt-6.2-astra" }, []],
 		[roles, "provider/env-model", { SIDECAR_MODEL: "provider/env-model" }, []],
 		[roles, "provider/flag-model", { SIDECAR_MODEL: "provider/env-model" }, ["--model", "provider/flag-model"]],
@@ -166,12 +167,12 @@ test("--model and --thinking choose a fresh slot's model; follow-ups refuse anot
 	assert.equal(f.prompts.length, 1);
 });
 
-test("pi roles default to astra; reviewers and researchers think at high, others at medium", async (t) => {
+test("other Pi roles default to Sol; researchers think at high, implementers and explorers at medium", async (t) => {
 	for (const [role, thinking] of [["implementer", "medium"], ["explorer", "medium"], ["researcher", "high"]]) {
 		const f = fixture(t, () => ({ type: "completed", result: "done" }));
 		const run = await f.run("--slot", "5", "--role", role, "ask", "x");
 		assert.equal(run.code, 0, run.stderr);
-		assert.deepEqual(f.starts.at(-1)!.slice(2), ["--model", "openai-codex/gpt-6.2-astra", "--thinking", thinking]);
+		assert.deepEqual(f.starts.at(-1)!.slice(2), ["--model", "openai-codex/gpt-6.2-sol", "--thinking", thinking]);
 	}
 });
 

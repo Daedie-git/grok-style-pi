@@ -145,7 +145,7 @@ function modelConfig(env: NodeJS.ProcessEnv, role: Role) {
 	if (!config) throw new Error(`invalid sidecar configuration: ${file}`);
 	const { claudeModels = ["claude-opus-5-5", "claude-sonnet-5-5"], piModel } = config;
 	if (!Array.isArray(claudeModels) || claudeModels.some((model) => typeof model !== "string" || !model.trim())) throw new Error(`claudeModels in ${file} must be a list of model ids`);
-	let selected = "openai-codex/gpt-6.2-astra";
+	let selected = "openai-codex/gpt-6.2-sol";
 	if (piModel !== undefined) {
 		const invalid = `piModel in ${file} must be a model id or a role map of model ids`;
 		if (typeof piModel === "string" && piModel.trim()) selected = piModel.trim();

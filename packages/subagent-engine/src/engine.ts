@@ -11,7 +11,7 @@ import { delegationLimits, type DelegationLimits } from "./delegation-limits.ts"
 import { compileToolSurface, type ToolLite } from "./context/capabilities.ts";
 import { resolveEffort, resolveModel, roleDefaultEffort, type ModelLite } from "./context/model.ts";
 import { childSystemPrompt, contextFilePolicy, taskMessage } from "./context/prompt.ts";
-import { allowedListing, allowedModel, DEFAULT_CLAUDE_MODELS, notAllowed } from "./context/claude-models.ts";
+import { allowedListing, allowedModel, bare, DEFAULT_CLAUDE_MODELS, notAllowed } from "./context/claude-models.ts";
 import { claudeMemoryGuard } from "./claude-memory/recall.ts";
 import { canonicalAgentType, discoverDefinitions, selectDefinition, type DefinitionSet } from "./definitions/discovery.ts";
 import { launchResultText, noticeText } from "./policy/text.ts";
@@ -433,7 +433,9 @@ export class Engine {
 			if (winner?.[0] === "definition") definition.model = checked.model;
 			if (claudeCode && (!winner || checked.model?.toLowerCase() === "inherit")) {
 				if (!claudeModels[0]) return error("claudeModels is empty, so no Claude model is allowed for Claude Code.");
-				params = { ...params, model: claudeModels[0] };
+				// A prefix-only entry would omit --model, and Claude Code would run its own unlisted default.
+				if (!bare(claudeModels[0])) return error(`claudeModels entry ${claudeModels[0]} names no model.`);
+				params = { ...params, model: bare(claudeModels[0]) };
 			}
 		}
 		if (skill) params = { ...params, prompt: [skill.skill.content, params.prompt ?? ""].filter((part) => part.trim()).join("\n\n") };
@@ -898,9 +900,9 @@ export class Engine {
 		}
 		if (!effective) return undefined;
 		// A local Pi pane records provider/id; a local Claude Code pane records the name it ran, which must be listed as is:
-		// an alias such as `opus` may have meant another model when it launched.
+		// an alias such as `opus` may have meant another model when it launched. Both sides compare as native ids.
 		if (conversation.meta.backend === "herdr" && !conversation.meta.herdr?.machine && !effective.includes("/")) {
-			return claudeModels.some((model) => model.toLowerCase() === effective.toLowerCase()) ? undefined : `${notAllowed(effective, claudeModels)} Start a new agent instead.`;
+			return claudeModels.some((model) => bare(model) === bare(effective)) ? undefined : `${notAllowed(effective, claudeModels)} Start a new agent instead.`;
 		}
 		const sessionModel = this.root.ctx.model;
 		if (allowedListing(effective, claudeModels)) return undefined;

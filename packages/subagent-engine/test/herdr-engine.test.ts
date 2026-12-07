@@ -280,13 +280,15 @@ test("Claude Code panes accept versioned spellings of allowed models, and the Ag
 			{ name: "Agent", args: { ...assignment, backend: undefined, name: "dotted", runtime: "claude-code", model: "opus-5.5" } },
 			{ name: "Agent", args: { ...assignment, backend: undefined, name: "spaced", runtime: "claude-code", model: "Claude Sonnet 5.5" } },
 			{ name: "Agent", args: { ...assignment, backend: undefined, name: "prefixed", runtime: "claude-code", model: "claude-opus-5.5" } },
+			{ name: "Agent", args: { ...assignment, backend: undefined, name: "provider", runtime: "claude-code", model: "anthropic/claude-sonnet-5-5" } },
 			{ name: "Agent", args: { ...assignment, backend: undefined, name: "unknown", runtime: "claude-code", model: "opus-6" } },
 		] } : { text: "Parent useful work" });
 	const agent = harness.parent.getAllTools().find((tool) => tool.name === "Agent");
 	assert.match(JSON.stringify(agent?.parameters), /Claude models: claude-opus-5-5, claude-sonnet-5-5 \(or opus, sonnet for the first listed of that family\)/);
 	await harness.parent.prompt("Run Claude", { source: "extension" });
 	assert.ok(toolResultText(harness.parent, "Agent").some((text) => /Model opus-6 is not allowed/.test(text)));
-	assert.deepEqual(fake.spawns.map((spawn) => spawn.model).sort(), ["claude-opus-5-5", "claude-opus-5-5", "claude-sonnet-5-5"]);
+	// Claude Code receives native ids, never Pi's anthropic/ provider prefix.
+	assert.deepEqual(fake.spawns.map((spawn) => spawn.model).sort(), ["claude-opus-5-5", "claude-opus-5-5", "claude-sonnet-5-5", "claude-sonnet-5-5"]);
 });
 
 test("Claude Code panes refuse other Claude models and default to Opus 5.5", { timeout: 20_000 }, async (t) => {
@@ -365,6 +367,28 @@ test("a deferred pane continuation refuses a model removed from claudeModels bef
 	assert.equal(resumes.length, 0);
 	assert.equal(conversation.meta.runs.at(-1)!.status, "failed");
 	assert.match(JSON.stringify(harness.engine.inbox(conversation.meta.agentId).all()), /claude-sonnet-5-5 is not allowed/);
+});
+
+test("a prefix-only claudeModels entry refuses Claude Code instead of running its default", { timeout: 20_000 }, async (t) => {
+	const { harness, fake } = await setup(t, ({ index }) => index === 0
+		? { tools: [{ name: "Agent", args: { ...assignment, backend: undefined, runtime: "claude-code" } }] } : { text: "Parent useful work" }, { claudeModels: ["anthropic/"] });
+	await harness.parent.prompt("Run Claude", { source: "extension" });
+	assert.match(toolResultText(harness.parent, "Agent")[0], /claudeModels entry anthropic\/ names no model/);
+	assert.equal(fake.spawns.length, 0);
+});
+
+test("a provider-qualified claudeModels entry launches and resumes Claude Code with the native id", { timeout: 20_000 }, async (t) => {
+	const { harness, fake } = await setup(t, ({ index }) => index === 0
+		? { tools: [
+			{ name: "Agent", args: { ...assignment, backend: undefined, name: "plain", runtime: "claude-code", run_in_background: false } },
+			{ name: "Agent", args: { ...assignment, backend: undefined, name: "named", runtime: "claude-code", model: "anthropic/opus-5.5", run_in_background: false } },
+		] } : { text: "Parent useful work" }, { claudeModels: ["anthropic/claude-opus-5-5"] });
+	await harness.parent.prompt("Run Claude", { source: "extension" });
+	assert.deepEqual(fake.spawns.map((spawn) => spawn.model), ["claude-opus-5-5", "claude-opus-5-5"]);
+	const proxies = [...harness.engine.control.conversations.values()];
+	await until(() => proxies.every((proxy) => !proxy.active));
+	for (const proxy of proxies) await harness.engine.sendMessage({ to: proxy.meta.agentId, message: "Continue" }, ROOT_CALLER, `resume-${proxy.meta.agentId}`);
+	await until(() => fake.resumes.length === 2);
 });
 
 test("pre-allowlist Claude Code panes with no model or Claude Code's own default or an alias refuse to resume", { timeout: 20_000 }, async (t) => {

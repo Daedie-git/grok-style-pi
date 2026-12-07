@@ -3,14 +3,15 @@ export const DEFAULT_CLAUDE_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5"];
 const FAMILIES = ["opus", "sonnet", "haiku", "fable"];
 
 const isClaude = (name: string) => /claude|opus|sonnet|haiku|fable|^anthropic\//i.test(name);
-const bare = (name: string) => name.replace(/^anthropic\//i, "").toLowerCase();
+/** The native id Claude Code takes: Pi's `anthropic/` provider prefix removed, lowercased. */
+export const bare = (name: string) => name.replace(/^anthropic\//i, "").toLowerCase();
 /** `Claude Opus 5.5`, `opus-5.5` and `claude-opus-5-5` all compare as `opus-5-5`. */
 const loose = (name: string) => bare(name).replace(/[\s._]+/g, "-").replace(/^claude-/, "");
 
 /**
  * A Claude request normalized to an allowed model id (`opus` names the first allowed Opus; `opus-5.5` or `Claude Opus 5.5`
  * name `claude-opus-5-5`), or an error; other models pass through. `claudeCode`: every name is a Claude model, so Claude
- * Code's own aliases such as `default` are refused.
+ * Code's own aliases such as `default` are refused, and the result drops Pi's `anthropic/` prefix.
  */
 export function allowedModel(requested: string | undefined, models: string[], claudeCode = false): { model?: string; error?: string } {
 	const name = requested?.trim();
@@ -26,7 +27,10 @@ export function allowedModel(requested: string | undefined, models: string[], cl
 		if (spelled.length > 1) return { error: `Model ${name} is ambiguous; name one of ${spelled.map(bare).join(" or ")}.` };
 		model = spelled[0];
 	}
-	return model ? { model: name.toLowerCase().startsWith("anthropic/") ? `anthropic/${bare(model)}` : bare(model) } : { error: notAllowed(name, models) };
+	// Claude Code takes native ids; only Pi keeps its provider prefix.
+	if (!model) return { error: notAllowed(name, models) };
+	if (!bare(model)) return { error: `claudeModels entry ${model} names no model.` };
+	return { model: !claudeCode && name.toLowerCase().startsWith("anthropic/") ? `anthropic/${bare(model)}` : bare(model) };
 }
 
 export const allowedListing = (id: string, models: string[]) => !isClaude(id) || models.some((item) => bare(item) === bare(id));

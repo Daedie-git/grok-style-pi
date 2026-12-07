@@ -21,7 +21,9 @@ test("every name the base resolver accepted resolves to the same model", () => {
 		"anthropic/claude-opus-5-5", "claude-opus-5.5", "anthropic/claude-opus-5.5", "Claude-Opus-5-5", "opus-5.5", "claude-opus-4-5", "gpt-6"];
 	for (const models of lists) for (const name of names) for (const claudeCode of [false, true]) {
 		const before = baseResolver(name, models, claudeCode);
-		if (before !== undefined) assert.equal(allowedModel(name, models, claudeCode).model, before, `${name} in ${JSON.stringify(models)}`);
+		// Claude Code now gets the native id without Pi's provider prefix.
+		const expected = claudeCode ? before?.replace(/^anthropic\//, "") : before;
+		if (before !== undefined) assert.equal(allowedModel(name, models, claudeCode).model, expected, `${name} in ${JSON.stringify(models)}`);
 	}
 });
 
@@ -49,4 +51,8 @@ test("a bare family keyword names the first listed of its family even when liste
 
 test("a loose spelling keeps a provider-qualified allowlist entry intact", () => {
 	assert.deepEqual(allowedModel("anthropic/anthropic/claude-opus-5.5", ["anthropic/anthropic/claude-opus-5-5"]), { model: "anthropic/anthropic/claude-opus-5-5" });
+});
+
+test("a prefix-only allowlist entry names no model", () => {
+	assert.match(allowedModel("anthropic/", ["anthropic/"], true).error ?? "", /names no model/);
 });

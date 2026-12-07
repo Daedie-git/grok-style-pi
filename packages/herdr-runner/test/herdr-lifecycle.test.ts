@@ -789,8 +789,9 @@ test("a dead observation yields to any run change, even within one millisecond",
 	assert.equal((await f.runner.read(f.ref)).phase, "running");
 });
 
-test("a machine's slow pi keeps its start window on launch and on resume", async (t) => {
-	const f = await fixture(t, { machine: "lappy" });
+for (const machine of ["lappy", undefined]) test(`${machine ? "a machine's" : "a local"} slow pi keeps its start window on launch and on resume`, async (t) => {
+	// Lappy's own sidecars stalled 35 s in a local pane and failed the old 15 s local window.
+	const f = await fixture(t, machine ? { machine } : {});
 	const assertStartWindow = async (ref: typeof f.ref) => {
 		f.advance(30_000);
 		await f.runner.maintain();
@@ -811,13 +812,6 @@ test("dismissing a startup prompt restores a machine's start window", () => {
 	assert.equal(transition(run, { type: "unblocked" }, 1000).deadline, 121_000);
 	const { startTimeoutMs: _, ...local } = run;
 	assert.equal(transition(local, { type: "unblocked" }, 1000).deadline, 16_000);
-});
-
-test("a local pi keeps the short start window", async (t) => {
-	const f = await fixture(t);
-	f.advance(16_000);
-	await f.runner.maintain();
-	assert.equal((await f.runner.read(f.ref)).phase, "failed");
 });
 
 test("a session this runner cannot reach keeps its runs", async (t) => {
@@ -1232,7 +1226,7 @@ test("cancelling Claude Code closes its pane through its own session", async (t)
 test("an agent confirmed alive still meets its start deadline", async (t) => {
 	const f = await fixture(t);
 	f.client.listAgents = async () => [];
-	f.advance(16_000);
+	f.advance(121_000);
 	await f.runner.maintain();
 	const run = await f.runner.read(f.ref);
 	assert.equal(run.phase, "failed");

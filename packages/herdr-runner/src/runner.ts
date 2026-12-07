@@ -22,7 +22,7 @@ const MACHINE_MAINTENANCE_LEASE_MS = 60_000;
 /** A local pass renews at most this often, leaving nearly a whole lease at one write a second. */
 const LEASE_RENEWAL_MS = 1000;
 /** Pi on a loaded laptop took 20s to pick up its task. A pi that exits is caught sooner, by its missing name. */
-const MACHINE_START_TIMEOUT_MS = 120_000;
+const PI_START_TIMEOUT_MS = 120_000;
 // An interactive Claude pane can take longer than a Pi child to reach UserPromptSubmit.
 const CLAUDE_PROMPT_TIMEOUT_MS = 60_000;
 /** How long a dispatch waits for a Claude pane to become ready, inside its start window. */
@@ -536,9 +536,10 @@ export class HerdrRunner {
 		return pane?.session !== undefined && sameSession(pane.session, agent);
 	}
 
-	private startTimeoutMs(runtime: SpawnRequest["runtime"]): number | undefined {
-		if (this.machine) return MACHINE_START_TIMEOUT_MS;
-		return runtime === "claude-code" ? CLAUDE_PROMPT_TIMEOUT_MS : undefined;
+	private startTimeoutMs(runtime: SpawnRequest["runtime"]): number {
+		// Pi startup on a loaded Windows laptop has stalled 27-47 s, locally as well as over SSH; a dead pane still fails at once.
+		if (this.machine || runtime !== "claude-code") return PI_START_TIMEOUT_MS;
+		return CLAUDE_PROMPT_TIMEOUT_MS;
 	}
 
 	private get maintenanceLeaseMs(): number {

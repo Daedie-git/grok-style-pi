@@ -350,7 +350,7 @@ test("expired input cannot start Pi after it has been queued", async (t) => {
 	const ref = await f.runner.spawn(request());
 	const c = await attach(f.runner, ref);
 	await c.child.poll();
-	f.advance(20_000);
+	f.advance(121_000); // past the 120 s Pi start window
 	await f.runner.reconcile();
 	assert.equal((await f.runner.read(ref)).phase, "failed");
 	assert.deepEqual(await c.child.input(c.sent[0].text), { action: "handled" });
@@ -364,7 +364,7 @@ test("unacknowledged cancellation cannot time out into a false stopped result", 
 	const c = await attach(f.runner, ref);
 	await c.child.poll();
 	await f.runner.cancel(ref);
-	f.advance(20_000);
+	f.advance(121_000); // past the 120 s Pi start window
 	await f.runner.reconcile(ref);
 	const value = await f.runner.read(ref);
 	assert.equal(value.phase, "failed");
@@ -397,7 +397,7 @@ test("one unavailable agent does not prevent another run's lifecycle reconciliat
 	const f = fixture(t);
 	const first = await f.runner.spawn(request());
 	const second = await f.runner.spawn(request());
-	f.advance(20_000);
+	f.advance(121_000); // past the 120 s Pi start window
 	const getAgent = f.client.getAgent;
 	f.client.getAgent = async (name, signal) => { if (name === first.agentId) throw new Error("unavailable"); return getAgent(name, signal); };
 	await assert.rejects(f.runner.reconcile(), /unavailable/);

@@ -91,6 +91,7 @@ export function createSubagentEngine(options: SubagentEngineOptions = {}) {
 			forkEnabled: engine.forkEnabled(),
 			offered,
 			exploreAvailable: offered.some((agent) => agent.agentType === "explore"),
+			claudeModels: options.claudeModels,
 		});
 		const create = (): Engine => {
 			const created = new Engine({

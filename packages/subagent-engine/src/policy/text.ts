@@ -5,6 +5,8 @@ export interface PolicyInput {
 	forkEnabled: boolean;
 	offered: { agentType: string; description: string; tools?: string[] }[];
 	exploreAvailable: boolean;
+	/** The host's Claude allowlist, listed in the Agent tool's model parameter; defaults to DEFAULT_CLAUDE_MODELS. */
+	claudeModels?: string[];
 }
 
 const EXPLICIT = "Delegate only when the user explicitly requests agents or names an offered agent type. A request for thoroughness or several subtasks is not such a request. This restriction overrides proactive wording in type descriptions.";

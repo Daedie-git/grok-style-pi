@@ -274,6 +274,21 @@ test("Claude Code panes take opus and sonnet as aliases for the 5.5 models", { t
 	assert.deepEqual(fake.spawns.map((spawn) => spawn.model).sort(), ["claude-opus-5-5", "claude-sonnet-5-5"]);
 });
 
+test("Claude Code panes accept versioned spellings of allowed models, and the Agent tool lists them", { timeout: 20_000 }, async (t) => {
+	const { harness, fake } = await setup(t, ({ index }) => index === 0
+		? { tools: [
+			{ name: "Agent", args: { ...assignment, backend: undefined, name: "dotted", runtime: "claude-code", model: "opus-5.5" } },
+			{ name: "Agent", args: { ...assignment, backend: undefined, name: "spaced", runtime: "claude-code", model: "Claude Sonnet 5.5" } },
+			{ name: "Agent", args: { ...assignment, backend: undefined, name: "prefixed", runtime: "claude-code", model: "claude-opus-5.5" } },
+			{ name: "Agent", args: { ...assignment, backend: undefined, name: "unknown", runtime: "claude-code", model: "opus-6" } },
+		] } : { text: "Parent useful work" });
+	const agent = harness.parent.getAllTools().find((tool) => tool.name === "Agent");
+	assert.match(JSON.stringify(agent?.parameters), /Claude models: claude-opus-5-5, claude-sonnet-5-5 \(or opus, sonnet for the first listed of that family\)/);
+	await harness.parent.prompt("Run Claude", { source: "extension" });
+	assert.ok(toolResultText(harness.parent, "Agent").some((text) => /Model opus-6 is not allowed/.test(text)));
+	assert.deepEqual(fake.spawns.map((spawn) => spawn.model).sort(), ["claude-opus-5-5", "claude-opus-5-5", "claude-sonnet-5-5"]);
+});
+
 test("Claude Code panes refuse other Claude models and default to Opus 5.5", { timeout: 20_000 }, async (t) => {
 	const { harness, fake } = await setup(t, ({ index }) => index === 0
 		? { tools: [
@@ -292,6 +307,8 @@ test("configured claudeModels replace the allowlist, and the first is Claude Cod
 			{ name: "Agent", args: { ...assignment, backend: undefined, name: "plain", runtime: "claude-code" } },
 			{ name: "Agent", args: { ...assignment, backend: undefined, name: "adversary", subagent_type: "adversarial-reviewer" } },
 		] } : { text: "Parent useful work" }, { claudeModels: ["claude-sonnet-6", "claude-opus-6"] });
+	const agent = harness.parent.getAllTools().find((tool) => tool.name === "Agent");
+	assert.match(JSON.stringify(agent?.parameters), /Claude models: claude-sonnet-6, claude-opus-6 \(/);
 	await harness.parent.prompt("Run Claude", { source: "extension" });
 	assert.match(toolResultText(harness.parent, "Agent")[0], /Model claude-opus-5-5 is not allowed; Claude subagents run claude-sonnet-6 or claude-opus-6/);
 	assert.deepEqual(fake.spawns.map((spawn) => spawn.model).sort(), ["claude-opus-6", "claude-sonnet-6"]);

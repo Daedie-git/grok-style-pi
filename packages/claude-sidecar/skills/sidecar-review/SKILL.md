@@ -60,7 +60,7 @@ The sidecar works in the machine's own checkout of the repository, at the same p
 
 ## Brief it
 
-The sidecar only knows what you tell it. Send a `note` at each milestone: the user's goal, an approved plan and where it lives, a decision and its reason, a step finished, a direction change. One or two sentences each.
+The sidecar only knows what you tell it. Send a `note` when something changes what the reviewer should check: the user's goal, an approved plan and where it lives, a decision and its reason, a direction change. One or two sentences each; routine progress belongs in the final handoff.
 
 ```bash
 sidecar note "User approved plan docs/plans/x.md; ownership of FrameGraph stays with Renderer (ADR-0042)."
@@ -102,29 +102,29 @@ sidecar plan path/to/plan.md "What the user asked for and constraints they state
 
 ## Implementation review
 
-After every real implementation, before you report it done, run an adversarial review of the diff while you do your own review in parallel:
+When your user-level instructions call for a review of finished work ("Reviewing changes" in `~/.claude/CLAUDE.md`), run an adversarial review of the diff while you do your own review in parallel:
 
 ```bash
 sidecar diff <base> "Intent of the change and anything non-obvious"
 ```
 
-For a complicated or risky change (it spans subsystems, touches ownership, lifecycle, concurrency, persistence, security or data migration, or is hard to undo), run `coop-review` instead: an adversarial and a same-model review, independently.
+When those instructions call for a second, independent reviewer, run `coop-review` instead: an adversarial and a same-model review, independently.
 
 `<base>` is a single ref for the commit the work started from (`HEAD` when all of it is uncommitted), not an `A..B` or `A...B` range. The review covers commits since base, uncommitted changes, and untracked files. A base that is not an ancestor of HEAD (an updated `origin/main`) is replaced by the merge-base. After committing or pushing, pass the pre-work commit as `<base>`; use `diff`, not `ask`, so the sidecar receives the diff.
 
-The sidecar reproduces each finding and quotes the command and output; it marks the rest `unverified`. Each finding states its origin, `introduced` or `pre-existing`; pre-existing ones come last and do not block. A long request prints a status line to stderr every minute (`SIDECAR_PROGRESS_S`, `0` disables it). Before you report done or push, run `sidecar unreviewed`: it lists files changed since the last diff review and exits 1 if there are any. Send those back through `diff`.
+Each finding carries a failure scenario and an evidence status: `reproduced` (with the command and output), `statically supported`, or `inconclusive`. Each finding states its origin, `introduced` or `pre-existing`; pre-existing ones come last and do not block. A long request prints a status line to stderr every minute (`SIDECAR_PROGRESS_S`, `0` disables it). Before you report done or push, run `sidecar unreviewed`: it lists files changed since the last diff review and exits 1 if there are any. Send those back through `diff`.
 
 A PreToolUse hook enforces this: in a repository with a recorded diff review from any of your slots, `git push`, `gh pr create` and `glab mr create` are denied while files changed since the latest one. Review them. Only a push that needs no review (tickets, docs) may be prefixed with `SIDECAR_REVIEW_SKIP=<why>`, and you tell the user you did.
 
 ## Co-op review
 
-Run `coop-review` for a complicated or risky implementation, or when the user asks for a co-op review:
+Run `coop-review` when a change needs a second, independent reviewer, or when the user asks for a co-op review:
 
 ```bash
 sidecar coop-review [--pi-slot N] [--claude-slot M] <base> "Intent of the change"
 ```
 
-A pi adversarial reviewer (slot 98) and a Claude Code reviewer (slot 99) review the diff independently and in parallel. The slots are dedicated and the command reserves them for the whole run and fails at once if one is busy or in another coop-review. The report lists both reviews. Cross-reference them yourself: match findings that describe the same defect, verify each against the code, and handle them as in Handle the report, rejecting through the slot that raised the finding. After fixing, call `coop-review` again with the same slots so both reviewers keep their memory. Exit 3 names the slot that asked; reply with `sidecar --slot N answer`, then rerun. Cancelling it (exit 130/143) stops nothing: the reviewers finish their requests and the slots stay busy until then. It runs locally and does not accept `--slot`, `--agent` or `--role`.
+A pi adversarial reviewer (slot 98) and a Claude Code reviewer (slot 99) review the diff independently and in parallel. The slots are dedicated and the command reserves them for the whole run and fails at once if one is busy or in another coop-review. The report lists both reviews. Cross-reference them yourself: match findings that describe the same defect, verify each against the code, and handle them as in Handle the report, rejecting through the slot that raised the finding. After fixing, ask the slot that raised each finding to re-check the fix (`sidecar --slot N ask`); run `coop-review` again, with the same slots so both reviewers keep their memory, only when the fix changed the design. Exit 3 names the slot that asked; reply with `sidecar --slot N answer`, then rerun. Cancelling it (exit 130/143) stops nothing: the reviewers finish their requests and the slots stay busy until then. It runs locally and does not accept `--slot`, `--agent` or `--role`.
 
 ## Reviewing a merge request
 

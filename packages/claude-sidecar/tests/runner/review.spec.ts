@@ -51,7 +51,7 @@ test("diff reviews the working tree and records what it covered; unreviewed and 
 	assert.equal(result.code, EXIT.report, result.stderr);
 	const prompt = f.prompts[0];
 	assert.match(prompt, /# Adversarial implementation review/);
-	assert.match(prompt, /Reproduce each finding before you report it/);
+	assert.match(prompt, /Give each finding an evidence status/);
 	assert.match(prompt, /## Intent and context from Claude\nIntent here$/);
 	const diffPath = /change in `(.*\.diff)`/.exec(prompt)![1];
 	const diff = readFileSync(diffPath, "utf8");

@@ -70,5 +70,5 @@ ${text}
 
 Re-check the finding against the current code. Concede only to evidence that refutes your failure scenario; agreement, authority or repetition is not evidence.
 - If the rejection holds, start your report with \`${id}: withdrawn\` and name the evidence that convinced you.
-- If it does not, start with \`${id}: stands\` and restate the failure scenario with a reproduction: the command and its output.`;
+- If it does not, start with \`${id}: stands\` and restate the failure scenario with its evidence: a reproduction (the command and its output) or the code and reasoning that establish it.`;
 }

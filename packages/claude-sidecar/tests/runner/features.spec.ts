@@ -148,6 +148,60 @@ test("a timed-out acceptance kills a TERM-resistant descendant after the leader 
 	pid = undefined;
 });
 
+test("wait returns the original checked report and exit code without running checks again", async (t) => {
+	const f = fixture(t, () => ({ type: "completed", result: "Status: done" }));
+	const repo = repoIn(f.root);
+	const marker = join(repo, "checking");
+	const release = join(repo, "release");
+	const env = { SIDECAR_ACCEPT_TIMEOUT_S: "8" };
+	const asked = f.runWith({ cwd: repo, env, acceptGraceMs: 50 }, "--role", "implementer", "ask", "--accept",
+		`echo once >> checking; while [ ! -e release ]; do sleep 0.02; done; exit 42`, "Task");
+	let waiting: ReturnType<typeof f.run> | undefined;
+	try {
+		for (let i = 0; i < 250 && !existsSync(marker); i++) await delay(20);
+		assert.ok(existsSync(marker), "the acceptance command has started");
+		waiting = f.run("wait");
+		assert.equal(await Promise.race([waiting, delay(100, "pending")]), "pending");
+	} finally { writeFileSync(release, ""); }
+	const original = await asked;
+	assert.equal(original.code, 6, original.stderr);
+	assert.match(original.stdout, /^## Launcher checks: FAIL$/m);
+	assert.ok(waiting);
+	for (const recovered of [await waiting, await f.run("wait")]) {
+		assert.equal(recovered.code, 6);
+		assert.equal(recovered.stdout, original.stdout);
+	}
+	assert.equal((await f.run("report")).stdout, original.stdout);
+	assert.equal(readFileSync(marker, "utf8"), "once\n");
+	const passed = await f.runWith({ cwd: repo }, "ask", "--accept", "true", "New task");
+	const recovered = await f.run("wait");
+	assert.equal(recovered.code, EXIT.report, recovered.stderr);
+	assert.equal(recovered.stdout, passed.stdout);
+	assert.match(recovered.stdout, /^## Launcher checks: PASS$/m);
+});
+
+test("stop --fresh clears checks on an unprofiled slot", async (t) => {
+	const f = fixture(t, () => ({ type: "completed", result: "ok" }));
+	const repo = repoIn(f.root);
+	assert.equal((await f.runWith({ cwd: repo }, "--role", "implementer", "ask", "--accept", "false", "First task")).code, EXIT.validationFailed);
+	const checks = join(f.root, "state", "sc-w1-p1.checks.json");
+	assert.ok(existsSync(checks));
+	assert.equal((await f.run("stop", "--fresh")).code, EXIT.report);
+	assert.ok(!existsSync(checks));
+});
+
+test("invalid acceptance timeout values warn and use the same default in the prompt and timer", async (t) => {
+	const f = fixture(t, () => ({ type: "completed", result: "ok" }));
+	const repo = repoIn(f.root);
+	for (const [i, value] of ["bad", "-1", "0", "2147483.648"].entries()) {
+		const result = await f.runWith({ cwd: repo, env: { SIDECAR_ACCEPT_TIMEOUT_S: value }, acceptGraceMs: 50 },
+			"--role", "implementer", "ask", "--accept", "sleep 0.02", `Task ${i}`);
+		assert.equal(result.code, EXIT.report, result.stderr);
+		assert.equal(result.stderr.match(/invalid SIDECAR_ACCEPT_TIMEOUT_S .*; using 1800 s/g)?.length, 1);
+		assert.match(f.prompts[i], /timeout of 1800 s/);
+	}
+});
+
 test("scope globs follow Bash: * crosses directories", () => {
 	assert.ok(globMatch("src/a/b.ts", "src/*"));
 	assert.ok(globMatch("my dir/new.txt", "my dir/*"));

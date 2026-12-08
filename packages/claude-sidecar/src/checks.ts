@@ -40,14 +40,22 @@ export function globMatch(path: string, glob: string): boolean {
 }
 
 const byBytes = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-const timeoutSeconds = (env: NodeJS.ProcessEnv) => Number(env.SIDECAR_ACCEPT_TIMEOUT_S ?? 1800);
+export function acceptTimeoutSeconds(env: NodeJS.ProcessEnv, warn: (message: string) => void): number {
+	const value = env.SIDECAR_ACCEPT_TIMEOUT_S;
+	const seconds = Number(value ?? 1800);
+	if (Number.isFinite(seconds) && seconds > 0 && seconds * 1000 <= 2 ** 31 - 1) return seconds;
+	warn(`sidecar: invalid SIDECAR_ACCEPT_TIMEOUT_S ${JSON.stringify(value)}; using 1800 s\n`);
+	return 1800;
+}
 
 export class Checks {
 	private readonly file: string;
 	private readonly dir: string;
+	private readonly saved: SavedChecks | undefined;
 	constructor(dir: string, slotName: string) {
 		this.dir = dir;
 		this.file = join(dir, `${slotName}.checks.json`);
+		this.saved = this.read();
 	}
 
 	private read(): SavedChecks | undefined {
@@ -55,7 +63,7 @@ export class Checks {
 		try { return JSON.parse(readFileSync(this.file, "utf8")) as SavedChecks; } catch { return undefined; }
 	}
 
-	active(): boolean { return !!this.read(); }
+	active(): boolean { return !!this.saved; }
 	clear(): void { rmSync(this.file, { force: true }); }
 
 	/** Records the commands and scope with the tree as it is now. Throws Error with the launcher's message. */
@@ -70,8 +78,8 @@ export class Checks {
 	}
 
 	/** The implementer's completion contract, with what the launcher will check. */
-	contract(env: NodeJS.ProcessEnv): string {
-		const checks = this.read();
+	contract(seconds: number | undefined): string {
+		const checks = this.saved;
 		const lines = [
 			"## Completion contract",
 			"",
@@ -82,15 +90,15 @@ export class Checks {
 			"- A section `## Additions` names each new function, type, option, flag, fallback, file or dependency you added and the part of the task that required it, or says `none`. Remove any addition the task does not require before reporting.",
 		];
 		if (checks) {
-			for (const command of checks.accept) lines.push(`- After your report, the launcher runs \`${command}\` itself in \`${checks.cwd}\` with a timeout of ${timeoutSeconds(env)} s (SIDECAR_ACCEPT_TIMEOUT_S) and shows its result to Claude. Running it while iterating is optional.`);
+			for (const command of checks.accept) lines.push(`- After your report, the launcher runs \`${command}\` itself in \`${checks.cwd}\` with a timeout of ${seconds} s (SIDECAR_ACCEPT_TIMEOUT_S) and shows its result to Claude. Running it while iterating is optional.`);
 			if (checks.scope.length) lines.push(`- Scope: change only files matching ${checks.scope.map((glob) => `\`${glob}\``).join(", ")}. The launcher flags any other file you change.`);
 		}
 		return lines.join("\n");
 	}
 
 	/** Prepends the launcher's own scope and acceptance results to REPORT, whose log files go next to REPORT_PATH. */
-	async run(report: string, reportPath: string, env: NodeJS.ProcessEnv, graceMs = 30_000): Promise<{ body: string; failed: boolean }> {
-		const checks = this.read();
+	async run(report: string, reportPath: string, seconds: number, graceMs = 30_000): Promise<{ body: string; failed: boolean }> {
+		const checks = this.saved;
 		if (!checks) return { body: report, failed: false };
 		let failed = false;
 		const out = ["", `Run by the launcher after the sidecar reported, in \`${checks.cwd}\`.`, ""];
@@ -115,7 +123,6 @@ export class Checks {
 				out.push(`- Scope: could not fingerprint \`${checks.root}\`: ${error instanceof Error ? error.message : String(error)}.`);
 			}
 		}
-		const seconds = timeoutSeconds(env);
 		let n = 0;
 		for (const command of checks.accept) {
 			const log = `${reportPath.replace(/\.md$/, "")}.accept-${++n}.log`;

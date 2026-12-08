@@ -11,7 +11,7 @@ import { HerdrParent, RemoteProtocolError, type ParentOptions } from "../herdr-r
 import { MachineSelectionError } from "../herdr-runner/src/client.ts";
 import { qualifiedAgentId, type HerdrRunner, type SpawnRequest } from "../herdr-runner/src/runner.ts";
 import { isTerminal, type RunRef, type RunSnapshot } from "../herdr-runner/src/state.ts";
-import { Checks } from "./checks.ts";
+import { acceptTimeoutSeconds, Checks } from "./checks.ts";
 import { machineConfig, mapPath, syncMachine } from "./sync.ts";
 import { claudeAncestry, onPath, sessionContext } from "./hook.ts";
 import { coopReview } from "./coop.ts";
@@ -75,8 +75,8 @@ interface RequestOptions {
 	key?: string;
 	/** The question this request answers; it must still be unanswered once the slot lock is held. */
 	answers?: string;
-	/** Builds the prompt under the slot lock, once the slot's role and machine are known. */
-	build?: (slot: { role: Role; machine?: string }) => string;
+	/** Updates the slot's checks under its lock, once its machine is known. */
+	prepare?: (machine?: string) => void;
 }
 
 function parse(argv: string[]): { globals: Globals; command: string; rest: string[] } {
@@ -292,13 +292,10 @@ export class SidecarCli {
 		const key = checked ? sha256([text, ...accept, "--", ...scope, clear ? "clear" : ""].join("\0")) : undefined;
 		return this.request(slot, globals, "ask", text, {
 			keep, key,
-			build: ({ role, machine }) => {
-				if (checked) {
-					if (machine && !clear) throw new UsageError("--accept and --scope run in this checkout; they are not supported for a slot on another machine");
-					if (clear) checks.clear(); else checks.save(this.cwd, accept, scope);
-				}
-				return role === "implementer" ? `${text}\n\n${checks.contract(this.env)}` : text;
-			},
+			prepare: checked ? (machine) => {
+				if (machine && !clear) throw new UsageError("--accept and --scope run in this checkout; they are not supported for a slot on another machine");
+				if (clear) checks.clear(); else checks.save(this.cwd, accept, scope);
+			} : undefined,
 		});
 	}
 
@@ -339,7 +336,12 @@ export class SidecarCli {
 			let record = slot.read();
 			if (record) this.assertBinding(record, globals);
 			this.assertProfile(record, globals);
-			const prompt = options.build?.({ role: record?.role ?? globals.role ?? "adversarial-reviewer", machine: record ? record.machine : globals.machine }) ?? text;
+			const role = record?.role ?? globals.role ?? "adversarial-reviewer";
+			options.prepare?.(record ? record.machine : globals.machine);
+			const checks = new Checks(this.dir, slot.name);
+			const validation = CHECKED.has(kind) && checks.active()
+				? { checks, seconds: acceptTimeoutSeconds(this.env, (message) => this.io.stderr(message)) } : undefined;
+			const prompt = kind === "ask" && role === "implementer" ? `${text}\n\n${checks.contract(validation?.seconds)}` : text;
 			const local = await this.parent.local();
 			await this.publishOwner();
 			await this.adoptTranscript(local).catch(() => undefined);
@@ -368,7 +370,6 @@ export class SidecarCli {
 				const caller = await this.parent.caller(runner, agent.cwd ?? this.cwd, this.ownerSession);
 				ref = await runner.resume(routed.id, prompt, undefined, true, caller);
 			} else {
-				const role = globals.role ?? "adversarial-reviewer";
 				const agent = REVIEW_AGENTS[role] ?? globals.agent ?? "pi";
 				if (globals.agent && globals.agent !== agent) throw new UsageError(`--role ${role} runs ${agent}; --role ${role === "reviewer" ? "adversarial-reviewer" : "reviewer"} runs ${globals.agent}`);
 				const machine = globals.machine;
@@ -377,15 +378,16 @@ export class SidecarCli {
 				ref = await runner.spawn(await this.spawnRequest(runner, role, agent, prompt, globals, options.keep));
 				record = { agentId: qualifiedAgentId(ref.agentId, runner.machine), role, agent, ...(machine ? { machine } : {}), ...(this.profile ? { profile: this.profile.hash } : {}) };
 			}
-			slot.write({ ...record, inflight: hash });
 			const id = requestId(kind, slot.name);
+			slot.saveRunReport(ref.runId, { id, validation: validation ? "pending" : undefined });
+			slot.write({ ...record, inflight: hash });
 			const path = slot.reportPath(id);
 			this.io.stdout(`# Sidecar report (${path})\n`);
 			slot.beginRequest(id, Math.floor(Date.now() / 1000), record.machine);
 			if (kind === "answer") slot.pending(slot.pendingId(), id);
 			try {
 				const settled = await this.settle(local, runner, ref, id);
-				return await this.deliver(slot, record, settled.runner, ref, settled.snapshot, id, kind, globals.slot);
+				return await this.deliver(slot, record, settled.runner, ref, settled.snapshot, id, kind, globals.slot, validation);
 			} finally {
 				await slot.completeRequest(record.agentId, id, Math.floor(Date.now() / 1000));
 			}
@@ -523,7 +525,8 @@ export class SidecarCli {
 		return EXIT.blocked;
 	}
 
-	private async deliver(slot: SlotState, record: SlotRecord, runner: HerdrRunner, ref: RunRef, snapshot: RunSnapshot, id: string, kind: string, slotNumber: string): Promise<number> {
+	private async deliver(slot: SlotState, record: SlotRecord, runner: HerdrRunner, ref: RunRef, snapshot: RunSnapshot, id: string, kind: string, slotNumber: string,
+		validation?: { checks: Checks; seconds: number } | "unknown"): Promise<number> {
 		if (snapshot.phase === "blocked") return this.blocked((await runner.resolve(ref.agentId)).herdrName);
 		let report = snapshot.result ?? "";
 		let question: string | undefined;
@@ -543,13 +546,17 @@ export class SidecarCli {
 			for (const held of await new Rejections(this.dir, slot.name).apply(body)) {
 				this.io.stderr(`sidecar: the reviewer holds ${held}; fix it, or reject again with new evidence, or overrule it with: sidecar --slot ${slotNumber} reject --overrule ${held} REASON (then tell the user)\n`);
 			}
-			const checks = new Checks(this.dir, slot.name);
-			if (!question && CHECKED.has(kind) && checks.active()) {
-				this.io.stderr("sidecar: running launcher checks\n");
-				({ body, failed: validationFailed } = await checks.run(body, slot.reportPath(id), this.env, this.options.acceptGraceMs));
-			}
 		}
-		slot.saveReport(id, body);
+		const validationUnknown = !question && validation === "unknown";
+		if (validationUnknown) body = `## Launcher checks: UNKNOWN\n\nThe original launcher did not record a validation result. Checks were not rerun.\n\n${body}`;
+		if (!question && validation && validation !== "unknown") {
+			this.io.stderr("sidecar: running launcher checks\n");
+			({ body, failed: validationFailed } = await validation.checks.run(body, slot.reportPath(id), validation.seconds, this.options.acceptGraceMs));
+		}
+		slot.saveReport(id, body, !validationUnknown);
+		if (!question && validation && validation !== "unknown") {
+			slot.saveRunReport(ref.runId, { id, validation: validationFailed ? "fail" : "pass" });
+		}
 		this.io.stdout(kind === "note" && !question ? "noted\n" : `${body.trimEnd()}\n`);
 		// The job's output file is the notice's destination; it is written before the outbox entry is acknowledged.
 		await runner.store.acknowledgeNotice(ref.runId).catch(() => undefined);
@@ -558,7 +565,7 @@ export class SidecarCli {
 			this.io.stdout(`NEEDS_ANSWER: ${question}\n`);
 			return EXIT.question;
 		}
-		return validationFailed ? EXIT.validationFailed : EXIT.report;
+		return validationUnknown ? EXIT.failed : validationFailed ? EXIT.validationFailed : EXIT.report;
 	}
 
 	/**
@@ -737,10 +744,34 @@ export class SidecarCli {
 		const { id, runner } = await this.parent.routeLive(record.agentId);
 		const agent = await runner.resolve(id);
 		const ref = { agentId: id, runId: agent.currentRunId };
-		const settled = await this.settle(local, runner, ref);
+		const { snapshot, runner: settledRunner } = await this.settle(local, runner, ref);
+		const printChecked = async () => {
+			const saved = slot.runReport(ref.runId);
+			if (saved?.validation !== "pass" && saved?.validation !== "fail") return undefined;
+			const path = slot.reportPath(saved.id);
+			if (!existsSync(path)) return undefined;
+			this.io.stdout(`# Sidecar report (${path})\n${readFileSync(path, "utf8")}`);
+			await settledRunner.store.acknowledgeNotice(ref.runId).catch(() => undefined);
+			return saved.validation === "fail" ? EXIT.validationFailed : EXIT.report;
+		};
 		const reqId = requestId("wait", slot.name);
-		this.io.stdout(`# Sidecar report (${slot.reportPath(reqId)})\n`);
-		return this.deliver(slot, record, settled.runner, ref, settled.snapshot, reqId, "wait", "");
+		if (snapshot.phase === "blocked") {
+			this.io.stdout(`# Sidecar report (${slot.reportPath(reqId)})\n`);
+			return this.blocked(agent.herdrName);
+		}
+		const checked = await printChecked();
+		if (checked !== undefined) return checked;
+		// The request holds this lock until it has saved its checked report. The OS releases it if the launcher dies.
+		const release = await slot.lock();
+		try {
+			const final = await printChecked();
+			if (final !== undefined) return final;
+			const saved = slot.runReport(ref.runId);
+			// A launcher may die after the runner publishes a resumed run but before the report record is written.
+			const unknown = !!saved?.validation || (!saved && new Checks(this.dir, slot.name).active());
+			this.io.stdout(`# Sidecar report (${slot.reportPath(reqId)})\n`);
+			return await this.deliver(slot, record, settledRunner, ref, snapshot, reqId, "wait", "", unknown ? "unknown" : undefined);
+		} finally { release(); }
 	}
 
 	private report(slot: SlotState): number {
@@ -777,19 +808,21 @@ export class SidecarCli {
 		const fresh = rest.includes("--fresh");
 		for (const flag of rest) if (!["--force", "--fresh"].includes(flag)) throw new UsageError(`stop ${flag} is not supported`);
 		const record = slot.read();
-		if (!record) { this.io.stdout(`slot ${globals.slot} has no sidecar\n`); return EXIT.report; }
-		const { id, runner } = await this.parent.routeLive(record.agentId);
-		const agent = await runner.resolve(id);
-		const ref = { agentId: id, runId: agent.currentRunId };
-		if (!isTerminal((await runner.read(ref)).phase)) {
-			if (!force) { this.io.stderr("sidecar: a request is running; pass --force to stop it\n"); return EXIT.busy; }
-			const snapshot = await runner.cancel(ref);
-			this.io.stdout(`${snapshot.phase === "stopped" ? "stopped" : "stop requested"}: ${agent.herdrName}\n`);
-		} else this.io.stdout(agent.paneState ? `${agent.herdrName} is idle and its pane is closed\n` : `${agent.herdrName} is idle; its pane closes once it settles\n`);
+		if (!record) this.io.stdout(`slot ${globals.slot} has no sidecar\n`);
+		else {
+			const { id, runner } = await this.parent.routeLive(record.agentId);
+			const agent = await runner.resolve(id);
+			const ref = { agentId: id, runId: agent.currentRunId };
+			if (!isTerminal((await runner.read(ref)).phase)) {
+				if (!force) { this.io.stderr("sidecar: a request is running; pass --force to stop it\n"); return EXIT.busy; }
+				const snapshot = await runner.cancel(ref);
+				this.io.stdout(`${snapshot.phase === "stopped" ? "stopped" : "stop requested"}: ${agent.herdrName}\n`);
+			} else this.io.stdout(agent.paneState ? `${agent.herdrName} is idle and its pane is closed\n` : `${agent.herdrName} is idle; its pane closes once it settles\n`);
+		}
 		if (fresh) {
 			// A request still finishing (launcher checks) would write its slot back; wait for it unless forced.
 			let release: (() => void) | undefined;
-			if (!force) {
+			if (!force || !record) {
 				const now = new AbortController();
 				now.abort();
 				release = await slot.lock(now.signal).catch(() => undefined);
@@ -797,11 +830,10 @@ export class SidecarCli {
 			}
 			try {
 				await slot.withStateLock(() => {
-					if (slot.read()?.agentId !== record.agentId) return;
-					// A rebound profiled worker must not run the previous checkout's acceptance commands.
-					if (record.profile) new Checks(this.dir, slot.name).clear();
+					if (slot.read()?.agentId !== record?.agentId) return;
+					new Checks(this.dir, slot.name).clear();
 					slot.forget();
-					this.io.stdout(`slot ${globals.slot} forgotten; the next request starts a new conversation\n`);
+					if (record) this.io.stdout(`slot ${globals.slot} forgotten; the next request starts a new conversation\n`);
 				});
 			} finally { release?.(); }
 		}

@@ -62,6 +62,12 @@ function readText(path: string): string | undefined {
 	try { return readFileSync(path, "utf8").trim(); } catch { return undefined; }
 }
 
+interface RunReport {
+	id: string;
+	/** Pending until the checked report is saved and final. Omitted for unchecked requests. */
+	validation?: "pending" | "pass" | "fail";
+}
+
 export class SlotState {
 	readonly dir: string;
 	readonly name: string;
@@ -141,11 +147,20 @@ export class SlotState {
 
 	reportPath(id: string): string { return join(this.dir, "reports", `${id}.md`); }
 
-	saveReport(id: string, text: string): string {
+	saveReport(id: string, text: string, latest = true): string {
 		const path = this.reportPath(id);
 		writeAtomic(path, text.endsWith("\n") ? text : text + "\n");
-		writeAtomic(this.path(".report"), path + "\n");
+		if (latest) writeAtomic(this.path(".report"), path + "\n");
 		return path;
+	}
+
+	runReport(runId: string): RunReport | undefined {
+		const text = readText(join(this.dir, "reports", `${runId}.json`));
+		try { return text ? JSON.parse(text) as RunReport : undefined; } catch { return undefined; }
+	}
+
+	saveRunReport(runId: string, report: RunReport): void {
+		writeAtomic(join(this.dir, "reports", `${runId}.json`), JSON.stringify(report) + "\n");
 	}
 
 	latestReport(): string | undefined { return readText(this.path(".report")); }

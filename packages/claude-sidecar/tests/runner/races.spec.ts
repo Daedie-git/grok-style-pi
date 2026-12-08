@@ -196,6 +196,33 @@ test("stop --fresh waits for a finishing request, and a forced one stays forgott
 	assert.equal((await f.run("status")).stdout, "no runner sidecars for this pane\n");
 });
 
+test("wait reports unknown validation if the launcher never records a final result", async (t) => {
+	const f = fixture(t, () => ({ type: "completed", result: "Status: done" }));
+	spawnSync("git", ["init", "-q", f.root]);
+	spawnSync("git", ["-C", f.root, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--allow-empty", "-qm", "base"]);
+	const rename = fs.renameSync;
+	const mocked = t.mock.method(fs, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
+		if (String(to).endsWith(".json") && readFileSync(from, "utf8").includes('"validation":"pass"')) throw new Error("final validation write failed");
+		rename(from, to);
+	});
+	syncBuiltinESMExports();
+	try {
+		const asked = await f.run("--role", "implementer", "ask", "--accept", "echo once >> invocations", "Task");
+		assert.equal(asked.code, EXIT.failed);
+		assert.match(asked.stderr, /final validation write failed/);
+	} finally {
+		mocked.mock.restore();
+		syncBuiltinESMExports();
+	}
+	const latest = await f.run("report");
+	const waited = await f.run("wait");
+	assert.equal(waited.code, EXIT.failed, waited.stderr);
+	assert.match(waited.stdout, /^## Launcher checks: UNKNOWN$/m);
+	assert.match(waited.stdout, /^Status: done$/m);
+	assert.equal((await f.run("report")).stdout, latest.stdout);
+	assert.equal(readFileSync(join(f.root, "invocations"), "utf8"), "once\n");
+});
+
 test("maintenance reopens the machines of the owner's remote slots", async (t) => {
 	const root = mkdtempSync(join(tmpdir(), "sidecar-maintain-"));
 	t.after(() => rmSync(root, { recursive: true, force: true }));

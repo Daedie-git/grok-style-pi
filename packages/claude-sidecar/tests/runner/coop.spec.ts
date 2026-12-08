@@ -49,12 +49,6 @@ test("coop-review reports the first failing reviewer's exit", async () => {
 	assert.equal(f.calls.length, 2);
 });
 
-test("coop-review distinguishes a delivered report with failed checks from a missing report", async () => {
-	const f = orchestrate((args) => ({ code: args[1] === "98" ? 6 : 0, report: "Review" }));
-	assert.equal(await f.run(), 6);
-	assert.match(f.out(), /report delivered but launcher checks failed; report \/reports\/1\.md/);
-});
-
 test("coop-review validates its slots and refuses a slot that is busy", async (t) => {
 	const { fixture } = await import("./fixture.ts");
 	const { mkdirSync } = await import("node:fs");

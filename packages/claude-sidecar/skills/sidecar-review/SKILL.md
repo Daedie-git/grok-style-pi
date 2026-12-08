@@ -136,8 +136,8 @@ The command's first stdout line is `# Sidecar report (<local path>)`, printed be
 
 1. Check each finding against the code. Mark it **confirmed** or **rejected** with the reason.
 2. Fix the confirmed ones.
-3. Reject each finding through `reject`, one per call: `sidecar reject "#2 (title): <reason with evidence>"`. The reviewer re-checks and answers `R<n>: withdrawn` with what convinced it, or `R<n>: stands` with a reproduction. A standing finding is a defect until you fix it or disprove it with new evidence. Later diff reviews on that slot re-check every rejection not yet withdrawn. `reject --overrule R<n> REASON` settles one against the reviewer; tell the user with the reviewer's failure scenario.
-4. After fixing, send the fix back through `diff` so the review record covers it: `sidecar diff <base> "Fixed #1 and #3 in <files>; review only what changed since your last report."`
+3. Reject each finding through `reject`, one per call: `sidecar reject "#2 (title): <reason with evidence>"`. The reviewer re-checks and answers `R<n>: withdrawn` with what convinced it, or `R<n>: stands` with its evidence: a reproduction, or the code and reasoning that establish it. A standing finding is a defect until you fix it or disprove it with new evidence. Later diff reviews on that slot re-check every rejection not yet withdrawn. `reject --overrule R<n> REASON` settles one against the reviewer; tell the user with the reviewer's failure scenario.
+4. After fixing, send the fix back through `diff` on the slot that raised the findings, so the review record covers it: `sidecar --slot N diff <base> "Fixed #1 and #3 in <files>; review only what changed since your last report."`
 5. Tell the user, in your final summary, which sidecar findings you fixed, which you rejected and why, and which you overruled.
 
 Done when every finding is fixed, withdrawn by the reviewer, or overruled, and the user has that list.

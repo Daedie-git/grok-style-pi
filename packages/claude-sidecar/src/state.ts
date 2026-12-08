@@ -3,8 +3,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, w
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { ROLES } from "../hooks/global-options.ts";
 
-export const ROLES = ["reviewer", "adversarial-reviewer", "implementer", "researcher", "explorer"] as const;
 export type Role = typeof ROLES[number];
 export type Backend = "pi" | "claude";
 

@@ -1,4 +1,5 @@
 import { lex } from './shell'
+import { readGlobalOption } from './global-options.ts'
 
 // The sidecar tool: the model drives sidecars through it. Requests run as detached jobs (scripts/sidecar-job) that
 // outlive plugin reloads; each result comes back as a message, so no request goes unobserved. band.tsx serves it.
@@ -66,8 +67,14 @@ export function parseRequest(e: Record<string, unknown>): Request | { deny: stri
     return { deny: 'args must be a non-empty list of strings' }
   if (input !== undefined && typeof input !== 'string') return { deny: 'input must be a string' }
   const { command, slot, commandIndex } = parseArgs(args)
+  for (let i = 0; i < commandIndex; i += 2) {
+    const { deny } = readGlobalOption(args[i], args[i + 1])
+    if (deny !== undefined) return { deny }
+  }
   if (!command) return { deny: 'args name no command' }
   if (INTERNAL.has(command)) return { deny: `${command} is a hook entry, not a command for the model` }
+  // An option missing its value shifts a later word here; refuse it before a job starts.
+  if (!INLINE.has(command) && !JOB_COMMANDS.has(command)) return { deny: `${command} is not a sidecar command` }
   if (command === 'plan' && (!args[commandIndex + 1] || args[commandIndex + 1] === '-' || input !== undefined))
     return { deny: 'usage: sidecar plan FILE [CONTEXT]. FILE must be a real path, not "-"; put the review context in args, not input.' }
   return { args, cwd: typeof cwd === 'string' && cwd ? cwd : undefined, input, slot, command, inline: INLINE.has(command) }

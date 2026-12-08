@@ -141,6 +141,28 @@ test('quick commands answer inline; hook entries are refused', async ($, on) => 
   expect(internal.deny).toMatch(/hook entry/)
 })
 
+test('invalid global options are refused before announcing or creating a job', async ($, on) => {
+  const s = setup(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  for (const [args, deny] of [
+    [['--slot', '5', '--fresh', 'diff', '96ed7f18f6', '-'], '--fresh belongs to stop: use a new slot for a fresh conversation, or run "--slot N stop --fresh" first'],
+    [['--force', 'diff', 'HEAD'], '--force belongs to stop: use "--slot N stop --force" to stop a running request'],
+    [['--unknown', 'value', 'diff', 'HEAD'], '--unknown is not supported'],
+    [['--model'], '--model needs a value'],
+    [['--slot', 'abc', 'diff', 'HEAD'], '--slot takes a number'],
+    [['--role', 'bogus', 'ask', 'x'], '--role must be one of reviewer, adversarial-reviewer, implementer, researcher, explorer'],
+    [['--agent', 'gpt', 'ask', 'x'], '--agent must be pi or claude'],
+    [['--slot', '2', '--model', '--thinking', 'high', 'ask', 'x'], 'high is not a sidecar command'],
+    [['--machine', '--slot', '5', 'diff', 'HEAD'], '5 is not a sidecar command'],
+  ] as const) {
+    const reply = await $.tool.call({ tool: TOOL, args: [...args] })
+    expect(reply.deny).toBe(deny)
+    expect(reply.result).toBe(undefined)
+  }
+  expect(s.runs).toEqual([])
+  expect(Object.keys(s.files)).toEqual([])
+})
+
 test('invalid plan stdin calls are refused before announcing or creating a job', async ($, on) => {
   const s = setup(on)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
@@ -160,6 +182,16 @@ test('invalid plan stdin calls are refused before announcing or creating a job',
   }
   expect(s.runs).toEqual([])
   expect(Object.keys(s.files)).toEqual([])
+})
+
+test('a global option value starting with -- still starts a job', async ($, on) => {
+  const s = setup(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const args = ['--profile-file', '--x.json', 'ask', 'x']
+  const reply = await $.tool.call({ tool: TOOL, args })
+  expect(reply.deny).toBe(undefined)
+  expect(reply.result).toMatch(/^Started job/)
+  expect(s.runs.at(-1)!.slice(-args.length)).toEqual(args)
 })
 
 test('plan file and context arguments and ask stdin still start jobs', async ($, on) => {

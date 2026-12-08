@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { readGlobalOption, ROLES } from "../hooks/global-options.ts";
 import { HerdrParent, RemoteProtocolError, type ParentOptions } from "../herdr-runner/src/parent.ts";
 import { MachineSelectionError } from "../herdr-runner/src/client.ts";
 import { qualifiedAgentId, type HerdrRunner, type SpawnRequest } from "../herdr-runner/src/runner.ts";
@@ -21,12 +22,13 @@ import { pushGate } from "./push-gate.ts";
 import { Rejections, rejectionPrompt } from "./rejections.ts";
 import { latestReviewedFile, planPrompt, prepareDiff, unreviewedSince } from "./review.ts";
 import { parseSessionStart, recordTranscript, recordedTranscript } from "./session.ts";
-import { REVIEW_AGENTS, ROLES, SlotState, acquireLock, ownerName, requestId, slotName, stateDir, type Backend, type Role, type SlotRecord } from "./state.ts";
+import { REVIEW_AGENTS, SlotState, acquireLock, ownerName, requestId, slotName, stateDir, type Backend, type Role, type SlotRecord } from "./state.ts";
 
 /** Exit codes the plugin's job messages and the skill rely on. */
 export const EXIT = { report: 0, failed: 1, noReport: 2, question: 3, duplicate: 4, blocked: 5, busy: 7 } as const;
 
 /** The launcher commands. */
+// The band refuses commands outside INLINE, JOB_COMMANDS and INTERNAL in hooks/jobs.ts; add a new command there too.
 export const RUNNER_COMMANDS = new Set([
 	"ask", "answer", "note", "steer", "status", "report", "stop", "wait", "maintain",
 	"plan", "diff", "unreviewed", "push-gate", "reject", "keep", "unkeep", "session-start", "coop-review", "sync-machine",
@@ -79,18 +81,12 @@ function parse(argv: string[]): { globals: Globals; command: string; rest: strin
 	const globals: Globals = { slot: "1" };
 	let i = 0;
 	for (; i < argv.length && argv[i].startsWith("--"); i += 2) {
-		const value = argv[i + 1];
-		if (value === undefined) throw new UsageError(`${argv[i]} needs a value`);
-		switch (argv[i]) {
-			case "--slot": if (!/^\d+$/.test(value)) throw new UsageError("--slot takes a number"); globals.slot = value; break;
-			case "--role": if (!(ROLES as readonly string[]).includes(value)) throw new UsageError(`--role must be one of ${ROLES.join(", ")}`); globals.role = value as Role; break;
-			case "--agent": if (value !== "pi" && value !== "claude") throw new UsageError("--agent must be pi or claude"); globals.agent = value; break;
-			case "--machine": globals.machine = value; break;
-			case "--remote-cwd": globals.remoteCwd = value; break;
-			case "--profile-file": globals.profileFile = value; break;
-			case "--model": globals.model = value; break;
-			case "--thinking": globals.thinking = value; break;
-			default: throw new UsageError(`${argv[i]} is not supported`);
+		const { deny, key, value } = readGlobalOption(argv[i], argv[i + 1]);
+		if (deny !== undefined) throw new UsageError(deny);
+		switch (key) {
+			case "role": globals.role = value; break;
+			case "agent": globals.agent = value; break;
+			default: globals[key] = value;
 		}
 	}
 	return { globals, command: argv[i] ?? "", rest: argv.slice(i + 1) };

@@ -257,6 +257,19 @@ test("scripts/sidecar runs the front-end, and its hook entries return at once", 
 		const status = spawnSync(launcher, ["--slot", "3", "status"], { env, encoding: "utf8" });
 		assert.equal(status.status, EXIT.failed);
 		assert.match(status.stderr, /run inside a herdr pane or a Herdr app terminal/);
+		for (const [args, stderr] of [
+			[["--slot", "5", "--fresh", "diff", "HEAD"], '--fresh belongs to stop: use a new slot for a fresh conversation, or run "--slot N stop --fresh" first'],
+			[["--force", "status"], '--force belongs to stop: use "--slot N stop --force" to stop a running request'],
+			[["--machine"], "--machine needs a value"],
+			[["--slot", "abc", "diff", "HEAD"], "--slot takes a number"],
+			[["--role", "bogus", "ask", "x"], "--role must be one of reviewer, adversarial-reviewer, implementer, researcher, explorer"],
+			[["--agent", "gpt", "ask", "x"], "--agent must be pi or claude"],
+			[["--profile-file", "--x.json", "status"], "run inside a herdr pane or a Herdr app terminal"],
+		] as const) {
+			const invalid = spawnSync(launcher, args, { env, encoding: "utf8" });
+			assert.equal(invalid.status, EXIT.failed);
+			assert.equal(invalid.stderr, `sidecar: ${stderr}\n`);
+		}
 		for (const hook of ["session-end", "sweep", "done-close"]) assert.equal(spawnSync(launcher, [hook], { env }).status, 0);
 	} finally { rmSync(home, { recursive: true, force: true }); }
 });

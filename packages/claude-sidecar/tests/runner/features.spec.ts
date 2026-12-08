@@ -156,21 +156,20 @@ test("wait returns the original checked report and exit code without running che
 	const env = { SIDECAR_ACCEPT_TIMEOUT_S: "8" };
 	const asked = f.runWith({ cwd: repo, env, acceptGraceMs: 50 }, "--role", "implementer", "ask", "--accept",
 		`echo once >> checking; while [ ! -e release ]; do sleep 0.02; done; exit 42`, "Task");
-	let waiting: ReturnType<typeof f.run> | undefined;
 	try {
 		for (let i = 0; i < 250 && !existsSync(marker); i++) await delay(20);
 		assert.ok(existsSync(marker), "the acceptance command has started");
-		waiting = f.run("wait");
-		assert.equal(await Promise.race([waiting, delay(100, "pending")]), "pending");
+		const running = await Promise.race([f.run("wait"), delay(1000)]);
+		assert.ok(running, "wait returns while validation still runs");
+		assert.equal(running.code, EXIT.failed, running.stderr);
+		assert.match(running.stdout, /## Launcher checks: UNKNOWN[\s\S]*Status: done/);
 	} finally { writeFileSync(release, ""); }
 	const original = await asked;
 	assert.equal(original.code, 6, original.stderr);
 	assert.match(original.stdout, /^## Launcher checks: FAIL$/m);
-	assert.ok(waiting);
-	for (const recovered of [await waiting, await f.run("wait")]) {
-		assert.equal(recovered.code, 6);
-		assert.equal(recovered.stdout, original.stdout);
-	}
+	const failed = await f.run("wait");
+	assert.equal(failed.code, EXIT.validationFailed, failed.stderr);
+	assert.equal(failed.stdout, original.stdout);
 	assert.equal((await f.run("report")).stdout, original.stdout);
 	assert.equal(readFileSync(marker, "utf8"), "once\n");
 	const passed = await f.runWith({ cwd: repo }, "ask", "--accept", "true", "New task");

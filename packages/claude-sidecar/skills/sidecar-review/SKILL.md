@@ -144,7 +144,7 @@ Done when every finding is fixed, withdrawn by the reviewer, or overruled, and t
 
 ## Long-running requests
 
-`plan`, `diff`, `ask`, `answer` and idle `steer` wait without a deadline until the sidecar finishes, so an implementation task that takes hours is one job. If a request's job was lost, run `sidecar --slot N wait`: it waits for the slot's current run and any launcher checks. It returns the saved checked report and its exit code without rerunning checks. If the launcher died before recording validation, `wait` prints `## Launcher checks: UNKNOWN` and exits 1.
+`plan`, `diff`, `ask`, `answer` and idle `steer` wait without a deadline until the sidecar finishes, so an implementation task that takes hours is one job. If a request's job was lost, run `sidecar --slot N wait`: it waits for the slot's current run, but does not wait for or rerun launcher checks. It returns the saved validation result, or exits 0 if the run was recorded as unchecked. If validation is unavailable, `wait` prints `## Launcher checks: UNKNOWN` and exits 1. Questions still exit 3; runs without a report exit 2.
 
 `sidecar status` shows each slot's role, agent, machine, run state and pane. If a run fails without a report, the command exits 2 with the reason. Check the failure before deciding whether to retry.
 

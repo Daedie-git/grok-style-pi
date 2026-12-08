@@ -205,6 +205,61 @@ for (const oldValidation of ["unchecked", "pending", "failed"] as const) {
 	});
 }
 
+function gate() {
+	let open!: () => void;
+	const ready = new Promise<void>((resolve) => { open = resolve; });
+	return { open, ready };
+}
+
+for (const missing of [true, false]) {
+	test(missing ? "clearing slot checks cannot turn missing run metadata into success" : "wait returns an old question while its answer is still running", async (t) => {
+		const old = gate(), next = gate(), captured = gate(), resume = gate();
+		const f = fixture(t, async (_, n) => {
+			await (n === 1 ? old : next).ready;
+			if (n === 1 && !missing) return { type: "needs-answer", result: "Proceed?" };
+			return { type: "completed", result: n === 1 ? "First report" : "Second report" };
+		});
+		initRepo(f.root);
+		const dir = join(f.root, "state");
+		const slot = new SlotState(dir, "sc-w1-p1");
+		const rename = fs.renameSync;
+		const mocked = missing ? t.mock.method(fs, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
+			if (String(to).startsWith(join(dir, "reports")) && String(to).endsWith(".json")) throw new Error("report metadata rename denied");
+			rename(from, to);
+		}) : undefined;
+		syncBuiltinESMExports();
+		const asking = f.run("ask", "--accept", "true", "Old task");
+		let waiting: ReturnType<typeof f.run> | undefined;
+		let followUp: ReturnType<typeof f.run> | undefined;
+		try {
+			for (let i = 0; i < 250 && !slot.read(); i++) await delay(20);
+			assert.ok(slot.read());
+			waiting = f.runWith({ parent: { sleep: () => { captured.open(); return resume.ready; } } }, "wait");
+			assert.equal(await Promise.race([captured.ready, waiting, delay(2000, "wait did not capture the run")]), undefined);
+			old.open();
+			const asked = await asking;
+			assert.equal(asked.code, missing ? EXIT.failed : EXIT.question, asked.stderr);
+			if (missing) assert.match(asked.stderr, /report metadata rename denied/);
+			mocked?.mock.restore();
+			syncBuiltinESMExports();
+			followUp = missing ? f.run("ask", "--no-checks", "New task") : f.run("answer", "Yes");
+			for (let i = 0; i < 250 && f.prompts.length < 2; i++) await delay(20);
+			assert.equal(f.prompts.length, 2, "the follow-up has started but cannot finish yet");
+			resume.open();
+			const waited = await Promise.race([waiting, delay(1000)]);
+			assert.ok(waited, "wait does not block behind the follow-up");
+			assert.equal(waited.code, missing ? EXIT.failed : EXIT.question, waited.stderr);
+			if (missing) assert.match(waited.stdout, /## Launcher checks: UNKNOWN[\s\S]*First report/);
+			else assert.equal(waited.stdout, asked.stdout);
+		} finally {
+			mocked?.mock.restore();
+			syncBuiltinESMExports();
+			old.open(); next.open(); resume.open();
+			await Promise.all([asking, waiting, followUp]);
+		}
+	});
+}
+
 test("metadata write failure after spawn leaves a recoverable slot", async (t) => {
 	const f = fixture(t, () => ({ type: "completed", result: "Work complete" }));
 	initRepo(f.root);
@@ -255,7 +310,9 @@ test("a failed answer-marker write preserves duplicate protection", async (t) =>
 		syncBuiltinESMExports();
 	}
 	assert.equal((await f.run("answer", "yes")).code, EXIT.duplicate);
-	assert.equal((await f.run("wait")).code, EXIT.report);
+	const waited = await f.run("wait");
+	assert.equal(waited.code, EXIT.failed, waited.stderr);
+	assert.match(waited.stdout, /## Launcher checks: UNKNOWN[\s\S]*done/);
 	assert.equal(f.prompts.length, 2);
 });
 

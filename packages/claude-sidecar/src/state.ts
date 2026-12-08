@@ -147,10 +147,10 @@ export class SlotState {
 
 	reportPath(id: string): string { return join(this.dir, "reports", `${id}.md`); }
 
-	saveReport(id: string, text: string, latest = true): string {
+	saveReport(id: string, text: string): string {
 		const path = this.reportPath(id);
 		writeAtomic(path, text.endsWith("\n") ? text : text + "\n");
-		if (latest) writeAtomic(this.path(".report"), path + "\n");
+		writeAtomic(this.path(".report"), path + "\n");
 		return path;
 	}
 

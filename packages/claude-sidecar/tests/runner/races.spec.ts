@@ -5,6 +5,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { HerdrClient } from "../../herdr-runner/src/client.ts";
 import { EXIT, SidecarCli } from "../../src/cli.ts";
@@ -149,6 +150,90 @@ test("slot record retries are serialized with forced forgetting", async (t) => {
 		syncBuiltinESMExports();
 		contender.close();
 	}
+});
+
+function initRepo(path: string): void {
+	assert.equal(spawnSync("git", ["init", "-q", path]).status, 0);
+	assert.equal(spawnSync("git", ["-C", path, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--allow-empty", "-qm", "base"]).status, 0);
+}
+
+for (const oldValidation of ["unchecked", "pending", "failed"] as const) {
+	test(`wait replays a superseded ${oldValidation} run without changing the new question or latest report`, async (t) => {
+		let finishOld!: () => void;
+		const oldMayFinish = new Promise<void>((resolve) => { finishOld = resolve; });
+		const f = fixture(t, async (_, n) => {
+			if (n === 1) await oldMayFinish;
+			return n === 2 ? { type: "needs-answer", result: "Proceed?" } : { type: "completed", result: `Done ${n}` };
+		});
+		initRepo(f.root);
+		const accept = oldValidation === "unchecked" ? [] : ["--accept", oldValidation === "failed" ? "false" : "true"];
+		const asking = f.run("ask", ...accept, "Old task");
+		const slot = new SlotState(join(f.root, "state"), "sc-w1-p1");
+		let captured!: () => void;
+		let resume!: () => void;
+		const capturedRun = new Promise<void>((resolve) => { captured = resolve; });
+		const resumeWait = new Promise<void>((resolve) => { resume = resolve; });
+		let waiting: ReturnType<typeof f.run>;
+		let asked: Awaited<typeof asking>;
+		let latest: string;
+		try {
+			for (let i = 0; i < 250 && !slot.read(); i++) await delay(20);
+			assert.ok(slot.read(), "the first request has bound the slot");
+			waiting = f.runWith({ parent: { sleep: () => { captured(); return resumeWait; } } }, "wait");
+			await Promise.race([capturedRun, waiting.then((result) => assert.fail(`wait did not capture the live run: ${result.stderr}`))]);
+			finishOld();
+			asked = await asking;
+			assert.equal(asked.code, oldValidation === "failed" ? EXIT.validationFailed : EXIT.report, asked.stderr);
+			const [{ currentRunId }] = await f.store()!.listAgents();
+			if (oldValidation === "pending") slot.saveRunReport(currentRunId, { ...slot.runReport(currentRunId)!, validation: "pending" });
+			const next = await f.run("ask", "--no-checks", "New task");
+			assert.equal(next.code, EXIT.question, next.stderr);
+			latest = (await f.run("report")).stdout;
+			assert.match(latest, /Proceed\?/);
+		} finally { finishOld(); resume(); }
+		const waited = await waiting;
+		if (oldValidation === "pending") {
+			assert.equal(waited.code, EXIT.failed, waited.stderr);
+			assert.match(waited.stdout, /## Launcher checks: UNKNOWN[\s\S]*Done 1/);
+		} else {
+			assert.equal(waited.code, asked.code, waited.stderr);
+			assert.equal(waited.stdout, asked.stdout);
+		}
+		assert.equal((await f.run("report")).stdout, latest);
+		const answer = await f.run("answer", "Yes");
+		assert.equal(answer.code, EXIT.report, answer.stderr);
+	});
+}
+
+test("metadata write failure after spawn leaves a recoverable slot", async (t) => {
+	const f = fixture(t, () => ({ type: "completed", result: "Work complete" }));
+	initRepo(f.root);
+	const dir = join(f.root, "state");
+	const reports = join(dir, "reports");
+	const rename = fs.renameSync;
+	const mocked = t.mock.method(fs, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
+		if (String(to).startsWith(reports) && String(to).endsWith(".json")) {
+			throw Object.assign(new Error("report metadata rename denied"), { code: "EACCES" });
+		}
+		rename(from, to);
+	});
+	syncBuiltinESMExports();
+	try {
+		const asked = await f.run("ask", "--accept", "echo ran > invocations", "Task");
+		assert.equal(asked.code, EXIT.failed);
+		assert.match(asked.stderr, /report metadata rename denied/);
+	} finally {
+		mocked.mock.restore();
+		syncBuiltinESMExports();
+	}
+	const slot = new SlotState(dir, "sc-w1-p1");
+	assert.ok(slot.read()?.agentId);
+	assert.equal(slot.read()?.inflight, undefined);
+	assert.equal(typeof JSON.parse(readFileSync(join(dir, "sc-w1-p1.request.json"), "utf8")).finished, "number");
+	const waited = await f.run("wait");
+	assert.equal(waited.code, EXIT.failed, waited.stderr);
+	assert.match(waited.stdout, /## Launcher checks: UNKNOWN[\s\S]*Work complete/);
+	assert.ok(!existsSync(join(f.root, "invocations")));
 });
 
 test("a failed answer-marker write preserves duplicate protection", async (t) => {

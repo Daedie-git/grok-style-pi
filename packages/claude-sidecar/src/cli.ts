@@ -133,6 +133,12 @@ async function within<T>(work: Promise<T>, ms: number, machine: string): Promise
 	} finally { clearTimeout(timer); }
 }
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
+
+function reportQuestion(snapshot: RunSnapshot, backend: Backend): { report: string; question?: string } {
+	const report = snapshot.result ?? "";
+	if (snapshot.phase === "needs-answer") return { report, question: report.trim() };
+	return snapshot.phase === "completed" && backend === "claude" ? claudeQuestion(report) : { report };
+}
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
 function modelConfig(env: NodeJS.ProcessEnv, role: Role) {
@@ -379,13 +385,13 @@ export class SidecarCli {
 				record = { agentId: qualifiedAgentId(ref.agentId, runner.machine), role, agent, ...(machine ? { machine } : {}), ...(this.profile ? { profile: this.profile.hash } : {}) };
 			}
 			const id = requestId(kind, slot.name);
-			slot.saveRunReport(ref.runId, { id, validation: validation ? "pending" : undefined });
 			slot.write({ ...record, inflight: hash });
 			const path = slot.reportPath(id);
 			this.io.stdout(`# Sidecar report (${path})\n`);
 			slot.beginRequest(id, Math.floor(Date.now() / 1000), record.machine);
 			if (kind === "answer") slot.pending(slot.pendingId(), id);
 			try {
+				slot.saveRunReport(ref.runId, { id, validation: validation ? "pending" : undefined });
 				const settled = await this.settle(local, runner, ref, id);
 				return await this.deliver(slot, record, settled.runner, ref, settled.snapshot, id, kind, globals.slot, validation);
 			} finally {
@@ -526,18 +532,15 @@ export class SidecarCli {
 	}
 
 	private async deliver(slot: SlotState, record: SlotRecord, runner: HerdrRunner, ref: RunRef, snapshot: RunSnapshot, id: string, kind: string, slotNumber: string,
-		validation?: { checks: Checks; seconds: number } | "unknown"): Promise<number> {
+		validation?: { checks: Checks; seconds: number } | "unknown", readOnly = false): Promise<number> {
 		if (snapshot.phase === "blocked") return this.blocked((await runner.resolve(ref.agentId)).herdrName);
-		let report = snapshot.result ?? "";
-		let question: string | undefined;
-		if (snapshot.phase === "needs-answer") question = report.trim();
-		else if (snapshot.phase === "completed" && record.agent === "claude") ({ report, question } = claudeQuestion(report));
+		const { report, question } = reportQuestion(snapshot, record.agent);
 		if (snapshot.phase !== "completed" && snapshot.phase !== "needs-answer") {
 			this.io.stderr(`sidecar: no report for ${id}: the run ${snapshot.phase}${snapshot.error ? `: ${snapshot.error}` : ""}\n`);
 			if (snapshot.phase === "failed" && !snapshot.accepted && !snapshot.cancelRequested && !snapshot.paneConflict) {
 				this.io.stderr("sidecar: Do not retry on the same slot without checking the startup failure. Inspect the Herdr pane if available; fix the cause before retrying, and use a fresh slot if the failed slot never started a conversation.\n");
 			}
-			await runner.store.acknowledgeNotice(ref.runId).catch(() => undefined);
+			if (!readOnly) await runner.store.acknowledgeNotice(ref.runId).catch(() => undefined);
 			return snapshot.phase === "stopped" ? EXIT.failed : EXIT.noReport;
 		}
 		let body = question && snapshot.phase === "needs-answer" ? `## Question\n\n${question}\n` : report;
@@ -553,14 +556,16 @@ export class SidecarCli {
 			this.io.stderr("sidecar: running launcher checks\n");
 			({ body, failed: validationFailed } = await validation.checks.run(body, slot.reportPath(id), validation.seconds, this.options.acceptGraceMs));
 		}
-		slot.saveReport(id, body, !validationUnknown);
+		if (!readOnly) slot.saveReport(id, body, !validationUnknown);
 		if (!question && validation && validation !== "unknown") {
 			slot.saveRunReport(ref.runId, { id, validation: validationFailed ? "fail" : "pass" });
 		}
 		this.io.stdout(kind === "note" && !question ? "noted\n" : `${body.trimEnd()}\n`);
-		// The job's output file is the notice's destination; it is written before the outbox entry is acknowledged.
-		await runner.store.acknowledgeNotice(ref.runId).catch(() => undefined);
-		if (slot.read()?.agentId === record.agentId) slot.pending(question ? id : undefined);
+		if (!readOnly) {
+			// The job's output file is the notice's destination; it is written before the outbox entry is acknowledged.
+			await runner.store.acknowledgeNotice(ref.runId).catch(() => undefined);
+			if (slot.read()?.agentId === record.agentId) slot.pending(question ? id : undefined);
+		}
 		if (question) {
 			this.io.stdout(`NEEDS_ANSWER: ${question}\n`);
 			return EXIT.question;
@@ -745,39 +750,34 @@ export class SidecarCli {
 		const agent = await runner.resolve(id);
 		const ref = { agentId: id, runId: agent.currentRunId };
 		const { snapshot, runner: settledRunner } = await this.settle(local, runner, ref);
-		const printChecked = async () => {
-			const saved = slot.runReport(ref.runId);
-			if (saved?.validation !== "pass" && saved?.validation !== "fail") return undefined;
-			const path = slot.reportPath(saved.id);
-			if (!existsSync(path)) return undefined;
-			this.io.stdout(`# Sidecar report (${path})\n${readFileSync(path, "utf8")}`);
-			await settledRunner.store.acknowledgeNotice(ref.runId).catch(() => undefined);
-			return saved.validation === "fail" ? EXIT.validationFailed : EXIT.report;
-		};
 		const reqId = requestId("wait", slot.name);
 		if (snapshot.phase === "blocked") {
 			this.io.stdout(`# Sidecar report (${slot.reportPath(reqId)})\n`);
 			return this.blocked(agent.herdrName);
 		}
-		const checked = await printChecked();
-		if (checked !== undefined) return checked;
-		// Only a run whose validation is pending, or unrecorded while checks are active, can still gain a checked report.
 		const early = slot.runReport(ref.runId);
-		if (early ? early.validation !== "pending" : !new Checks(this.dir, slot.name).active()) {
-			this.io.stdout(`# Sidecar report (${slot.reportPath(reqId)})\n`);
-			return await this.deliver(slot, record, settledRunner, ref, snapshot, reqId, "wait", "");
-		}
-		// The request holds this lock until it has saved its checked report. The OS releases it if the launcher dies.
-		const release = await slot.lock();
+		// Wait for pending validation only. Otherwise a busy slot is replayed without waiting for its newer request.
+		const pending = early ? early.validation === "pending" : new Checks(this.dir, slot.name).active();
+		const release = pending ? await slot.lock() : await slot.lock(AbortSignal.abort()).catch(() => undefined);
 		try {
-			const final = await printChecked();
-			if (final !== undefined) return final;
+			// Hold the request lock across recovery so a follow-up cannot change the run after this check.
+			const current = !!release && slot.read()?.agentId === record.agentId
+				&& (await settledRunner.resolve(ref.agentId)).currentRunId === ref.runId && slot.read()?.agentId === record.agentId;
 			const saved = slot.runReport(ref.runId);
-			// A launcher may die after the runner publishes a resumed run but before the report record is written.
-			const unknown = !!saved?.validation || (!saved && new Checks(this.dir, slot.name).active());
-			this.io.stdout(`# Sidecar report (${slot.reportPath(reqId)})\n`);
-			return await this.deliver(slot, record, settledRunner, ref, snapshot, reqId, "wait", "", unknown ? "unknown" : undefined);
-		} finally { release(); }
+			const checked = saved?.validation === "pass" || saved?.validation === "fail";
+			const path = saved && (checked || (!current && !saved.validation)) ? slot.reportPath(saved.id) : undefined;
+			if (path && existsSync(path)) {
+				this.io.stdout(`# Sidecar report (${path})\n${readFileSync(path, "utf8")}`);
+				if (current) await settledRunner.store.acknowledgeNotice(ref.runId).catch(() => undefined);
+				const question = reportQuestion(snapshot, record.agent).question;
+				if (question) { this.io.stdout(`NEEDS_ANSWER: ${question}\n`); return EXIT.question; }
+				return saved?.validation === "fail" ? EXIT.validationFailed : EXIT.report;
+			}
+			// A launcher may die before it can record validation. Replaying a superseded run never changes slot state.
+			const unknown = !!saved?.validation || (!saved && pending);
+			if (current) this.io.stdout(`# Sidecar report (${slot.reportPath(reqId)})\n`);
+			return await this.deliver(slot, record, settledRunner, ref, snapshot, reqId, "wait", "", unknown ? "unknown" : undefined, !current);
+		} finally { release?.(); }
 	}
 
 	private report(slot: SlotState): number {

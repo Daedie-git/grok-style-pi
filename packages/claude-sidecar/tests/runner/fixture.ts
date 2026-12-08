@@ -12,7 +12,7 @@ import { SidecarCli } from "../../src/cli.ts";
 export const OWNER = { paneId: "w1:p1", session: "0b0c0d0e-0000-4000-8000-00000000000a" };
 
 /** A herdr server with the Claude owner's pane, whose Pi children answer each prompt with `reply`. */
-export function fixture(t: test.TestContext, reply: (prompt: string, n: number) => ExecutionEvent) {
+export function fixture(t: test.TestContext, reply: (prompt: string, n: number) => ExecutionEvent | Promise<ExecutionEvent>) {
 	const root = mkdtempSync(join(tmpdir(), "sidecar-runner-"));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
 	const panes = new Map<string, HerdrAgentRef>([[OWNER.paneId, { paneId: OWNER.paneId, session: OWNER.session, focused: false }]]);
@@ -60,7 +60,7 @@ export function fixture(t: test.TestContext, reply: (prompt: string, n: number) 
 				prompts.push(command.text);
 				const ref = { agentId: command.agentId, runId: command.runId };
 				await store().recordExecutionEvent(ref, binding.token, { type: "live" }, Date.now());
-				await store().recordExecutionEvent(ref, binding.token, reply(command.text, prompts.length), Date.now());
+				await store().recordExecutionEvent(ref, binding.token, await reply(command.text, prompts.length), Date.now());
 			}
 			await new Promise((resolve) => setTimeout(resolve, 10));
 		}

@@ -761,7 +761,8 @@ export class SidecarCli {
 			try {
 				if (release && slot.read()?.agentId === record.agentId && (await settledRunner.resolve(ref.agentId)).currentRunId === ref.runId) {
 					await settledRunner.store.acknowledgeNotice(ref.runId).catch(() => undefined);
-					if (question) slot.pending(saved.id);
+					// The slot may have been forgotten while the acknowledgement was pending.
+					if (question && slot.read()?.agentId === record.agentId) slot.pending(saved.id);
 				}
 			} finally { release?.(); }
 			this.io.stdout(`# Sidecar report (${path})\n${readFileSync(path, "utf8")}`);

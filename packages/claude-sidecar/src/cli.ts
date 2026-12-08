@@ -755,6 +755,15 @@ export class SidecarCli {
 		const path = saved && slot.reportPath(saved.id);
 		const { question } = reportQuestion(snapshot, record.agent);
 		if (saved && path && existsSync(path) && (question || saved.validation !== "pending")) {
+			// A launcher that died after saving the report may not have acknowledged the notice or marked the question.
+			// Restore both only when the slot is idle and this run is still its current one.
+			const release = await slot.lock(AbortSignal.abort()).catch(() => undefined);
+			try {
+				if (release && slot.read()?.agentId === record.agentId && (await settledRunner.resolve(ref.agentId)).currentRunId === ref.runId) {
+					await settledRunner.store.acknowledgeNotice(ref.runId).catch(() => undefined);
+					if (question) slot.pending(saved.id);
+				}
+			} finally { release?.(); }
 			this.io.stdout(`# Sidecar report (${path})\n${readFileSync(path, "utf8")}`);
 			if (question) { this.io.stdout(`NEEDS_ANSWER: ${question}\n`); return EXIT.question; }
 			return saved.validation === "fail" ? EXIT.validationFailed : EXIT.report;

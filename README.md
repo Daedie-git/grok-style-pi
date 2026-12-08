@@ -48,6 +48,25 @@ This repository also contains the [Herdr App mods and layout](packages/herdr-app
 
 The [standalone Codex compaction extension](packages/codex-compaction/README.md) uses OpenAI's native checkpoints for `openai-codex`. Install it separately and remove the upstream extension before loading this fork; neither Grok entrypoint loads it automatically.
 
+## Agent issue log
+
+Use `agent-issue` from any coding agent or restricted shell to record problems with its environment without interrupting the work. After `npm install` in this checkout, use `npx --no-install agent-issue` or run `packages/agent-issues/agent-issue.mjs` directly. The standalone npm package exposes the same executable.
+
+```bash
+agent-issue add --category missing-file --summary 'The project config file was missing.' --details 'Expected config/agent.json in the checkout.'
+agent-issue list --since 2026-01-01 --category missing-file
+agent-issue stats
+agent-issue collect
+agent-issue list --all-machines
+agent-issue promote <id>  # Use --yes to confirm non-interactively.
+```
+
+Categories are `missing-file`, `credential`, `tool-failure`, `instruction-conflict`, `harness-bug`, and `other`. `add` prints the issue ID, `list` prints newest-first JSONL, and `stats` counts local issues by category. Pass a short diagnosis, not a transcript or raw log. The recorder redacts common credential patterns and limits the summary and details to 200 and 2,000 characters; redaction is not a guarantee against arbitrary sensitive data. It records Git context and available agent/model/session information, including `AGENT_NAME`, `AGENT_MODEL`, `AGENT_SESSION_ID`, `SIDECAR_SLOT`, and `SIDECAR_ROLE` when set. The Herdr child runner and Codex native compaction also record failures without changing their normal failure behavior.
+
+Records append to `agent-issues/YYYY-MM.jsonl` under `$XDG_STATE_HOME` (default `~/.local/state`) or `%LOCALAPPDATA%` on Windows. `collect` uses `hc exec` to read snapshots from saved machines with Node on the remote core's `PATH`; it does not start a terminal or write on the remote. It keeps collected records in a per-machine `machines/` cache for `list --all-machines` and exits nonzero if any machine could not be collected, without discarding successful snapshots.
+
+`promote` previews a draft and creates it through `herdr-issues` only after a `y`/`yes` response or `--yes`. Automatic filing requires a running coordinator and the original local checkout registered with `herdr-issues`. If it cannot resolve the repository, including for a record only in the remote cache, it prints the draft request for manual filing.
+
 ## Standalone media
 
 To use only `show_image`, `show_video`, and `show_html`, load the media-only entrypoint instead of either Grok entrypoint:
@@ -302,4 +321,4 @@ Requires Node 22.18+ on the 22.x line, or Node 24+ (type stripping) and `@earend
 
 Engine `spawned`, `run-event`, `settled`, and diagnostic events drive activity. Explicit run IDs distinguish continuations even when timestamps coincide. Completed rows retain at most 64,000 characters and no child-session references. Engine children load user extensions normally, but Grok's full entrypoints return early in child context so they do not install chrome, duplicate tools or steering watchers.
 
-`npm test` runs strict typechecks and the Grok, engine, runner and standalone Herdr suites. `npm run typecheck` runs the checks alone; `npm run test:herdr` runs the standalone package gate. `node --test test/activity.test.ts test/subagent-contract.test.ts test/workflow-activity.test.ts test/herdr-integration.test.ts` exercises integration contracts, including real Pi sessions with scripted offline models, reload hydration, cancellation and workflow rendering. Herdr tests use SQLite workers and separate processes with mocked pane operations; no live model requests are needed.
+`npm test` runs strict typechecks and the Grok, agent issue, Codex compaction, engine, runner and standalone Herdr suites. `npm run typecheck` runs the checks alone; `npm run test:herdr` runs the standalone package gate. `node --test test/activity.test.ts test/subagent-contract.test.ts test/workflow-activity.test.ts test/herdr-integration.test.ts` exercises integration contracts, including real Pi sessions with scripted offline models, reload hydration, cancellation and workflow rendering. Herdr tests use SQLite workers and separate processes with mocked pane operations; no live model requests are needed.

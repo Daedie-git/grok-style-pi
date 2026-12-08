@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { createChildSession } from "../src/child.ts";
 import { HerdrStore, type HerdrTask } from "../src/store.ts";
 
 async function fixture(t: test.TestContext) {
@@ -35,6 +36,33 @@ test("parking preserves the completed run and acknowledgement and fences the old
 	assert.notEqual(next.runId, ref.runId);
 	assert.equal((await store.findAgent(task.id))?.paneState, undefined);
 	assert.equal(await store.parkAgent(ref, "w1:p3", 6), false);
+});
+
+test("the child failure path records a diagnostic without including assistant text", async (t) => {
+	const { root, store, sessionFile, task, ref } = await fixture(t);
+	const stateEnv = process.platform === "win32" ? "LOCALAPPDATA" : "XDG_STATE_HOME";
+	const previous = process.env[stateEnv];
+	process.env[stateEnv] = root;
+	t.after(() => { if (previous === undefined) delete process.env[stateEnv]; else process.env[stateEnv] = previous; });
+	const child = await createChildSession(store, task.paneId, { sessionFile, sessionId: "conversation" }, {
+		sendUserMessage() {}, abort() {}, assistantText: () => "raw transcript that must not be copied", streaming: () => false, clearAssistant() {},
+	});
+	assert.ok(child);
+	await child.poll();
+	await child.noteLive();
+	await child.noteSettled("error");
+	await child.noteSettled("error");
+	await child.dispose();
+	assert.equal((await store.read(ref)).error, "The agent failed.");
+	const path = join(root, "agent-issues");
+	const lines = readFileSync(join(path, readdirSync(path)[0]), "utf8").trim().split("\n");
+	assert.equal(lines.length, 1);
+	const issue = JSON.parse(lines[0]);
+	assert.equal(issue.category, "harness-bug");
+	assert.equal(issue.source, "herdr-runner");
+	assert.equal(issue.session, "conversation");
+	assert.match(issue.details, new RegExp(ref.runId));
+	assert.doesNotMatch(lines[0], /raw transcript/);
 });
 
 test("cold resume readiness fails closed for missing or corrupt sessions", async (t) => {

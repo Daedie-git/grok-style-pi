@@ -1,0 +1,153 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join, win32 } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { stateDirectory } from "../src/record.ts";
+
+const bin = fileURLToPath(new URL("../agent-issue.mjs", import.meta.url));
+const month = `${new Date().toISOString().slice(0, 7)}.jsonl`;
+
+function fixture(t: test.TestContext) {
+	const root = mkdtempSync(join(tmpdir(), "agent-issues-"));
+	writeFileSync(join(root, "package.json"), '{"type":"commonjs"}');
+	t.after(() => rmSync(root, { force: true, recursive: true }));
+	const env: NodeJS.ProcessEnv = { ...process.env, XDG_STATE_HOME: root, LOCALAPPDATA: root };
+	return {
+		root, env, dir: join(root, "agent-issues"),
+		run: (...args: string[]) => spawnSync(process.execPath, [bin, ...args], { encoding: "utf8", env }),
+	};
+}
+
+function fakeCli(path: string, program: string) {
+	writeFileSync(path, `#!${process.execPath}\n${program}`, { mode: 0o700 });
+}
+
+test("the CLI appends one line per issue and lists, filters and counts them", t => {
+	const f = fixture(t);
+	Object.assign(f.env, { AGENT_NAME: "codex", AGENT_MODEL: "a-model", AGENT_SESSION_ID: "a-session", SIDECAR_SLOT: "13", SIDECAR_ROLE: "implementer" });
+	const add = f.run("add", "--category", "missing-file", "--summary", "The build config is missing", "--details", "Expected tools/build.json");
+	assert.equal(add.status, 0, add.stderr);
+	const second = f.run("add", "--category", "other", "--summary", "Second issue");
+	assert.equal(second.status, 0, second.stderr);
+	assert.deepEqual(readdirSync(f.dir), [month]);
+	const [first, next, end] = readFileSync(join(f.dir, month), "utf8").split("\n");
+	assert.equal(end, "");
+	const issue = JSON.parse(first);
+	assert.equal(issue.id, add.stdout.trim());
+	assert.equal(JSON.parse(next).id, second.stdout.trim());
+	assert.equal(issue.source, "agent");
+	assert.equal(issue.cwd, process.cwd());
+	assert.ok(issue.repoRoot, "running inside the repository records its root");
+	assert.ok(issue.host);
+	assert.ok(Number.isFinite(Date.parse(issue.time)));
+	assert.deepEqual([issue.agent, issue.model, issue.session, issue.sidecarSlot, issue.sidecarRole], ["codex", "a-model", "a-session", "13", "implementer"]);
+	assert.equal(f.run("list", "--category", "missing-file", "--since", "2000-01-01").stdout.trim(), first);
+	assert.equal(f.run("list", "--since", "2999-01-01").stdout, "");
+	const stats = JSON.parse(f.run("stats").stdout);
+	assert.equal(stats.total, 2);
+	assert.equal(stats.byCategory["missing-file"], 1);
+	assert.equal(stats.byCategory.credential, 0);
+	assert.equal(f.run("list", "--since", "invalid").status, 1);
+});
+
+test("redacts headers, assignments, URL credentials and long tokens before applying bounds", t => {
+	const f = fixture(t);
+	const raw = 'Bearer bare-value\nAuthorization: Basic header-value\n{"authorization":"Digest private-value"}\naccess_token=auth-value\nsecret = "quoted value"\npassword:p4ss\nOPENAI_API_KEY=short-key\nhttps://al:my-pass@example.org/a?token=url-token&ok=1\n0123456789abcdef0123456789abcdef\nZXhhbXBsZS10b2tlbi13aXRoLXBsdXMvMTI=\n' + "word ".repeat(500);
+	const added = f.run("add", "--category", "credential", "--summary", `${"word ".repeat(38)}api_key=summary-key`, "--details", raw);
+	assert.equal(added.status, 0, added.stderr);
+	const contents = readFileSync(join(f.dir, month), "utf8");
+	for (const secret of ["bare-value", "header-value", "private-value", "auth-value", "quoted value", "p4ss", "short-key", "al:my-pass", "url-token", "0123456789abcdef", "ZXhhbXBsZS", "summary-key"]) {
+		assert.ok(!contents.includes(secret), `${secret} must not be stored`);
+	}
+	const { summary, details } = JSON.parse(contents);
+	assert.equal(summary.length, 200);
+	assert.equal(details.length, 2000);
+	assert.match(details, /https:\/\/\[redacted\]@example.org\/a\?token=\[redacted\]&ok=1/);
+});
+
+test("write failure does not throw in the library and is reported as a CLI error", t => {
+	const f = fixture(t);
+	writeFileSync(f.dir, "blocking file");
+	const entry = new URL("../src/index.ts", import.meta.url).href;
+	const library = spawnSync(process.execPath, ["--input-type=module", "-e", `
+import { recordIssue } from ${JSON.stringify(entry)};
+console.log(recordIssue({ source: 'test', category: 'harness-bug', summary: 'Could not write' }).ok);
+`], { encoding: "utf8", env: f.env });
+	assert.equal(library.status, 0, library.stderr);
+	assert.equal(library.stdout.trim(), "false");
+	const added = f.run("add", "--category", "other", "--summary", "write failure");
+	assert.equal(added.status, 1);
+	assert.match(added.stderr, /Could not write issue/);
+});
+
+test("Windows state paths use LOCALAPPDATA rather than XDG_STATE_HOME", () => {
+	assert.equal(stateDirectory("win32", { LOCALAPPDATA: "D:\\State", XDG_STATE_HOME: "/wrong" }, "C:\\Users\\A"), "D:\\State\\agent-issues");
+	assert.equal(stateDirectory("win32", {}, "C:\\Users\\A"), win32.join("C:\\Users\\A", "AppData", "Local", "agent-issues"));
+});
+
+test("collect invokes terminal-free hc for each machine, keeps reachable results, and skips damaged tails", { skip: process.platform === "win32" }, t => {
+	const f = fixture(t);
+	const remote = fixture(t);
+	assert.equal(remote.run("add", "--category", "other", "--summary", "remote only").status, 0);
+	const file = join(remote.dir, month);
+	writeFileSync(file, readFileSync(file, "utf8") + '{"incomplete":');
+	const hc = join(f.root, "hc");
+	fakeCli(hc, `
+const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
+const args = process.argv.slice(2);
+if (args[0] === 'machine') {
+	assert.deepEqual(args, ['machine','ls','--json']);
+	console.log(JSON.stringify({ machines: [{ id: 'one', name: 'one' }, { id: 'offline', name: 'offline' }] }));
+} else {
+	const name = args[2];
+	assert.deepEqual(args.slice(0, 8), ['exec', '--on', name, '--timeout', '20', '--', 'node', '-e']);
+	if (name === 'offline') process.exit(1);
+	const run = spawnSync(process.execPath, args.slice(7), { stdio: 'inherit', env: { ...process.env, XDG_STATE_HOME: ${JSON.stringify(remote.root)} } });
+	process.exit(run.status ?? 1);
+}
+`);
+	f.env.HC_BIN_PATH = hc;
+	const collected = f.run("collect");
+	assert.equal(collected.status, 1);
+	assert.match(collected.stdout, /1 records from 1 machine/);
+	assert.match(collected.stderr, /offline: hc exited with 1/);
+	assert.equal(f.run("list").stdout, "");
+	assert.equal(JSON.parse(f.run("list", "--all-machines").stdout).summary, "remote only");
+	assert.equal(readdirSync(join(f.dir, "machines", "machine-one")).length, 1);
+});
+
+test("promote previews without writing and sends the create command only after --yes", { skip: process.platform === "win32" }, t => {
+	const f = fixture(t);
+	const tools = join(f.root, "tools");
+	const filed = join(f.root, "filed.json");
+	mkdirSync(tools);
+	fakeCli(join(tools, "herdr-issues"), `
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+assert.deepEqual(process.argv.slice(2, 4), ['request', '--json']);
+const request = JSON.parse(process.argv[4]);
+if (request.type === 'repo.resolve') {
+	assert.ok(request.path);
+	console.log(JSON.stringify({ ok: true, result: { state: 'registered', repoId: 'repo-one' } }));
+} else {
+	assert.equal(request.type, 'issue.create');
+	assert.equal(request.repoId, 'repo-one');
+	fs.writeFileSync(${JSON.stringify(filed)}, JSON.stringify(request));
+	console.log(JSON.stringify({ ok: true, result: { issueId: 'iss-one' } }));
+}
+`);
+	f.env.PATH = `${tools}${delimiter}${f.env.PATH}`;
+	const id = f.run("add", "--category", "tool-failure", "--summary", "A tool failed").stdout.trim();
+	const preview = f.run("promote", id);
+	assert.equal(preview.status, 0, preview.stderr);
+	assert.equal(JSON.parse(preview.stdout).title, "A tool failed");
+	assert.throws(() => readFileSync(filed), { code: "ENOENT" });
+	const confirmed = f.run("promote", id, "--yes");
+	assert.equal(confirmed.status, 0, confirmed.stderr);
+	assert.match(confirmed.stdout, /Filed iss-one/);
+	assert.equal(JSON.parse(readFileSync(filed, "utf8")).idempotencyKey, `agent-issue-${id}`);
+});

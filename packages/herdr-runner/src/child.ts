@@ -162,10 +162,22 @@ export async function createChildSession(store: HerdrStore, paneId: string, iden
 				if (!ref || (!armed && !cancelling)) return;
 				if (outcome === "completed") await finish(ref, { type: "completed", result });
 				else if (outcome === "aborted") await finish(ref, { type: "stopped", result, error: "Stopped" });
-				else await finish(ref, {
-					type: "failed", result,
-					error: outcome === "safety-blocked" ? "The run was blocked by the provider's safety policy." : "The agent failed.",
-				});
+				else {
+					await finish(ref, {
+						type: "failed", result,
+						error: outcome === "safety-blocked" ? "The run was blocked by the provider's safety policy." : "The agent failed.",
+					});
+					if (outcome === "error") {
+						// Runner-only copies (including older sidecar plugins) may not ship the issue recorder.
+						try {
+							const { recordIssue } = await import("agent-issues");
+							recordIssue({ category: "harness-bug", source: "herdr-runner", summary: "Herdr child run failed.",
+								details: `Child outcome: error. Run ID: ${ref.runId}.` }, {
+								cwd: agent.cwd, agent: agent.runtime ?? "pi", model: agent.model, session: identity.sessionId,
+							});
+						} catch { /* Logging must not change the recorded outcome. */ }
+					}
+				}
 			});
 		},
 		needsAnswer(question) {

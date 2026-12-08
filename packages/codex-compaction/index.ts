@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { VERSION, type ExtensionAPI, type ExtensionContext, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { Model } from "@earendil-works/pi-ai";
 import { Text } from "@earendil-works/pi-tui";
+import { recordIssue } from "agent-issues";
 import { loadLegacyConfig } from "./config.ts";
 import {
 	buildCodexHeaders,
@@ -81,6 +82,17 @@ function localMarker(): string {
 
 function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
+}
+
+function recordCompactionFailure(ctx: ExtensionContext, summary: string, error: unknown): void {
+	try {
+		const message = errorMessage(error);
+		// Provider HTTP errors include the raw response after the status; never copy it to the audit log.
+		const details = /^OpenAI Codex compaction failed \(\d{3}\)/.exec(message)?.[0] ?? message.split(/\r?\n/, 1)[0];
+		recordIssue({ category: "tool-failure", source: "codex-compaction", summary, details }, {
+			cwd: ctx.cwd, agent: "pi", model: ctx.model?.id, session: ctx.sessionManager.getSessionId(),
+		});
+	} catch { /* Logging must not change compaction's cancellation or error handling. */ }
 }
 
 function effectiveBaseUrl(model: Model<any>): string | undefined {
@@ -306,8 +318,9 @@ export function registerCodexCompactionExtension(pi: ExtensionAPI, hostVersion =
 			if (legacyCompaction?.sessionId === ctx.sessionManager.getSessionId()) {
 				legacyCompaction = undefined;
 			}
-			if (!event.signal.aborted && ctx.hasUI) {
-				ctx.ui.notify(`OpenAI Codex native compaction failed: ${errorMessage(error)}`, "error");
+			if (!event.signal.aborted) {
+				recordCompactionFailure(ctx, "OpenAI Codex native compaction failed.", error);
+				if (ctx.hasUI) ctx.ui.notify(`OpenAI Codex native compaction failed: ${errorMessage(error)}`, "error");
 			}
 			return { cancel: true };
 		}
@@ -382,6 +395,7 @@ export function registerCodexCompactionExtension(pi: ExtensionAPI, hostVersion =
 			onError: (error) => {
 				if (legacyCompaction !== compacting) return;
 				legacyCompaction = undefined;
+				recordCompactionFailure(ctx, "OpenAI Codex compaction failed.", error);
 				if (ctx.hasUI) {
 					ctx.ui.notify(`OpenAI Codex compaction failed: ${error.message}`, "error");
 				}

@@ -1,0 +1,19 @@
+{
+  "name": "agent-issues",
+  "version": "0.1.0",
+  "description": "A local, append-only problem log and audit CLI for coding agents and their harnesses.",
+  "type": "module",
+  "engines": { "node": "^22.18.0 || >=24.0.0" },
+  "license": "MIT",
+  "exports": { "types": "./src/index.ts", "default": "./agent-issue.mjs" },
+  "bin": { "agent-issue": "./agent-issue.mjs" },
+  "files": ["agent-issue.mjs", "src/index.ts", "src/record.ts", "dist"],
+  "scripts": {
+    "prepack": "tsc -p tsconfig.json --noEmit false --rewriteRelativeImportExtensions --rootDir src --outDir dist",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.4",
+    "typescript": "5.9.3"
+  }
+}

@@ -40,7 +40,7 @@ test("parking preserves the completed run and acknowledgement and fences the old
 
 test("the child failure path records a diagnostic without including assistant text", async (t) => {
 	const { root, store, sessionFile, task, ref } = await fixture(t);
-	const stateEnv = process.platform === "win32" ? "LOCALAPPDATA" : "XDG_STATE_HOME";
+	const stateEnv = "AGENT_ISSUES_TEST_STATE_HOME";
 	const previous = process.env[stateEnv];
 	process.env[stateEnv] = root;
 	t.after(() => { if (previous === undefined) delete process.env[stateEnv]; else process.env[stateEnv] = previous; });

@@ -9,7 +9,7 @@ import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager
 
 test("Pi manual compaction records failures without storing raw provider response bodies", async t => {
 	const root = mkdtempSync(join(tmpdir(), "codex-compaction-issues-"));
-	const stateEnv = process.platform === "win32" ? "LOCALAPPDATA" : "XDG_STATE_HOME";
+	const stateEnv = "AGENT_ISSUES_TEST_STATE_HOME";
 	const previous = process.env[stateEnv];
 	process.env[stateEnv] = root;
 	t.after(() => {

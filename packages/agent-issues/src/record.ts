@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { closeSync, constants, mkdirSync, openSync, writeSync } from "node:fs";
-import { homedir, hostname } from "node:os";
+import { closeSync, constants, mkdirSync, mkdtempSync, openSync, rmSync, writeSync } from "node:fs";
+import { homedir, hostname, tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 
 export const categories = ["missing-file", "credential", "tool-failure", "instruction-conflict", "harness-bug", "other"] as const;
@@ -41,7 +41,20 @@ export function isCategory(value: unknown): value is IssueCategory {
 	return categories.some(category => category === value);
 }
 
+let testStateHome: string | undefined;
+
 export function stateDirectory(platform = process.platform, env = process.env, home = homedir()): string {
+	// Node's test runner marks workers and their inherited child environments. Do not
+	// trust inherited XDG_STATE_HOME or LOCALAPPDATA in those processes.
+	if (env.NODE_TEST_CONTEXT) {
+		if (env.AGENT_ISSUES_TEST_STATE_HOME) return join(env.AGENT_ISSUES_TEST_STATE_HOME, "agent-issues");
+		if (!testStateHome) {
+			const home = mkdtempSync(join(tmpdir(), "agent-issues-test-"));
+			process.once("exit", () => { try { rmSync(home, { recursive: true, force: true }); } catch {} });
+			testStateHome = home;
+		}
+		return join(testStateHome, "agent-issues");
+	}
 	return platform === "win32"
 		? win32.join(env.LOCALAPPDATA || win32.join(home, "AppData", "Local"), "agent-issues")
 		: join(env.XDG_STATE_HOME || join(home, ".local", "state"), "agent-issues");

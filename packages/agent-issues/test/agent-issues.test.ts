@@ -14,7 +14,7 @@ function fixture(t: test.TestContext) {
 	const root = mkdtempSync(join(tmpdir(), "agent-issues-"));
 	writeFileSync(join(root, "package.json"), '{"type":"commonjs"}');
 	t.after(() => rmSync(root, { force: true, recursive: true }));
-	const env: NodeJS.ProcessEnv = { ...process.env, XDG_STATE_HOME: root, LOCALAPPDATA: root };
+	const env: NodeJS.ProcessEnv = { ...process.env, XDG_STATE_HOME: root, LOCALAPPDATA: root, AGENT_ISSUES_TEST_STATE_HOME: root };
 	return {
 		root, env, dir: join(root, "agent-issues"),
 		run: (...args: string[]) => spawnSync(process.execPath, [bin, ...args], { encoding: "utf8", env }),
@@ -81,6 +81,15 @@ console.log(recordIssue({ source: 'test', category: 'harness-bug', summary: 'Cou
 	const added = f.run("add", "--category", "other", "--summary", "write failure");
 	assert.equal(added.status, 1);
 	assert.match(added.stderr, /Could not write issue/);
+});
+
+test("CLI subprocesses in the test gate never write to inherited platform state", t => {
+	const f = fixture(t);
+	assert.ok(f.env.NODE_TEST_CONTEXT, "must run inside the Node test gate");
+	delete f.env.AGENT_ISSUES_TEST_STATE_HOME;
+	const result = f.run("add", "--category", "harness-bug", "--summary", "Synthetic test-gate failure");
+	assert.equal(result.status, 0, result.stderr);
+	assert.throws(() => readdirSync(f.dir), { code: "ENOENT" });
 });
 
 test("Windows state paths use LOCALAPPDATA rather than XDG_STATE_HOME", () => {

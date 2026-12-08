@@ -1,6 +1,7 @@
 // Launcher-run checks of an implementer's work. They persist on the slot, so answers and idle steers rerun them,
 // until another ask replaces them or `--no-checks` clears them.
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
 import { closeSync, existsSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { changeManifest, toplevel, gitText } from "./git.ts";
@@ -39,6 +40,7 @@ export function globMatch(path: string, glob: string): boolean {
 }
 
 const byBytes = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+const timeoutSeconds = (env: NodeJS.ProcessEnv) => Number(env.SIDECAR_ACCEPT_TIMEOUT_S ?? 1800);
 
 export class Checks {
 	private readonly file: string;
@@ -68,7 +70,7 @@ export class Checks {
 	}
 
 	/** The implementer's completion contract, with what the launcher will check. */
-	contract(): string {
+	contract(env: NodeJS.ProcessEnv): string {
 		const checks = this.read();
 		const lines = [
 			"## Completion contract",
@@ -80,20 +82,22 @@ export class Checks {
 			"- A section `## Additions` names each new function, type, option, flag, fallback, file or dependency you added and the part of the task that required it, or says `none`. Remove any addition the task does not require before reporting.",
 		];
 		if (checks) {
-			for (const command of checks.accept) lines.push(`- After your report, the launcher runs \`${command}\` itself in \`${checks.cwd}\` and shows its result to Claude. Run it first.`);
+			for (const command of checks.accept) lines.push(`- After your report, the launcher runs \`${command}\` itself in \`${checks.cwd}\` with a timeout of ${timeoutSeconds(env)} s (SIDECAR_ACCEPT_TIMEOUT_S) and shows its result to Claude. Running it while iterating is optional.`);
 			if (checks.scope.length) lines.push(`- Scope: change only files matching ${checks.scope.map((glob) => `\`${glob}\``).join(", ")}. The launcher flags any other file you change.`);
 		}
 		return lines.join("\n");
 	}
 
 	/** Prepends the launcher's own scope and acceptance results to REPORT, whose log files go next to REPORT_PATH. */
-	async run(report: string, reportPath: string, env: NodeJS.ProcessEnv): Promise<string> {
+	async run(report: string, reportPath: string, env: NodeJS.ProcessEnv, graceMs = 30_000): Promise<{ body: string; failed: boolean }> {
 		const checks = this.read();
-		if (!checks) return report;
-		const out = ["## Launcher checks", "", `Run by the launcher after the sidecar reported, in \`${checks.cwd}\`.`, ""];
+		if (!checks) return { body: report, failed: false };
+		let failed = false;
+		const out = ["", `Run by the launcher after the sidecar reported, in \`${checks.cwd}\`.`, ""];
 		if (checks.scope.length) {
-			const now = changeManifest(checks.root, checks.start, this.dir);
-			if (now) {
+			try {
+				const now = changeManifest(checks.root, checks.start, this.dir);
+				if (!now) throw new Error("Git could not read the tree");
 				// Both sides: a file the task created or edited, and a dirty file it reverted or deleted.
 				const before = new Set(checks.before);
 				const after = new Set(now.lines);
@@ -104,31 +108,62 @@ export class Checks {
 					const path = now.names.get(key) ?? checks.names[key] ?? key;
 					return !checks.scope.some((glob) => globMatch(path, glob));
 				});
-				out.push(outside.length ? `- **Outside the stated scope:** ${outside.join(" ")}` : `- Scope: every changed file is within ${checks.scope.join(", ")}.`);
-			} else out.push(`- Scope: could not fingerprint \`${checks.root}\`.`);
+				failed = outside.length > 0;
+				out.push(failed ? `- **Outside the stated scope:** ${outside.join(" ")}` : `- Scope: every changed file is within ${checks.scope.join(", ")}.`);
+			} catch (error) {
+				failed = true;
+				out.push(`- Scope: could not fingerprint \`${checks.root}\`: ${error instanceof Error ? error.message : String(error)}.`);
+			}
 		}
-		const limit = Number(env.SIDECAR_ACCEPT_TIMEOUT_S ?? 1800) * 1000;
+		const seconds = timeoutSeconds(env);
 		let n = 0;
 		for (const command of checks.accept) {
 			const log = `${reportPath.replace(/\.md$/, "")}.accept-${++n}.log`;
-			const code = await runCommand(command, checks.cwd, log, limit);
+			const reason = await runCommand(command, checks.cwd, log, seconds, graceMs);
+			if (reason) failed = true;
 			const tail = readFileSync(log, "utf8").replace(/\n$/, "").split("\n").slice(-20).join("\n");
-			out.push(`- Acceptance \`${command}\`: ${code === 0 ? "**PASS**" : `**FAIL, exit ${code}**`} (log: ${log})`, "", "```", ...(tail ? [tail] : []), "```");
+			out.push(`- Acceptance \`${command}\`: ${reason ? `**FAIL, ${reason}**` : "**PASS**"} (log: ${log})`, "", "```", ...(tail ? [tail] : []), "```");
 		}
-		out.push("", report);
-		return out.join("\n");
+		return { body: [`## Launcher checks: ${failed ? "FAIL" : "PASS"}`, ...out, "", report].join("\n"), failed };
 	}
 }
 
-/** Runs `bash -c COMMAND` with output to LOG. Children it leaves behind do not delay the result. */
-function runCommand(command: string, cwd: string, log: string, limit: number): Promise<number> {
+/** Runs `bash -c COMMAND` with output to LOG and returns the failure reason, if any. */
+function runCommand(command: string, cwd: string, log: string, seconds: number, graceMs: number): Promise<string | undefined> {
 	const fd = openSync(log, "w");
 	return new Promise((resolve) => {
-		const child = spawn("bash", ["-c", command], { cwd, stdio: ["ignore", fd, fd], detached: true });
+		const windows = process.platform === "win32";
+		const child = spawn("bash", ["-c", command], { cwd, stdio: ["ignore", fd, fd], detached: !windows, windowsHide: true });
+		closeSync(fd);
 		let timedOut = false;
-		const timer = setTimeout(() => { timedOut = true; try { process.kill(-child.pid!, "SIGTERM"); } catch {} }, limit);
-		const finish = (code: number) => { clearTimeout(timer); closeSync(fd); resolve(code); };
-		child.on("error", () => finish(127));
-		child.on("exit", (code, signal) => finish(timedOut ? 124 : code ?? (signal ? 128 + (signal === "SIGKILL" ? 9 : 15) : 1)));
+		const timer = setTimeout(async () => {
+			timedOut = true;
+			let killError: string | undefined;
+			if (child.pid !== undefined) {
+				if (windows) {
+					const killed = spawnSync("taskkill", ["/T", "/F", "/PID", String(child.pid)], { windowsHide: true, encoding: "utf8", timeout: graceMs });
+					if (killed.status !== 0) killError = killed.error?.message ?? (killed.stderr?.trim() || `taskkill exited ${killed.status}`);
+				} else {
+					const group = -child.pid;
+					try { process.kill(group, "SIGTERM"); } catch {}
+					// The group's descendants may survive SIGTERM even if bash exits during the grace period.
+					await delay(graceMs);
+					try { process.kill(group, "SIGKILL"); }
+					catch (error) {
+						if ((error as NodeJS.ErrnoException).code !== "ESRCH") killError = (error as Error).message;
+					}
+				}
+			}
+			// A failed kill must not keep the launcher alive indefinitely.
+			if (killError) child.unref();
+			resolve(`timed out after ${seconds} s${killError ? `; could not kill the process tree: ${killError}` : ""}`);
+		}, seconds * 1000);
+		const finish = (reason?: string) => {
+			if (timedOut) return;
+			clearTimeout(timer);
+			resolve(reason);
+		};
+		child.once("error", (error) => finish(`could not start: ${error.message}`));
+		child.once("exit", (code, signal) => finish(code === 0 ? undefined : signal ? `signal ${signal}` : `exit ${code}`));
 	});
 }

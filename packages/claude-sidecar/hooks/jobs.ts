@@ -17,11 +17,12 @@ export const LOST_MS = 90000
 // The exit code the plugin records for a job whose worker died.
 export const LOST_CODE = -1
 const EXIT_MEANING: Record<number, string> = {
-  0: 'report delivered',
+  0: 'report delivered; launcher checks passed or none ran',
   2: 'no report submitted; check stderr for the reason before retrying',
   3: 'the sidecar asks a question; decide (or ask the user), then answer on the same slot with args [..., "answer", "<decision>"]',
   4: 'an identical request is already in flight; wait for it',
   5: 'the sidecar is blocked on an approval in its pane; ask the user to handle it there',
+  6: 'report delivered but launcher checks failed; see the listed reasons',
   7: 'refused while a request runs',
   [-1]: 'the job runner died before the launcher finished (killed, or the machine restarted); the sidecar may still be working, so check status and report on its slot',
   129: 'the job runner was hung up',
@@ -31,7 +32,7 @@ const EXIT_MEANING: Record<number, string> = {
 // Progress lines while a request runs say nothing once it has finished.
 const PROGRESS = /^sidecar: \S+ still working \(/
 
-export const DESCRIPTION = `Runs the claude-sidecar launcher (follow the claude-sidecar:sidecar-review skill). args are the launcher's words after "sidecar", e.g. ["--slot", "2", "--role", "implementer", "ask", "Fix the parser"] or ["--slot", "2", "answer", "Keep the old API"]. status, report, keep, unkeep, stop and unreviewed return their output. For plan review, use ["plan", "path/to/plan.md", "Review context"]: FILE must be a real path, never "-", and context goes in args, not input. Every other command starts a job and returns at once; its output and exit code arrive later as a message (exit 3: the sidecar asks a question). Start parallel sidecars with one call per slot.`
+export const DESCRIPTION = `Runs the claude-sidecar launcher (follow the claude-sidecar:sidecar-review skill). args are the launcher's words after "sidecar", e.g. ["--slot", "2", "--role", "implementer", "ask", "Fix the parser"] or ["--slot", "2", "answer", "Keep the old API"]. status, report, keep, unkeep, stop and unreviewed return their output. For plan review, use ["plan", "path/to/plan.md", "Review context"]: FILE must be a real path, never "-", and context goes in args, not input. Every other command starts a job and returns at once; its output and exit code arrive later as a message (exit 3: the sidecar asks a question; exit 6: launcher checks failed). Start parallel sidecars with one call per slot.`
 
 export const INPUT_SCHEMA = {
   type: 'object',

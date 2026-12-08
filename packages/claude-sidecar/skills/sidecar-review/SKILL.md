@@ -41,7 +41,7 @@ sidecar --slot 4 --role implementer ask \
   --accept "timeout 600 ./build/bin/furyctl cloth list" --scope 'features/cloth/*' --scope 'tests/cloth/*' "Task..."
 ```
 
-After the report, the launcher runs each `--accept` command itself (`SIDECAR_ACCEPT_TIMEOUT_S`, default 1800) and flags files changed outside the `--scope` globs (`*` crosses directories). Results lead the report under `## Launcher checks`. Make an accept command exercise the real user path, not the unit tests the implementer already ran. Checks persist on the slot through answers, steers and follow-up asks until another ask sets new ones or passes `--no-checks`. They run only for local slots.
+After the report, the launcher runs each `--accept` command itself (`SIDECAR_ACCEPT_TIMEOUT_S`, default 1800 seconds). Running it during implementation is optional. The launcher flags files changed outside the `--scope` globs (`*` crosses directories). Results lead the report under `## Launcher checks: PASS` or `## Launcher checks: FAIL`. Exit 6 means the report was delivered but checks failed; read the listed reasons. Scope violations are for you to assess; the launcher never reverts them, and they may be another agent's edits. Make an accept command exercise the real user path, not the unit tests the implementer already ran. Checks persist on the slot through answers, steers and follow-up asks until another ask sets new ones or passes `--no-checks`. They run only for local slots.
 
 `--agent claude` (on a fresh slot) runs a persistent Claude Code agent instead of pi for implementers, explorers and researchers, on Opus 5.5. The slot keeps its agent. It also runs on another machine with `--machine` (Claude Code must be logged in there, with an up-to-date grok-style-pi). A busy one cannot be steered; use `ask` once it reports. It starts no sidecars of its own.
 
@@ -80,7 +80,7 @@ To end a running request, use `sidecar [--slot N] stop --force`; without `--forc
 
 ## Steer a sidecar
 
-If the slot is idle, `steer TEXT` runs as an `ask` and waits for its report. Handle its result like any request: exit 0 report, 2 no report, 3 question, 4 duplicate, 5 approval blocked, or 1 failure.
+If the slot is idle, `steer TEXT` runs as an `ask` and waits for its report. Handle its result like any request: exit 0 report with checks passed or none run, 2 no report, 3 question, 4 duplicate, 5 approval blocked, 6 report with failed checks, or 1 failure.
 
 `ask`, `diff` and `plan` hold their slot until the report arrives, and a `note` queues behind them. To redirect a pi sidecar that is mid-task, use `steer`: it queues the message for the sidecar's next tool round and never waits for the in-flight request. The sidecar adjusts its current task; its report for that request still comes back as usual. Use it for a changed decision or a wrong turn, not for routine context (that is a `note`).
 

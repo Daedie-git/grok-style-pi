@@ -65,6 +65,15 @@ test('a request starts a detached job whose result arrives as a prompt once idle
   expect(s.submitted.length).toBe(1)
 })
 
+test('a delivered report with failed checks is announced as validation failure', async ($, on) => {
+  const s = setup(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: TOOL, args: ['--role', 'implementer', 'ask', '--accept', 'false', 'Fix it'] })
+  s.finish(6, '## Launcher checks: FAIL\n\n- Acceptance `false`: **FAIL, exit 1**\n')
+  await s.clock.advance(3000)
+  expect(s.submitted[0]).toMatch(/exited 6: report delivered but launcher checks failed[\s\S]*## Launcher checks: FAIL/)
+})
+
 test('a job that finishes mid-turn rides on the next main-thread tool result', async ($, on) => {
   const s = setup(on)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })

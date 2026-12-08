@@ -25,7 +25,7 @@ import { parseSessionStart, recordTranscript, recordedTranscript } from "./sessi
 import { REVIEW_AGENTS, SlotState, acquireLock, ownerName, requestId, slotName, stateDir, type Backend, type Role, type SlotRecord } from "./state.ts";
 
 /** Exit codes the plugin's job messages and the skill rely on. */
-export const EXIT = { report: 0, failed: 1, noReport: 2, question: 3, duplicate: 4, blocked: 5, busy: 7 } as const;
+export const EXIT = { report: 0, failed: 1, noReport: 2, question: 3, duplicate: 4, blocked: 5, validationFailed: 6, busy: 7 } as const;
 
 /** The launcher commands. */
 // The band refuses commands outside INLINE, JOB_COMMANDS and INTERNAL in hooks/jobs.ts; add a new command there too.
@@ -49,6 +49,8 @@ export interface CliOptions {
 	/** Interval of "still working" lines on stderr. */
 	progressMs?: number;
 	pollMs?: number;
+	/** Grace period before SIGKILL for an acceptance command that timed out. */
+	acceptGraceMs?: number;
 	/** Delay between attempts to reopen a dropped machine channel. */
 	reconnectMs?: number;
 	/** How long `maintain` keeps panes under supervision. */
@@ -295,7 +297,7 @@ export class SidecarCli {
 					if (machine && !clear) throw new UsageError("--accept and --scope run in this checkout; they are not supported for a slot on another machine");
 					if (clear) checks.clear(); else checks.save(this.cwd, accept, scope);
 				}
-				return role === "implementer" ? `${text}\n\n${checks.contract()}` : text;
+				return role === "implementer" ? `${text}\n\n${checks.contract(this.env)}` : text;
 			},
 		});
 	}
@@ -536,6 +538,7 @@ export class SidecarCli {
 			return snapshot.phase === "stopped" ? EXIT.failed : EXIT.noReport;
 		}
 		let body = question && snapshot.phase === "needs-answer" ? `## Question\n\n${question}\n` : report;
+		let validationFailed = false;
 		if (kind !== "wait") {
 			for (const held of await new Rejections(this.dir, slot.name).apply(body)) {
 				this.io.stderr(`sidecar: the reviewer holds ${held}; fix it, or reject again with new evidence, or overrule it with: sidecar --slot ${slotNumber} reject --overrule ${held} REASON (then tell the user)\n`);
@@ -543,7 +546,7 @@ export class SidecarCli {
 			const checks = new Checks(this.dir, slot.name);
 			if (!question && CHECKED.has(kind) && checks.active()) {
 				this.io.stderr("sidecar: running launcher checks\n");
-				body = await checks.run(body, slot.reportPath(id), this.env);
+				({ body, failed: validationFailed } = await checks.run(body, slot.reportPath(id), this.env, this.options.acceptGraceMs));
 			}
 		}
 		slot.saveReport(id, body);
@@ -555,7 +558,7 @@ export class SidecarCli {
 			this.io.stdout(`NEEDS_ANSWER: ${question}\n`);
 			return EXIT.question;
 		}
-		return EXIT.report;
+		return validationFailed ? EXIT.validationFailed : EXIT.report;
 	}
 
 	/**

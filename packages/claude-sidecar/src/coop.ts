@@ -53,7 +53,8 @@ function incomplete(options: CoopOptions, results: { code: number; stdout: strin
 		else if (result.code === 3) {
 			const question = /^NEEDS_ANSWER: (.*)$/m.exec(result.stdout)?.[1] ?? "";
 			lines.push(`- ${label}: asked a question: ${question}`, `  Reply with: sidecar --slot ${slot} answer TEXT${path ? ` (report ${path})` : ""}`);
-		} else lines.push(`- ${label}: failed with exit ${result.code}${path ? `; report ${path}` : ""}`);
+		} else if (result.code === 6) lines.push(`- ${label}: report delivered but launcher checks failed${path ? `; report ${path}` : ""}`);
+		else lines.push(`- ${label}: failed with exit ${result.code}${path ? `; report ${path}` : ""}`);
 	});
 	const text = lines.join("\n") + "\n";
 	options.save(text);

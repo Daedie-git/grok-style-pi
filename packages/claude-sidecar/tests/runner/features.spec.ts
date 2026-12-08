@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -29,33 +30,37 @@ test("an implementer ask carries the completion contract, and the launcher runs 
 	const f = fixture(t, () => {
 		mkdirSync(join(repo, "src"), { recursive: true });
 		writeFileSync(join(repo, "src", "in.txt"), "x\n");
-		writeFileSync(join(repo, "outside.txt"), "x\n");
 		return { type: "completed", result: "## Verdict\nship" };
 	});
 	repo = repoIn(f.root);
 	const result = await f.runWith({ cwd: repo }, "--role", "implementer", "ask", "--accept", "echo accepted-output; exit 3", "--accept", "true", "--scope", "src/*", "Implement it");
-	assert.equal(result.code, EXIT.report, result.stderr);
+	assert.equal(result.code, 6, result.stderr);
 	assert.match(result.stderr, /running launcher checks/);
 	assert.match(f.prompts[0], /## Completion contract/);
-	assert.match(f.prompts[0], /the launcher runs `echo accepted-output; exit 3` itself in `.*repo`/);
+	assert.match(f.prompts[0], /After your report, the launcher runs `echo accepted-output; exit 3` itself in `.*repo` with a timeout of 1800 s .*Running it while iterating is optional\./);
+	assert.doesNotMatch(f.prompts[0], /Run it first/);
 	assert.match(f.prompts[0], /Scope: change only files matching `src\/\*`/);
 	const [checks, verdict] = result.stdout.split("## Verdict");
-	assert.match(checks, /\*\*Outside the stated scope:\*\* outside\.txt\n/);
+	assert.match(checks, /^## Launcher checks: FAIL$/m);
+	assert.match(checks, /Scope: every changed file is within src\/\*/);
 	assert.ok(!checks.includes("a.txt"), "files dirty before the task are not flagged");
 	assert.ok(!checks.includes("in.txt"));
 	assert.match(checks, /- Acceptance `echo accepted-output; exit 3`: \*\*FAIL, exit 3\*\* \(log: .*\.accept-1\.log\)\n\n```\naccepted-output\n```/);
 	assert.match(checks, /- Acceptance `true`: \*\*PASS\*\*/);
 	assert.match(verdict, /ship/);
 	const saved = readFileSync(reportPath(result.stdout), "utf8");
-	assert.ok(saved.startsWith("## Launcher checks"));
+	assert.ok(saved.startsWith("## Launcher checks: FAIL\n"));
 	assert.ok(saved.includes("## Verdict"));
 	// Checks persist for follow-ups, answers and idle steers until cleared.
 	const again = await f.runWith({ cwd: repo }, "ask", "Fix the failure");
-	assert.match(again.stdout, /Launcher checks/);
+	assert.equal(again.code, EXIT.validationFailed);
+	assert.match(again.stdout, /^## Launcher checks: FAIL$/m);
 	assert.match(f.prompts[1], /launcher runs `true` itself/);
 	const steered = await f.runWith({ cwd: repo }, "steer", "Tidy up");
-	assert.match(steered.stdout, /Launcher checks/);
+	assert.equal(steered.code, EXIT.validationFailed);
+	assert.match(steered.stdout, /^## Launcher checks: FAIL$/m);
 	const cleared = await f.runWith({ cwd: repo }, "ask", "--no-checks", "Something else");
+	assert.equal(cleared.code, EXIT.report);
 	assert.doesNotMatch(cleared.stdout, /Launcher checks/);
 	assert.doesNotMatch(f.prompts[3], /the launcher runs/);
 	assert.match(f.prompts[3], /## Completion contract/);
@@ -73,26 +78,74 @@ test("scope sees a dirty file the task reverted, real names, and a multi-line ac
 	mkdirSync(join(repo, "sub"));
 	writeFileSync(join(repo, "sub", "expected"), "x");
 	const result = await f.runWith({ cwd: repo }, "--role", "implementer", "ask", "--scope", "my dir/*", "--accept", "cd sub\ntest -f expected", "Task");
+	assert.equal(result.code, EXIT.validationFailed, result.stderr);
+	assert.match(result.stdout, /^## Launcher checks: FAIL$/m);
 	assert.match(result.stdout, /\*\*Outside the stated scope:\*\* a\.txt\n/);
+	assert.equal(readFileSync(join(repo, "a.txt"), "utf8"), "rewritten\n", "scope violations are not reverted");
 	assert.doesNotMatch(result.stdout.split("## Verdict")[0], /new\.txt/);
 	assert.equal(result.stdout.split("Acceptance `").length - 1, 1);
 	assert.match(result.stdout, /\*\*PASS\*\*/);
 });
 
-test("a reviewer ask has no contract, checks need a checkout, and acceptance children neither hold the slot nor outlive their timeout", async (t) => {
+test("a scope fingerprint error fails validation without dropping the report", async (t) => {
+	let repo = "";
+	const f = fixture(t, () => {
+		rmSync(join(repo, ".git"), { recursive: true });
+		return { type: "completed", result: "Still delivered" };
+	});
+	repo = repoIn(f.root);
+	const result = await f.runWith({ cwd: repo }, "--role", "implementer", "ask", "--scope", "*", "Task");
+	assert.equal(result.code, EXIT.validationFailed, result.stderr);
+	assert.match(result.stdout, /^## Launcher checks: FAIL$/m);
+	assert.match(result.stdout, /Scope: could not fingerprint/);
+	assert.match(result.stdout, /Still delivered/);
+});
+
+test("a passing acceptance command runs once and a reviewer ask has no contract", async (t) => {
 	const f = fixture(t, () => ({ type: "completed", result: "ok" }));
 	const repo = repoIn(f.root);
-	const pid = join(f.root, "child.pid");
-	const result = await f.runWith({ cwd: repo, env: { SIDECAR_ACCEPT_TIMEOUT_S: "1" } }, "ask", "--accept", `sleep 30 >/dev/null 2>&1 & echo $! >"${pid}"`, "--accept", "sleep 20", "Look");
-	try { process.kill(Number(readFileSync(pid, "utf8")), "SIGTERM"); } catch {}
+	const result = await f.runWith({ cwd: repo }, "ask", "--accept", "echo ran >> runs.txt", "Look");
 	assert.equal(result.code, EXIT.report, result.stderr);
+	assert.match(result.stdout, /^## Launcher checks: PASS$/m);
+	assert.equal(readFileSync(join(repo, "runs.txt"), "utf8"), "ran\n");
 	assert.doesNotMatch(f.prompts[0], /Completion contract/);
-	assert.match(result.stdout, /`sleep 20`: \*\*FAIL, exit 124\*\*/);
 	assert.match((await f.run("ask", "--accept")).stderr, /--accept requires a command/);
 	assert.match((await f.run("ask", "--scope", "")).stderr, /--scope requires a path glob/);
 	const outside = mkdtempSync(join(tmpdir(), "sidecar-nogit-"));
 	t.after(() => rmSync(outside, { recursive: true, force: true }));
 	assert.match((await f.runWith({ cwd: outside }, "ask", "--accept", "true", "Look")).stderr, /need a git checkout/);
+});
+
+test("a timed-out acceptance kills a TERM-resistant descendant after the leader exits", { skip: process.platform === "win32" }, async (t) => {
+	const f = fixture(t, () => ({ type: "completed", result: "ok" }));
+	const repo = repoIn(f.root);
+	const pidFile = join(repo, "child.pid");
+	let pid: string | undefined;
+	t.after(() => {
+		if (pid) { try { process.kill(Number(pid), "SIGKILL"); } catch {} }
+	});
+	const command = `trap 'echo leader-exiting; exit 0' TERM; sh -c 'trap "" TERM; echo $$ > child.pid; exec sleep 600' & wait`;
+	const result = await f.runWith({ cwd: repo, env: { SIDECAR_ACCEPT_TIMEOUT_S: "1" }, acceptGraceMs: 100 }, "--role", "implementer", "ask", "--accept", command, "Task");
+	pid = existsSync(pidFile) ? readFileSync(pidFile, "utf8").trim() : undefined;
+	assert.equal(result.code, EXIT.validationFailed, result.stderr);
+	assert.match(f.prompts[0], /timeout of 1 s/);
+	assert.match(result.stdout, /^## Launcher checks: FAIL$/m);
+	assert.match(result.stdout, /FAIL, timed out after 1 s/);
+	assert.match(result.stdout, /leader-exiting/);
+	assert.ok(pid, "the descendant started");
+	const state = (pid: string) => {
+		const ps = spawnSync("ps", ["-o", "stat=", "-p", pid], { encoding: "utf8" });
+		assert.ifError(ps.error);
+		return ps.stdout.trim();
+	};
+	// The orphan may still have a PID as a zombie, but it must no longer be running.
+	let remaining = state(pid);
+	for (let i = 0; i < 50 && remaining && !remaining.startsWith("Z"); i++) {
+		await delay(20);
+		remaining = state(pid);
+	}
+	assert.match(remaining, /^$|^Z/, `descendant ${pid} still running (${remaining})`);
+	pid = undefined;
 });
 
 test("scope globs follow Bash: * crosses directories", () => {

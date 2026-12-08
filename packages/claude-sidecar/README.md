@@ -41,12 +41,13 @@ A request starts the slot's agent, or resumes its conversation, and waits for th
 
 | Exit | Meaning |
 |---|---|
-| 0 | report delivered |
+| 0 | report delivered; launcher checks passed or none ran |
 | 1 | failure or refusal |
 | 2 | the run ended without a report |
 | 3 | the sidecar asks a question; reply with `answer` |
 | 4 | an identical request is already in flight |
 | 5 | the sidecar is blocked on an approval in its pane |
+| 6 | report delivered but launcher checks failed; see the report for the reasons |
 | 7 | `stop` refused while a request runs |
 
 A request on another machine survives a dropped SSH control channel: the launcher reconnects every 10 seconds while the run continues there, and fails only after `SIDECAR_RECONNECT_S` (default 3600) without a connection.
@@ -71,7 +72,7 @@ Closing needs a process that maintains coordination. Each request runs a detache
 
 ## Implementer checks
 
-Implementer asks append a completion contract. `ask --accept CMD` (repeatable) runs CMD with `bash -c` in the ask's directory after the report (`SIDECAR_ACCEPT_TIMEOUT_S`, default 1800); `--scope GLOB` lists files changed outside the globs. Results lead the report under `## Launcher checks`. Checks persist on the slot until replaced or cleared with `--no-checks`. Local slots only.
+Implementer asks append a completion contract. `ask --accept CMD` (repeatable) runs each CMD with `bash -c` in the ask's directory after the report (`SIDECAR_ACCEPT_TIMEOUT_S`, default 1800). On timeout the launcher terminates the process group, then force-kills it after a 30-second grace period on POSIX; on Windows it force-kills the process tree. `--scope GLOB` lists files changed outside the globs and leaves them untouched for the coordinator to assess. Results lead the report under `## Launcher checks: PASS` or `## Launcher checks: FAIL`. Checks persist on the slot until replaced or cleared with `--no-checks`. Local slots only.
 
 ## Rejected findings
 

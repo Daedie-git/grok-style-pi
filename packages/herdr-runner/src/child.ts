@@ -170,7 +170,7 @@ export async function createChildSession(store: HerdrStore, paneId: string, iden
 					if (outcome === "error") {
 						// Runner-only copies (including older sidecar plugins) may not ship the issue recorder.
 						try {
-							const { recordIssue } = await import("agent-issues");
+							const { recordIssue } = await import("grok-style-pi-agent-issues");
 							recordIssue({ category: "harness-bug", source: "herdr-runner", summary: "Herdr child run failed.",
 								details: `Child outcome: error. Run ID: ${ref.runId}.` }, {
 								cwd: agent.cwd, agent: agent.runtime ?? "pi", model: agent.model, session: identity.sessionId,

@@ -50,7 +50,7 @@ The [standalone Codex compaction extension](packages/codex-compaction/README.md)
 
 ## Agent issue log
 
-Use `agent-issue` from any coding agent or restricted shell to record problems with its environment without interrupting the work. After `npm install` in this checkout, use `npx --no-install agent-issue` or run `packages/agent-issues/agent-issue.mjs` directly. The standalone npm package exposes the same executable.
+Use `agent-issue` from any coding agent or restricted shell to record problems with its environment without interrupting the work. After `npm install` in this checkout, use `npx --no-install agent-issue` or run `packages/agent-issues/agent-issue.mjs` directly.
 
 ```bash
 agent-issue add --category missing-file --summary 'The project config file was missing.' --details 'Expected config/agent.json in the checkout.'
@@ -61,11 +61,11 @@ agent-issue list --all-machines
 agent-issue promote <id>  # Use --yes to confirm non-interactively.
 ```
 
-Categories are `missing-file`, `credential`, `tool-failure`, `instruction-conflict`, `harness-bug`, and `other`. `add` prints the issue ID, `list` prints newest-first JSONL, and `stats` counts local issues by category. Pass a short diagnosis, not a transcript or raw log. The recorder redacts common credential patterns and limits the summary and details to 200 and 2,000 characters; redaction is not a guarantee against arbitrary sensitive data. It records Git context and available agent/model/session information, including `AGENT_NAME`, `AGENT_MODEL`, `AGENT_SESSION_ID`, `SIDECAR_SLOT`, and `SIDECAR_ROLE` when set. The Herdr child runner and Codex native compaction also record failures without changing their normal failure behavior.
+Categories are `missing-file`, `credential`, `tool-failure`, `instruction-conflict`, `harness-bug`, and `other`. `add` prints the issue ID, `list` prints newest-first JSONL, and `stats` counts local issues by category. Pass a short diagnosis, not a transcript or raw log. The recorder redacts common credential patterns and limits the summary and details to 200 and 2,000 characters; redaction is not a guarantee against arbitrary sensitive data. It records Git context and available agent/model/session information, including `AGENT_NAME`, `AGENT_MODEL`, `AGENT_SESSION_ID`, `SIDECAR_SLOT`, and `SIDECAR_ROLE` when set. When the recorder is installed, the Herdr child runner and Codex native compaction also record failure types, identifiers, and HTTP status where available. They do not log provider or tool messages.
 
 Records append to `agent-issues/YYYY-MM.jsonl` under `$XDG_STATE_HOME` (default `~/.local/state`) or `%LOCALAPPDATA%` on Windows. `collect` uses `hc exec` to read snapshots from saved machines with Node on the remote core's `PATH`; it does not start a terminal or write on the remote. It keeps collected records in a per-machine `machines/` cache for `list --all-machines` and exits nonzero if any machine could not be collected, without discarding successful snapshots.
 
-`promote` previews a draft and creates it through `herdr-issues` only after a `y`/`yes` response or `--yes`. Automatic filing requires a running coordinator and the original local checkout registered with `herdr-issues`. If it cannot resolve the repository, including for a record only in the remote cache, it prints the draft request for manual filing.
+`promote` previews a draft and creates it through `herdr-issues` only after a `y`/`yes` response or `--yes`. Automatic filing requires a running coordinator and the main local checkout registered with `herdr-issues`, even when the issue was recorded in a linked worktree. If it cannot resolve the repository, including for a record only in the remote cache, it prints the draft request for manual filing.
 
 ## Standalone media
 

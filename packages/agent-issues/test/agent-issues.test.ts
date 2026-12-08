@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, win32 } from "node:path";
 import test from "node:test";
@@ -17,7 +17,7 @@ function fixture(t: test.TestContext) {
 	const env: NodeJS.ProcessEnv = { ...process.env, XDG_STATE_HOME: root, LOCALAPPDATA: root, AGENT_ISSUES_TEST_STATE_HOME: root };
 	return {
 		root, env, dir: join(root, "agent-issues"),
-		run: (...args: string[]) => spawnSync(process.execPath, [bin, ...args], { encoding: "utf8", env }),
+		run: (...args: string[]) => spawnSync(process.execPath, [bin, ...args], { encoding: "utf8", env, timeout: 5000 }),
 	};
 }
 
@@ -68,6 +68,33 @@ test("redacts headers, assignments, URL credentials and long tokens before apply
 	assert.match(details, /https:\/\/\[redacted\]@example.org\/a\?token=\[redacted\]&ok=1/);
 });
 
+test("redacts prefixed keys, cookies, signatures and obfuscated passwords but preserves paths and SHAs", t => {
+	const f = fixture(t);
+	const paths = ["/home/aim/.herdr/worktrees/grok-style-pi/agent-issues/config/agent.json", "packages/herdr-runner/src/child-session-handlers.ts", "C:\\work\\project\\packages\\subagent-engine\\worker.ts"];
+	const shas = ["458b9ae4f1c2d3e4a5b6c7d8e9f0a1b2c3d4e5f6", "ab01".repeat(16)];
+	const secrets = ["short-access", "short-client", "short-db", "mysql-short", "pg-short", "passwd-short", "pwd-short", "cookie-short", "cookie-csrf", "set-cookie-short", "abc%2Bdef%2Fghi%3D", "aws-short", "gcp-short", "control-short", "ansi-short", "credential-short", "private-key-short"];
+	const details = [
+		'{"accessToken":"short-access","clientSecret":"short-client","dbPassword":"short-db"}',
+		"MYSQL_PWD=mysql-short PGPASSWORD=pg-short passwd=passwd-short pwd=pwd-short",
+		"Cookie: session=cookie-short; csrftoken=cookie-csrf",
+		"Set-Cookie: id=set-cookie-short; HttpOnly",
+		"https://host/file?sv=2020&sig=abc%2Bdef%2Fghi%3D&X-Amz-Signature=aws-short&X-Goog-Signature=gcp-short&se=1",
+		"pass\u0001word=control-short \x1b[33mPASSWORD\x1b[0m=ansi-short",
+		"credential=credential-short private_key='private-key-short'", ...paths, ...shas,
+	].join("\n");
+	Object.assign(f.env, { AGENT_NAME: "credential=agent-short", AGENT_MODEL: "api_key=synthetic-model-s3cret", AGENT_SESSION_ID: "clientSecret=session-short", SIDECAR_SLOT: "password=slot-short", SIDECAR_ROLE: `accessToken=role-short ${"role ".repeat(60)}` });
+	const added = f.run("add", "--category", "credential", "--summary", "Cookie: sid=abc123; session=short-private", "--details", details);
+	assert.equal(added.status, 0, added.stderr);
+	const contents = readFileSync(join(f.dir, month), "utf8");
+	for (const secret of [...secrets, "abc123", "short-private", "agent-short", "synthetic-model-s3cret", "session-short", "slot-short", "role-short"]) assert.ok(!contents.includes(secret), secret);
+	const issue = JSON.parse(contents);
+	for (const text of [...paths, ...shas]) assert.ok(issue.details.includes(text), text);
+	assert.equal(issue.summary, "Cookie: [redacted]");
+	assert.equal(issue.model, "api_key=[redacted]");
+	assert.equal(issue.sidecarRole.length, 200);
+	assert.equal(f.run("list").stdout, contents);
+});
+
 test("write failure does not throw in the library and is reported as a CLI error", t => {
 	const f = fixture(t);
 	writeFileSync(f.dir, "blocking file");
@@ -83,13 +110,44 @@ console.log(recordIssue({ source: 'test', category: 'harness-bug', summary: 'Cou
 	assert.match(added.stderr, /Could not write issue/);
 });
 
+test("a FIFO at the monthly path never hangs the CLI", { skip: process.platform === "win32" }, t => {
+	const f = fixture(t);
+	mkdirSync(f.dir);
+	const file = join(f.dir, month);
+	const fifo = spawnSync("mkfifo", [file], { encoding: "utf8" });
+	assert.equal(fifo.status, 0, fifo.stderr);
+	const added = f.run("add", "--category", "other", "--summary", "Never write to a FIFO");
+	assert.ifError(added.error);
+	assert.equal(added.status, 1);
+	assert.match(added.stderr, /Could not write issue|not a regular file/);
+	// With a reader, open succeeds; fstat must still refuse to write to the pipe.
+	const reader = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
+	try {
+		const connected = f.run("add", "--category", "other", "--summary", "Still not a regular file");
+		assert.ifError(connected.error);
+		assert.equal(connected.status, 1);
+		assert.match(connected.stderr, /not a regular file/);
+	} finally { closeSync(reader); }
+});
+
 test("CLI subprocesses in the test gate never write to inherited platform state", t => {
 	const f = fixture(t);
-	assert.ok(f.env.NODE_TEST_CONTEXT, "must run inside the Node test gate");
+	f.env.NODE_TEST_CONTEXT = "child-v8";
 	delete f.env.AGENT_ISSUES_TEST_STATE_HOME;
 	const result = f.run("add", "--category", "harness-bug", "--summary", "Synthetic test-gate failure");
 	assert.equal(result.status, 0, result.stderr);
 	assert.throws(() => readdirSync(f.dir), { code: "ENOENT" });
+});
+
+test("the explicit state override applies without a Node test context", t => {
+	const f = fixture(t);
+	const ambient = fixture(t);
+	delete f.env.NODE_TEST_CONTEXT;
+	f.env.XDG_STATE_HOME = f.env.LOCALAPPDATA = ambient.root;
+	const result = f.run("add", "--category", "other", "--summary", "Use the explicit test directory");
+	assert.equal(result.status, 0, result.stderr);
+	assert.deepEqual(readdirSync(f.dir), [month]);
+	assert.throws(() => readdirSync(ambient.dir), { code: "ENOENT" });
 });
 
 test("Windows state paths use LOCALAPPDATA rather than XDG_STATE_HOME", () => {
@@ -102,7 +160,12 @@ test("collect invokes terminal-free hc for each machine, keeps reachable results
 	const remote = fixture(t);
 	assert.equal(remote.run("add", "--category", "other", "--summary", "remote only").status, 0);
 	const file = join(remote.dir, month);
-	writeFileSync(file, readFileSync(file, "utf8") + '{"incomplete":');
+	const original = JSON.parse(readFileSync(file, "utf8"));
+	const dirty = { ...original, host: "token=host-short", cwd: "/checkout/dbPassword=cwd-short", repoRoot: "/checkout/credential=root-short",
+		mainCheckoutRoot: "/checkout/private_key=main-short", branch: "accessToken=branch-short", agent: "PGPASSWORD=agent-short", model: `apiKey=model-short ${"word ".repeat(50)}`,
+		session: "Cookie: session=session-short", sidecarSlot: "pwd=slot-short", sidecarRole: "clientSecret=role-short", source: "passwd=source-short",
+		details: `sig=details-short ${"word ".repeat(550)}` };
+	writeFileSync(file, `${JSON.stringify(dirty)}\n${JSON.stringify({ ...original, id: "malicious id", branch: {} })}\n{"incomplete":`);
 	const hc = join(f.root, "hc");
 	fakeCli(hc, `
 const assert = require('node:assert/strict');
@@ -126,11 +189,23 @@ if (args[0] === 'machine') {
 	assert.match(collected.stderr, /offline: hc exited with 1/);
 	assert.equal(f.run("list").stdout, "");
 	assert.equal(JSON.parse(f.run("list", "--all-machines").stdout).summary, "remote only");
-	assert.equal(readdirSync(join(f.dir, "machines", "machine-one")).length, 1);
+	const cache = readFileSync(join(f.dir, "machines", "machine-one", month), "utf8");
+	assert.doesNotMatch(cache, /-short|malicious id|incomplete/);
+	const saved = JSON.parse(cache);
+	assert.equal(saved.source, "passwd=[redacted]");
+	assert.equal(saved.model.length, 200);
+	assert.equal(saved.details.length, 2000);
 });
 
-test("promote previews without writing and sends the create command only after --yes", { skip: process.platform === "win32" }, t => {
+test("promote resolves the main checkout from a linked worktree and sends create only after --yes", { skip: process.platform === "win32" }, t => {
 	const f = fixture(t);
+	const checkout = join(f.root, "main-checkout");
+	const worktree = join(f.root, "linked-worktree");
+	mkdirSync(checkout);
+	for (const args of [["init"], ["-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-m", "test"], ["worktree", "add", "--detach", worktree]]) {
+		const git = spawnSync("git", args, { cwd: checkout, encoding: "utf8" });
+		assert.equal(git.status, 0, git.stderr);
+	}
 	const tools = join(f.root, "tools");
 	const filed = join(f.root, "filed.json");
 	mkdirSync(tools);
@@ -140,7 +215,7 @@ const fs = require('node:fs');
 assert.deepEqual(process.argv.slice(2, 4), ['request', '--json']);
 const request = JSON.parse(process.argv[4]);
 if (request.type === 'repo.resolve') {
-	assert.ok(request.path);
+	assert.equal(request.path, ${JSON.stringify(checkout)});
 	console.log(JSON.stringify({ ok: true, result: { state: 'registered', repoId: 'repo-one' } }));
 } else {
 	assert.equal(request.type, 'issue.create');
@@ -150,7 +225,12 @@ if (request.type === 'repo.resolve') {
 }
 `);
 	f.env.PATH = `${tools}${delimiter}${f.env.PATH}`;
-	const id = f.run("add", "--category", "tool-failure", "--summary", "A tool failed").stdout.trim();
+	const added = spawnSync(process.execPath, [bin, "add", "--category", "tool-failure", "--summary", "A tool failed"], { cwd: worktree, encoding: "utf8", env: f.env });
+	assert.equal(added.status, 0, added.stderr);
+	const row = JSON.parse(readFileSync(join(f.dir, month), "utf8"));
+	assert.equal(row.repoRoot, worktree);
+	assert.equal(row.mainCheckoutRoot, checkout);
+	const id = added.stdout.trim();
 	const preview = f.run("promote", id);
 	assert.equal(preview.status, 0, preview.stderr);
 	assert.equal(JSON.parse(preview.stdout).title, "A tool failed");

@@ -21,10 +21,8 @@
     "typecheck": "tsc -p tsconfig.json",
     "test": "npm run typecheck && node --test test/*.test.ts"
   },
-  "dependencies": {
-    "agent-issues": "^0.1.0"
-  },
   "optionalDependencies": {
+    "grok-style-pi-agent-issues": "^0.1.0",
     "jiti": "^2.7.0"
   },
   "devDependencies": {

@@ -27,11 +27,12 @@ function issueRequest(request: object): Record<string, unknown> {
 async function promote(issue: IssueRecord, local: boolean, yes: boolean): Promise<number> {
 	let repoId;
 	let unavailable;
-	if (local && issue.repoRoot) {
+	const checkout = issue.mainCheckoutRoot ?? issue.repoRoot;
+	if (local && checkout) {
 		try {
-			const repo = issueRequest({ type: "repo.resolve", path: issue.repoRoot });
+			const repo = issueRequest({ type: "repo.resolve", path: checkout });
 			if (repo.state === "registered" && typeof repo.repoId === "string") repoId = repo.repoId;
-			else unavailable = `Checkout is not registered: ${issue.repoRoot}`;
+			else unavailable = `Checkout is not registered: ${checkout}`;
 		} catch (error) { unavailable = `Could not resolve repository: ${error instanceof Error ? error.message : "unknown error"}`; }
 	} else unavailable = "No local registered checkout is associated with this issue";
 	const request = {

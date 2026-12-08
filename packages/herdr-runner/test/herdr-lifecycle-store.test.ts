@@ -40,10 +40,11 @@ test("parking preserves the completed run and acknowledgement and fences the old
 
 test("the child failure path records a diagnostic without including assistant text", async (t) => {
 	const { root, store, sessionFile, task, ref } = await fixture(t);
-	const stateEnv = "AGENT_ISSUES_TEST_STATE_HOME";
-	const previous = process.env[stateEnv];
-	process.env[stateEnv] = root;
-	t.after(() => { if (previous === undefined) delete process.env[stateEnv]; else process.env[stateEnv] = previous; });
+	for (const key of ["AGENT_ISSUES_TEST_STATE_HOME", "XDG_STATE_HOME", "LOCALAPPDATA"]) {
+		const previous = process.env[key];
+		process.env[key] = root;
+		t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+	}
 	const child = await createChildSession(store, task.paneId, { sessionFile, sessionId: "conversation" }, {
 		sendUserMessage() {}, abort() {}, assistantText: () => "raw transcript that must not be copied", streaming: () => false, clearAssistant() {},
 	});

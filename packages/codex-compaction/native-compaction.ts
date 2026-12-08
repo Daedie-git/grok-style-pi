@@ -613,6 +613,23 @@ function isRetryableStatus(status: number): boolean {
 
 class NonRetryableCompactionError extends Error {}
 class RetryableCompactionStreamError extends Error {}
+class CompactionHttpError extends Error {
+	readonly status: number;
+	constructor(message: string, status: number) {
+		super(message);
+		this.status = status;
+	}
+}
+
+export function compactionFailureDiagnostic(error: unknown): string {
+	if (error instanceof CompactionHttpError && Number.isInteger(error.status) && error.status >= 100 && error.status <= 599) {
+		return `Error class: CompactionHttpError. HTTP status: ${error.status}.`;
+	}
+	const name = error instanceof NonRetryableCompactionError ? "NonRetryableCompactionError"
+		: error instanceof RetryableCompactionStreamError ? "RetryableCompactionStreamError"
+		: error instanceof TypeError ? "TypeError" : error instanceof Error ? "Error" : "Unknown";
+	return `Error class: ${name}.`;
+}
 
 async function delay(ms: number, signal?: AbortSignal): Promise<void> {
 	if (ms <= 0) return;
@@ -748,9 +765,8 @@ export async function callRemoteCompaction(params: {
 			if (!response.ok) {
 				const body = await response.text().catch(() => "");
 				const message = `OpenAI Codex compaction failed (${response.status}): ${body || response.statusText}`;
-				if (!isRetryableStatus(response.status)) throw new NonRetryableCompactionError(message);
-				const error = new Error(message);
-				if (attempt === MAX_REMOTE_RETRIES) throw error;
+				const error = new CompactionHttpError(message, response.status);
+				if (!isRetryableStatus(error.status) || attempt === MAX_REMOTE_RETRIES) throw error;
 				lastError = error;
 				await delay(parseRetryDelay(response) ?? 1000 * 2 ** attempt, params.signal);
 				continue;
@@ -758,7 +774,7 @@ export async function callRemoteCompaction(params: {
 			const parsed = await parseSseResponse(response);
 			return { compactionItem: parsed.item, usage: usageFromResponse(params.model, parsed.usage) };
 		} catch (error) {
-			if (params.signal?.aborted || error instanceof NonRetryableCompactionError) throw error;
+			if (params.signal?.aborted || error instanceof NonRetryableCompactionError || (error instanceof CompactionHttpError && !isRetryableStatus(error.status))) throw error;
 			lastError = error;
 			if (attempt === MAX_REMOTE_RETRIES) throw error;
 			await delay(1000 * 2 ** attempt, params.signal);

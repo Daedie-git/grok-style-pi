@@ -1,5 +1,5 @@
 {
-  "name": "agent-issues",
+  "name": "grok-style-pi-agent-issues",
   "version": "0.1.0",
   "description": "A local, append-only problem log and audit CLI for coding agents and their harnesses.",
   "type": "module",

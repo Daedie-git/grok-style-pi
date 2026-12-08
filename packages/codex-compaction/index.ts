@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { VERSION, type ExtensionAPI, type ExtensionContext, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { Model } from "@earendil-works/pi-ai";
 import { Text } from "@earendil-works/pi-tui";
-import { recordIssue } from "agent-issues";
 import { loadLegacyConfig } from "./config.ts";
 import {
 	buildCodexHeaders,
@@ -10,6 +9,7 @@ import {
 	buildReplacementHistory,
 	buildToolPayload,
 	callRemoteCompaction,
+	compactionFailureDiagnostic,
 	effectiveInputForBranch,
 	findNativeCheckpoint,
 	isJsonObject,
@@ -84,15 +84,13 @@ function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
-function recordCompactionFailure(ctx: ExtensionContext, summary: string, error: unknown): void {
+async function recordCompactionFailure(ctx: ExtensionContext, summary: string, error: unknown): Promise<void> {
 	try {
-		const message = errorMessage(error);
-		// Provider HTTP errors include the raw response after the status; never copy it to the audit log.
-		const details = /^OpenAI Codex compaction failed \(\d{3}\)/.exec(message)?.[0] ?? message.split(/\r?\n/, 1)[0];
-		recordIssue({ category: "tool-failure", source: "codex-compaction", summary, details }, {
-			cwd: ctx.cwd, agent: "pi", model: ctx.model?.id, session: ctx.sessionManager.getSessionId(),
-		});
-	} catch { /* Logging must not change compaction's cancellation or error handling. */ }
+		const details = compactionFailureDiagnostic(error);
+		const context = { cwd: ctx.cwd, agent: "pi", model: ctx.model?.id, session: ctx.sessionManager.getSessionId() };
+		const { recordIssue } = await import("grok-style-pi-agent-issues");
+		recordIssue({ category: "tool-failure", source: "codex-compaction", summary, details }, context);
+	} catch { /* Recorder may not be installed; logging must not change compaction's outcome. */ }
 }
 
 function effectiveBaseUrl(model: Model<any>): string | undefined {
@@ -319,7 +317,7 @@ export function registerCodexCompactionExtension(pi: ExtensionAPI, hostVersion =
 				legacyCompaction = undefined;
 			}
 			if (!event.signal.aborted) {
-				recordCompactionFailure(ctx, "OpenAI Codex native compaction failed.", error);
+				void recordCompactionFailure(ctx, "OpenAI Codex native compaction failed.", error);
 				if (ctx.hasUI) ctx.ui.notify(`OpenAI Codex native compaction failed: ${errorMessage(error)}`, "error");
 			}
 			return { cancel: true };
@@ -395,7 +393,7 @@ export function registerCodexCompactionExtension(pi: ExtensionAPI, hostVersion =
 			onError: (error) => {
 				if (legacyCompaction !== compacting) return;
 				legacyCompaction = undefined;
-				recordCompactionFailure(ctx, "OpenAI Codex compaction failed.", error);
+				void recordCompactionFailure(ctx, "OpenAI Codex compaction failed.", error);
 				if (ctx.hasUI) {
 					ctx.ui.notify(`OpenAI Codex compaction failed: ${error.message}`, "error");
 				}

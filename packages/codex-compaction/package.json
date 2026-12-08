@@ -21,8 +21,8 @@
   "engines": {
     "node": ">=22.19.0"
   },
-  "dependencies": {
-    "agent-issues": "^0.1.0"
+  "optionalDependencies": {
+    "grok-style-pi-agent-issues": "^0.1.0"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",

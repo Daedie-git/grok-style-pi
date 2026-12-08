@@ -761,6 +761,12 @@ export class SidecarCli {
 		}
 		const checked = await printChecked();
 		if (checked !== undefined) return checked;
+		// Only a run whose validation is pending, or unrecorded while checks are active, can still gain a checked report.
+		const early = slot.runReport(ref.runId);
+		if (early ? early.validation !== "pending" : !new Checks(this.dir, slot.name).active()) {
+			this.io.stdout(`# Sidecar report (${slot.reportPath(reqId)})\n`);
+			return await this.deliver(slot, record, settledRunner, ref, snapshot, reqId, "wait", "");
+		}
 		// The request holds this lock until it has saved its checked report. The OS releases it if the launcher dies.
 		const release = await slot.lock();
 		try {

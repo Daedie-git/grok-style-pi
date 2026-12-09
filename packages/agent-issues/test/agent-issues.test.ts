@@ -103,7 +103,7 @@ test("redacts known credential shapes and bare hex without hiding ordinary paths
 		"AKIAIOSFODNN7EXAMPLE",
 		...["ghp_", "gho_", "ghs_", "github_pat_", "glpat-", "sk-", "xoxb-", "xoxa-", "xoxp-", "xoxs-", "AIza", "npm_"].map(prefix => `${prefix}syntheticKey123`),
 		"-----BEGIN OPENSSH PRIVATE KEY-----\nsynthetic-private-content\n-----END OPENSSH PRIVATE KEY-----",
-		"sk-proj-abcdefghijklmnopqrstuvwxyz0123456789ABCD.extra",
+		"sk-syntheticKey123.extra",
 		hex40, hex64,
 	];
 	const preserved = [

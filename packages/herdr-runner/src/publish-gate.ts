@@ -58,8 +58,10 @@ function assertHeadOnly({ kind, args, dir }: Publication, branch: string): void 
 		} else if (PR_VALUES.test(text) && (text !== "-d" || kind !== "gh")) i++;
 		else if (/^-[^-].+/.test(text)) refuse(`combined PR/MR option ${text} is refused`);
 	}
+	// The PR opens from where the branch is pushed (pushRemote / remote.pushDefault), not where it was forked from.
+	const pushed = gitText(dir, ["for-each-ref", "--format=%(push:remotename)", branch]);
 	const upstream = gitText(dir, ["for-each-ref", "--format=%(upstream:remotename)", branch]);
-	const remote = upstream && upstream !== "." ? upstream : gitText(dir, ["remote"]);
+	const remote = pushed && pushed !== "." ? pushed : upstream && upstream !== "." ? upstream : gitText(dir, ["remote"]);
 	const head = gitText(dir, ["rev-parse", "--verify", "HEAD^{commit}"]);
 	if (!head || !remote || remote.includes("\n") || gitText(dir, ["rev-parse", "--verify", "--quiet", `refs/remotes/${remote}/${name}^{commit}`]) !== head) {
 		refuse("the PR/MR source does not match local HEAD; push the reviewed HEAD first");

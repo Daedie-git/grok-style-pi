@@ -89,7 +89,6 @@ test("the Claude hook and Pi Bash tool guard require the same exact approval", {
 	const base = local("rev-parse", "origin/main");
 	check(first, new RegExp(`no review recorded.*base ${base} from refs/remotes/origin/HEAD`));
 	for (const command of [`timeout 60 ${first}`, `env -S "${first}"`, `env -S 'git' push`, `env -u GIT_DIR ${first}`, `sudo -E ${first}`, `bash -lc 'sh -c "${first}"'`, 'git pu""sh',
-		'az repos pr create', 'gh pr create',
 	]) check(command, /no review recorded/);
 	check(`git -C "${repo}" push`, /no review recorded/, f.root);
 	check(`cd "${repo}" && timeout 60 git push`, /no review recorded/, f.root);
@@ -121,9 +120,10 @@ test("the Claude hook and Pi Bash tool guard require the same exact approval", {
 	check("git push --follow-tags origin +HEAD:release");
 	check("git -c color.ui=never push origin HEAD:main");
 	check("git push origin refs/heads/work:release");
-	check("gh pr create --head work --base main --title '--head evil'");
-	check("glab mr create --source-branch=work");
-	check("az repos pr create --source-branch refs/heads/work");
+	for (const option of ["-o ci.skip", "--push-option ci.skip", "--push-option=ci.skip"]) check(`git push ${option} origin HEAD:main`);
+	check("git push -o", /requires a literal push-option value/);
+	const proposals = ["gh pr create", "gh pr create --head work --base main --title '--head evil'", "glab mr create --source-branch=work", "az repos pr create --source-branch refs/heads/work"];
+	for (const command of proposals) check(command, /push the reviewed HEAD first/);
 	for (const command of ["git push origin evil:main", "git push origin evil", "git push origin :main", "git push origin work evil", "git push origin >log evil", "git push origin 2>&1 evil"]) check(command, /refspec.*refused|not a single HEAD refspec/);
 	for (const command of ["gh pr create --head evil --base main", "gh pr create -Hevil", "glab mr create --source-branch=evil", "az repos pr create -s evil"]) check(command, /source evil is not the current branch/);
 	for (const flag of ["--all", "--branches", "--tags", "--delete", "-d"]) check(`git push ${flag} origin work`, /option.*is refused/);
@@ -140,8 +140,10 @@ test("the Claude hook and Pi Bash tool guard require the same exact approval", {
 	// The first push changes the upstream to origin/work, not the integration base.
 	local("push", "-qu", "origin", "work");
 	check("git push");
-	check("gh pr create");
+	for (const command of proposals) check(command);
+	local("branch", "--unset-upstream");
 	check("gh pr create --base main --title 'Change' --body 'Reason'");
+	local("branch", "--set-upstream-to=origin/work");
 	check("glab mr create --target-branch=main");
 	check("az repos pr create --source-branch work --target-branch refs/heads/main");
 	check("gh pr create --base release"); // The target does not select the integration base.
@@ -163,8 +165,9 @@ test("the Claude hook and Pi Bash tool guard require the same exact approval", {
 	check("git push", /stale review/);
 	await review();
 	check("git push");
+	for (const command of proposals) check(command, /push the reviewed HEAD first/);
 	local("push", "-q");
-	check("gh pr create --base main");
+	for (const command of proposals) check(command);
 
 	// A blocking outcome in a newer co-op review counts even before the other reviewer finishes.
 	local("reset", "--hard", "origin/work");
@@ -208,6 +211,7 @@ test("the Claude hook and Pi Bash tool guard require the same exact approval", {
 	const main = new RegExp(`stale review.*base ${base} from refs/remotes/origin/HEAD`);
 	check("git push origin feat2:main", main);
 	check("git push origin HEAD:main", main);
+	local("push", "-q", "origin", "feat2"); // Seed the remote so the PR tests review coverage, not source freshness.
 	check("gh pr create --base main", main);
 	await review();
 	check("git push origin feat2:main");

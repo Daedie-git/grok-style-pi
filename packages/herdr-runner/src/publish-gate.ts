@@ -23,10 +23,14 @@ function assertHeadOnly({ kind, args, dir }: Publication, branch: string): void 
 	if (kind === "git") {
 		const positional: string[] = [];
 		let options = true;
-		for (const { text, plain } of args) {
+		for (let i = 0; i < args.length; i++) {
+			const { text, plain } = args[i];
 			if (!plain) refuse("dynamic Git push arguments are refused");
 			if (options && text === "--") { options = false; continue; }
-			if (options && text.startsWith("-")) {
+			if (options && (text === "-o" || text === "--push-option")) {
+				if (!args[++i]?.plain) refuse(`${text} requires a literal push-option value`);
+			} else if (options && text.startsWith("--push-option=")) continue;
+			else if (options && text.startsWith("-")) {
 				if (!PUSH_OPTIONS.test(text)) refuse(`Git push option ${text.split("=")[0]} is refused`);
 			} else positional.push(text);
 		}
@@ -53,6 +57,12 @@ function assertHeadOnly({ kind, args, dir }: Publication, branch: string): void 
 			seen = true;
 		} else if (PR_VALUES.test(text) && (text !== "-d" || kind !== "gh")) i++;
 		else if (/^-[^-].+/.test(text)) refuse(`combined PR/MR option ${text} is refused`);
+	}
+	const upstream = gitText(dir, ["for-each-ref", "--format=%(upstream:remotename)", branch]);
+	const remote = upstream && upstream !== "." ? upstream : gitText(dir, ["remote"]);
+	const head = gitText(dir, ["rev-parse", "--verify", "HEAD^{commit}"]);
+	if (!head || !remote || remote.includes("\n") || gitText(dir, ["rev-parse", "--verify", "--quiet", `refs/remotes/${remote}/${name}^{commit}`]) !== head) {
+		refuse("the PR/MR source does not match local HEAD; push the reviewed HEAD first");
 	}
 }
 

@@ -13,6 +13,8 @@ const now = atom({ plugin: 'claude-sidecar', key: 'now' } as const, 0)
 const FAST_MS = 3000
 const SLOW_MS = 30000
 const LAUNCH_WINDOW_MS = 15000
+// How often the launcher looks for shown requests whose own launcher died, and how old a request must be for that.
+const ORPHANS_MS = 60000
 
 // Claude Code's subagent red for reviewers, blue for implementers, green for researchers, yellow for explorers.
 const ROLE_COLORS: Record<string, string> = { implementer: '#2563eb', researcher: '#16a34a', explorer: '#ca8a04' }
@@ -62,6 +64,7 @@ export const register: Register = on => {
     const hc = hcTerminal ? (await $.env.get('HC_BIN_PATH')) || 'hc' : undefined
     let published: string | undefined
     let scanVersion = 0
+    let orphansAt = -Infinity
     let publishing = Promise.resolve()
 
     // Jobs: DIR/ID.json, then .out, .err and .done from scripts/sidecar-job, then .delivered once handed to the model.
@@ -284,6 +287,11 @@ export const register: Register = on => {
       const before = await read($, rows)
       if (JSON.stringify(before) !== JSON.stringify(found)) await update($, rows, () => found)
       await tick()
+      const ms = await $.clock.now()
+      if (ms - orphansAt >= ORPHANS_MS && found.some(row => !row.waiting && ms - row.started * 1000 >= ORPHANS_MS)) {
+        orphansAt = ms
+        void $.process.run([bash, `${$.plugin.root}/scripts/sidecar`, 'finish-orphans'], { timeoutMs: 40000 }).catch(() => undefined)
+      }
       if (hc && hcTerminal) {
         // Export the exact same slot selection, not whether the sidecar process still exists.
         const active = []

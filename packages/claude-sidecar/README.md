@@ -66,6 +66,8 @@ A pane closes once its run completes, unless pinned (`ask --keep`, `keep`) or fo
 
 Closing needs a process that maintains coordination. Each request runs a detached `maintain` pass afterwards, at most one per Claude pane, for three minutes; `session-end` and the Bash hook's once-a-minute sweep start one too. In the Herdr app, requests label Claude's terminal with its process and session so a departed owner can be recognized.
 
+A launcher that dies during its request (killed, or the machine restarted) cannot mark it finished. While the list shows a request over a minute old, the plugin runs `finish-orphans` every minute: it ends each request whose slot lock is free and whose run is over, so the row leaves both lists. A run that still works stays listed, and gets a `maintain` pass that settles it if its pane is gone; one that ended in a question stays listed until answered. Each run of the command ends within 30 seconds.
+
 ## Cooperative review
 
 `coop-review [--pi-slot N] [--claude-slot M] [BASE] [CONTEXT]` has a pi adversarial reviewer and a Claude Code reviewer (slots 98 and 99) review the same diff independently and in parallel. Both slots are reserved for the run; a busy slot fails at once. The report lists both reviews with their report paths; Claude cross-references them.

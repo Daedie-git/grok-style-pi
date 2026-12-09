@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, mkdirSync, mkdtempSync, openSync, rmSync, writeSync } from "node:fs";
 import { homedir, hostname, tmpdir } from "node:os";
-import { dirname, join, win32 } from "node:path";
+import { dirname, isAbsolute, join, resolve, win32 } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 
 export const categories = ["missing-file", "credential", "tool-failure", "instruction-conflict", "harness-bug", "other"] as const;
@@ -62,20 +62,34 @@ export function stateDirectory(platform = process.platform, env = process.env, h
 		: join(env.XDG_STATE_HOME || join(home, ".local", "state"), "agent-issues");
 }
 
-function boundedText(value: string, limit: number, multiline = false): string {
+function looksRandom(segment: string): boolean {
+	return segment.length >= 16 && /[a-z]/.test(segment) && /[A-Z]/.test(segment)
+		&& (/\d/.test(segment) || (segment.match(/[a-z](?=[A-Z])|[A-Z](?=[a-z])/g)?.length ?? 0) >= 4);
+}
+
+function boundedText(value: string, limit: number, multiline: boolean, path: boolean): string {
 	// Clean before matching and redact before truncating, including across the length boundary.
-	const redacted = stripVTControlCharacters(value).replace(/\r\n/g, "\n")
+	let redacted = stripVTControlCharacters(value).replace(/\r\n/g, "\n")
 		.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "")
 		.replace(/(\b[a-z][a-z\d+.-]*:\/\/)[^\s/@?#<>"']+@/gi, "$1[redacted]@")
 		.replace(/(\b(?:authorization["']?[ \t]*[:=]|cookie["']?[ \t]*:)[ \t]*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\n]*)/gi,
 			(_match, prefix, value) => /^["']/.test(value) ? `${prefix}${value[0]}[redacted]${value[0]}` : `${prefix}[redacted]`)
 		.replace(/(\bbearer[ \t]+)[^\s,;"'<>]+/gi, "$1[redacted]")
-		.replace(/((?<![a-z\d_.-])[a-z\d_.-]*(?:token|secret|passw(?:or)?d|pwd|api[_-]?key|credentials?|private[_-]?key|signature|sig)["']?[ \t]*[:=][ \t]*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;"'<>}&]+)/gi, "$1[redacted]")
-		.replace(/[a-z\d+/_\\-]+(?:\.[a-z\d+/_\\-]+)*={0,2}/gi, candidate => {
-			if (candidate.length < 32 || /^(?:[a-f\d]{40}|[a-f\d]{64}|[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})$/i.test(candidate)) return candidate;
-			if (!/[+=]/.test(candidate) && /[./\\]/.test(candidate)) return candidate; // Preserve ordinary paths and filenames.
+		.replace(/((?<![a-z\d_.-])[a-z\d_.-]*(?:token|secret|passw(?:or)?d|pwd|api[_-]?key|credentials?|private[_-]?key|signature|sig)["']?[ \t]*[:=][ \t]*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;"'<>}&]+)/gi,
+			(match, prefix, assigned) => /^PWD[ \t]*=/.test(prefix) && /^["']?(?:[a-zA-Z]:)?[/\\]/.test(assigned) ? match : `${prefix}[redacted]`)
+		.replace(/\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*/g, "[redacted]");
+	if (!path) {
+		// Preserve an explicit working-directory assignment, not password keys such as MYSQL_PWD.
+		const hex = String.raw`(?:[a-f\d]{40}|[a-f\d]{64})`;
+		const gitObject = String.raw`(?:\b(?:commit|sha|HEAD|rev)\b[ \t:=]+|@)${hex}\b|\b${hex}\.\.${hex}\b`;
+		const pwdPath = String.raw`(?<![\w.-])PWD[ \t]*=[ \t]*(?:"(?:[a-z]:)?[/\\][^"\n]*"|'(?:[a-z]:)?[/\\][^'\n]*'|(?:[a-z]:)?[/\\][^\s,;"'<>]*)`;
+		const token = String.raw`[a-z\d+/_\\-]+(?:\.[a-z\d+/_\\-]+)*={0,2}`;
+		redacted = redacted.replace(new RegExp(`(${gitObject})|(${pwdPath})|${token}`, "gi"), (candidate, gitId, pwd) => {
+			if (gitId || (pwd && /^PWD[ \t]*=/.test(pwd)) || candidate.length < 32 || /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(candidate)) return candidate;
+			if (!candidate.endsWith("=") && /[./\\]/.test(candidate) && !candidate.split(/[./\\]/).some(looksRandom)) return candidate;
 			return "[redacted]";
 		});
+	}
 	return (multiline ? redacted : redacted.replace(/[\n\t]/g, " "))
 		.trim().slice(0, limit).replace(/[\uD800-\uDBFF]$/u, "");
 }
@@ -89,7 +103,8 @@ export function sanitizeIssue(row: Partial<Record<keyof IssueRecord, unknown>>):
 	const field = (key: keyof IssueRecord, limit = 200, multiline = false) => {
 		const value = row[key];
 		if (value !== undefined && typeof value !== "string") throw new Error(`Invalid issue field: ${key}`);
-		return value === undefined ? undefined : boundedText(value, limit, multiline) || undefined;
+		const path = key === "cwd" || key === "repoRoot" || key === "mainCheckoutRoot";
+		return value === undefined ? undefined : boundedText(value, limit, multiline, path) || undefined;
 	};
 	const host = field("host"), cwd = field("cwd", 4096), source = field("source"), summary = field("summary");
 	if (!host || !cwd || !source || !summary) return undefined;
@@ -106,18 +121,31 @@ function git(cwd: string, ...args: string[]): string | undefined {
 	} catch { return undefined; }
 }
 
+/** Verify linked worktrees as the Herdr Issues panel does, not merely a separate Git directory. */
+export function mainWorktree(repoRoot: string): string {
+	if (!isAbsolute(repoRoot)) return repoRoot;
+	const [top, gitDir, common, extra] = git(repoRoot, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir")?.split(/\r?\n/) ?? [];
+	if (!top || resolve(top) !== resolve(repoRoot) || !gitDir || !common || extra !== undefined
+		|| dirname(resolve(gitDir)) !== join(resolve(common), "worktrees")) return repoRoot;
+	const first = git(repoRoot, "worktree", "list", "--porcelain", "-z")?.split("\0\0", 1)[0];
+	const [location, ...attributes] = first?.split("\0") ?? [];
+	const main = location?.startsWith("worktree ") ? location.slice("worktree ".length) : "";
+	if (!isAbsolute(main) || attributes.includes("bare")) return repoRoot;
+	const [mainTop, mainCommon, mainExtra] = git(main, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir")?.split(/\r?\n/) ?? [];
+	return mainTop && mainCommon && mainExtra === undefined && resolve(mainTop) === resolve(main) && resolve(mainCommon) === resolve(common) ? main : repoRoot;
+}
+
 /** Best-effort logging. Failure is returned to the CLI but never interrupts a caller's failure handling. */
 export function recordIssue(input: IssueInput, context: IssueContext = {}): RecordResult {
 	try {
 		const { env } = process;
 		const cwd = context.cwd ?? process.cwd();
 		const repoRoot = git(cwd, "rev-parse", "--show-toplevel");
-		const commonDir = repoRoot && git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir");
 		const agent = context.agent ?? env.AGENT_NAME ?? (env.PI_CODING_AGENT || env.PI_SESSION_ID ? "pi"
 			: env.CODEX_THREAD_ID ? "codex" : env.CLAUDE_CODE_ENTRYPOINT || env.CLAUDE_CODE_SESSION_ID || env.CLAUDE_SESSION_ID ? "claude-code" : undefined);
 		const issue = sanitizeIssue({
 			id: randomUUID(), time: new Date().toISOString(), host: hostname(), cwd, repoRoot,
-			mainCheckoutRoot: commonDir ? dirname(commonDir) : undefined,
+			mainCheckoutRoot: repoRoot ? mainWorktree(repoRoot) : undefined,
 			branch: repoRoot ? git(cwd, "symbolic-ref", "--quiet", "--short", "HEAD") : undefined,
 			agent,
 			model: context.model ?? env.AGENT_MODEL ?? (agent === "pi" ? env.PI_MODEL : agent === "codex" ? env.CODEX_MODEL : agent === "claude-code" ? env.CLAUDE_CODE_MODEL ?? env.CLAUDE_MODEL : undefined),

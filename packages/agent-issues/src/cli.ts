@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { collectIssues } from "./collect.ts";
-import { categories, isCategory, recordIssue, type IssueRecord } from "./record.ts";
+import { categories, isCategory, mainWorktree, recordIssue, type IssueRecord } from "./record.ts";
 import { listIssues } from "./read.ts";
 
 const usage = `Usage:
@@ -27,12 +27,20 @@ function issueRequest(request: object): Record<string, unknown> {
 async function promote(issue: IssueRecord, local: boolean, yes: boolean): Promise<number> {
 	let repoId;
 	let unavailable;
-	const checkout = issue.mainCheckoutRoot ?? issue.repoRoot;
+	const checkout = issue.repoRoot;
 	if (local && checkout) {
 		try {
-			const repo = issueRequest({ type: "repo.resolve", path: checkout });
+			let path = checkout;
+			let repo = issueRequest({ type: "repo.resolve", path });
+			if (repo.state === "unregistered") {
+				const main = mainWorktree(checkout);
+				if (main !== checkout && (!issue.mainCheckoutRoot || issue.mainCheckoutRoot === main)) {
+					path = main;
+					repo = issueRequest({ type: "repo.resolve", path });
+				}
+			}
 			if (repo.state === "registered" && typeof repo.repoId === "string") repoId = repo.repoId;
-			else unavailable = `Checkout is not registered: ${checkout}`;
+			else unavailable = `Checkout is not registered: ${path}`;
 		} catch (error) { unavailable = `Could not resolve repository: ${error instanceof Error ? error.message : "unknown error"}`; }
 	} else unavailable = "No local registered checkout is associated with this issue";
 	const request = {

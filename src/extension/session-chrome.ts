@@ -1,10 +1,10 @@
 import type { CustomEditor, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
 import { applyComposerBorderColor, frameEditorLines } from "../chrome/composer.ts";
-import { memoryFooterStatus, modelDisplayName, renderFooter } from "../chrome/footer.ts";
+import { CODEX_ACCOUNT_PROVIDERS, memoryFooterStatus, modelDisplayName, renderFooter, usageSource } from "../chrome/footer.ts";
 import { startGrokFooterPolling } from "./grok-usage.ts";
 import { startAccountPolling } from "./account.ts";
-import { formatCodexQuota, parseCodexQuota, startCodexUsagePolling, type QuotaWindow } from "./subscription.ts";
+import { codexWeeklyRemaining, startCodexUsagePolling, type QuotaWindow } from "./subscription.ts";
 import {
 	applyGrokTerminalChrome,
 	resetGrokTerminalChrome,
@@ -35,15 +35,28 @@ export function createSessionChrome(pi: ExtensionApiLike, deps: SessionChromeDep
 		account = undefined;
 		const provider = ctx.model?.provider;
 		const registry = ctx.modelRegistry;
-		if (!features.footer || !registry || !provider || !["openai-codex", "xai"].includes(provider) || (ctx.mode && ctx.mode !== "tui")) return;
+		if (!features.footer || !registry || provider !== "xai" || (ctx.mode && ctx.mode !== "tui")) return;
 		accountPolling = startAccountPolling(provider, () => registry.getApiKeyForProvider(provider), (next) => {
 			account = next;
 			requestRender?.();
 		});
 	}
-	let quota: QuotaWindow[] = [];
-	let quotaError: string | undefined;
-	let quotaPolling: ReturnType<typeof startCodexUsagePolling> | undefined;
+	const codexQuotas = new Map<string, { windows: QuotaWindow[]; account?: string; loginRequired?: boolean }>();
+	let quotaPolling: ReturnType<typeof startCodexUsagePolling>[] = [];
+	function stopQuotaPolling() {
+		for (const poll of quotaPolling) poll.dispose();
+		quotaPolling = [];
+		codexQuotas.clear();
+	}
+	function codexFooterAccounts(provider: string | undefined) {
+		if (usageSource(provider) !== "codex") return undefined;
+		return CODEX_ACCOUNT_PROVIDERS.flatMap((id, index) => {
+			const quota = codexQuotas.get(id);
+			if (index > 0 && !quota?.account && !quota?.windows.length && provider === CODEX_ACCOUNT_PROVIDERS[0]) return [];
+			return [{ label: quota?.account, number: index + 1,
+				remaining: codexWeeklyRemaining(quota?.windows ?? []), loginRequired: quota?.loginRequired }];
+		});
+	}
 	let grokWeekly = "Weekly ?% left";
 	let grokPolling: ReturnType<typeof startGrokFooterPolling> | undefined;
 	function refreshGrokSource(ctx: SessionContext) {
@@ -57,15 +70,15 @@ export function createSessionChrome(pi: ExtensionApiLike, deps: SessionChromeDep
 		);
 	}
 	function refreshQuotaSource(ctx: SessionContext) {
-		quotaPolling?.dispose(); quotaPolling = undefined;
-		quotaError = undefined;
-		if (!features.footer || ctx.model?.provider !== "openai-codex" || !ctx.modelRegistry || (ctx.mode && ctx.mode !== "tui")) return;
+		stopQuotaPolling();
+		if (!features.footer || usageSource(ctx.model?.provider) !== "codex" || !ctx.modelRegistry || (ctx.mode && ctx.mode !== "tui")) return;
 		const registry = ctx.modelRegistry;
-		quotaPolling = startCodexUsagePolling(() => registry.getApiKeyForProvider("openai-codex"), (windows, error) => {
-			if (windows) quota = windows;
-			quotaError = error;
+		// Pi's response event doesn't identify the request's account. A quota
+		// and its label must both come from the same account-scoped poll.
+		quotaPolling = CODEX_ACCOUNT_PROVIDERS.map((id) => startCodexUsagePolling(() => registry.getApiKeyForProvider(id), (windows, error, account) => {
+			codexQuotas.set(id, { windows: windows ?? [], account, loginRequired: error === "login required" });
 			requestRender?.();
-		});
+		}));
 	}
 	let requestRender: (() => void) | undefined;
 	let requestFullRender: (() => void) | undefined;
@@ -89,19 +102,7 @@ export function createSessionChrome(pi: ExtensionApiLike, deps: SessionChromeDep
 		warningEvents.on("warning", warningListener);
 	}
 	let hasActiveSelection: (() => boolean) | undefined;
-	pi.on("after_provider_response", (event, ctx) => {
-		if (ctx.model?.provider !== "openai-codex") return;
-		const headers = (event as { headers?: Record<string, string> }).headers;
-		if (!headers) return;
-		const updated = parseCodexQuota(headers);
-		if (updated.length) {
-			quota = [...quota.filter((window) => !updated.some((next) => next.label === window.label)), ...updated];
-			quotaError = undefined;
-			requestRender?.();
-		}
-	});
 	pi.on("model_select", (_event, ctx) => {
-		quota = [];
 		refreshQuotaSource(ctx);
 		refreshGrokSource(ctx);
 		refreshAccountSource(ctx);
@@ -109,7 +110,7 @@ export function createSessionChrome(pi: ExtensionApiLike, deps: SessionChromeDep
 	});
 
 	function startSession(ctx: SessionContext) {
-		quota = [];
+		stopQuotaPolling();
 		requestFullRender = undefined;
 		warningUi = undefined;
 
@@ -137,10 +138,6 @@ export function createSessionChrome(pi: ExtensionApiLike, deps: SessionChromeDep
 					dispose,
 					invalidate() {},
 					render(width: number) {
-						const formattedQuota = formatCodexQuota(quota);
-						const subscription = ctx.model?.provider === "openai-codex"
-							? quotaError && formattedQuota === "Weekly ?% left" ? `Weekly ${quotaError}` : formattedQuota
-							: undefined;
 						const branch = footerData?.getGitBranch?.();
 						const context = ctx.getContextUsage?.();
 						const statuses = footerData?.getExtensionStatuses?.();
@@ -154,7 +151,7 @@ export function createSessionChrome(pi: ExtensionApiLike, deps: SessionChromeDep
 							provider: ctx.model?.provider,
 							fastMode: /^gpt-/i.test(ctx.model?.id ?? "") ? Boolean(statuses?.get("openai-fast")) : undefined,
 							memoryStatus: memoryFooterStatus(statuses?.get("claude-memory")),
-							subscription,
+							codexAccounts: codexFooterAccounts(ctx.model?.provider),
 							account,
 							grokWeekly,
 						}, { width, paint: theme?.fg ? (token, text) => theme.fg!(token, text) : undefined });
@@ -245,9 +242,7 @@ export function createSessionChrome(pi: ExtensionApiLike, deps: SessionChromeDep
 		requestFullRender = undefined;
 		accountPolling?.dispose(); accountPolling = undefined;
 		account = undefined;
-		quotaPolling?.dispose(); quotaPolling = undefined;
-		quotaError = undefined;
-		quota = [];
+		stopQuotaPolling();
 		grokPolling?.dispose(); grokPolling = undefined;
 		grokWeekly = "Weekly ?% left";
 		requestRender = undefined;

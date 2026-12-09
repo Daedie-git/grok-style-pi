@@ -35,7 +35,7 @@ export type FooterInput = {
 	thinkingLevel?: string;
 	branch?: string | null;
 	provider?: string | null;
-	subscription?: string;
+	codexAccounts?: readonly { label?: string; number: number; remaining?: number; loginRequired?: boolean }[];
 	account?: string;
 	fastMode?: boolean;
 	memoryStatus?: MemoryFooterStatus;
@@ -93,9 +93,11 @@ export function formatTokens(tokens: number | null | undefined): string {
 
 export type UsageSource = "codex" | "grok" | "session";
 
-/** Context and allowance belong to the selected model, not every signed-in provider. */
+export const CODEX_ACCOUNT_PROVIDERS = ["openai-codex", "openai-codex-2"] as const;
+
+/** Context belongs to the selected model; allowance belongs to its provider family. */
 export function usageSource(provider?: string | null): UsageSource {
-	if (provider === "openai-codex") return "codex";
+	if (provider === "codex-auto" || CODEX_ACCOUNT_PROVIDERS.some((id) => id === provider)) return "codex";
 	if (provider === "xai") return "grok";
 	return "session";
 }
@@ -104,7 +106,6 @@ function usageItems(input: FooterInput): FooterItem[] {
 	const source = usageSource(input.provider);
 	const context = `Context ${formatTokens(input.tokens)}/${formatTokens(input.contextWindow)} used`;
 	if (source === "grok") return [{ text: context }, { text: input.grokWeekly ?? "Weekly ?% left" }];
-	if (source === "codex" && input.subscription) return [{ text: context }, { text: input.subscription }];
 	return [{ text: context }];
 }
 
@@ -157,6 +158,23 @@ export function renderFooter(input: FooterInput, options: { width: number; paint
 	}
 	if (input.fastMode !== undefined && (input.provider === "openai" || input.provider === "openai-codex")) {
 		usage.unshift({ text: input.fastMode ? "Fast: on" : "Fast: off", tone: input.fastMode ? "accent" : "muted" });
+	}
+	const codexAccounts = input.codexAccounts;
+	if (usageSource(input.provider) === "codex" && codexAccounts?.length) {
+		const accountItems = (style: "full" | "short" | "compact"): FooterItem[] => codexAccounts.map((account) => {
+			const label = style === "compact" ? `C${account.number}`
+				: (style === "full" && account.label) || `Codex ${account.number}`;
+			const quota = account.loginRequired ? (style === "compact" ? "log in" : "login required")
+				: `${style === "full" ? "weekly " : ""}${account.remaining ?? "?"}% left`;
+			return { text: style === "compact" ? `${label} ${quota}` : `${label} (${quota})` };
+		});
+		const identityWidth = Math.min(32, itemsWidth(identity));
+		let accounts = accountItems("full");
+		if (itemsWidth([...usage, ...accounts]) + SEPARATOR_WIDTH + identityWidth > width) accounts = accountItems("short");
+		if (itemsWidth([...usage, ...accounts]) > width) accounts = accountItems("compact");
+		// Optional badges yield at the smallest widths before either quota is clipped.
+		while (usage.length > 1 && itemsWidth([...usage, ...accounts]) + SEPARATOR_WIDTH >= width) usage.shift();
+		usage.push(...accounts);
 	}
 	const available = width - itemsWidth(usage) - SEPARATOR_WIDTH;
 	let items: FooterItem[];

@@ -1,35 +1,12 @@
+import { createHash } from "node:crypto";
+import { accountFromToken } from "./account.ts";
+
 export type QuotaWindow = { label: string; usedPercent: number; resetsAt?: number };
 
-/** Codex's x-codex-{primary,secondary}-* response header families. */
-export function parseCodexQuota(headers: Record<string, string>): QuotaWindow[] {
-	const values = new Map(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]));
-	const number = (name: string) => {
-		const raw = values.get(name)?.trim();
-		if (!raw) return undefined;
-		const value = Number(raw);
-		return Number.isFinite(value) ? value : undefined;
-	};
-	const windows: QuotaWindow[] = [];
-	for (const key of ["primary", "secondary"]) {
-		const prefix = `x-codex-${key}`;
-		const usedPercent = number(`${prefix}-used-percent`);
-		const minutes = number(`${prefix}-window-minutes`);
-		const resetsAt = number(`${prefix}-reset-at`);
-		if (usedPercent === undefined || usedPercent < 0) continue;
-		if (usedPercent === 0 && !minutes && !resetsAt) continue;
-		const label = minutes && minutes > 0
-			? minutes % 1440 === 0 ? `${minutes / 1440}d` : minutes % 60 === 0 ? `${minutes / 60}h` : `${minutes}m`
-			: key;
-		windows.push({ label, usedPercent, resetsAt });
-	}
-	return windows;
-}
-
-export function formatCodexQuota(windows: QuotaWindow[], now = Date.now()): string {
+export function codexWeeklyRemaining(windows: QuotaWindow[], now = Date.now()): number | undefined {
 	const weekly = windows.find((window) => window.label === "7d");
-	if (!weekly || (weekly.resetsAt !== undefined && weekly.resetsAt * 1000 <= now)) return "Weekly ?% left";
-	const remaining = Math.round(Math.max(0, Math.min(100, 100 - weekly.usedPercent)));
-	return `Weekly ${remaining}% left`;
+	if (!weekly || (weekly.resetsAt !== undefined && weekly.resetsAt * 1000 <= now)) return undefined;
+	return Math.round(Math.max(0, Math.min(100, 100 - weekly.usedPercent)));
 }
 
 const object = (value: unknown): Record<string, unknown> | undefined => value !== null && typeof value === "object" ? value as Record<string, unknown> : undefined;
@@ -69,22 +46,34 @@ export async function fetchCodexUsage(token: string, signal: AbortSignal, reques
 /** Poll off the input/render path, with one request at a time and disposal guards. */
 export function startCodexUsagePolling(
 	getToken: () => Promise<string | undefined>,
-	update: (windows: QuotaWindow[] | undefined, error?: "login required" | "unavailable") => void,
+	update: (windows: QuotaWindow[] | undefined, error?: "login required" | "unavailable", account?: string) => void,
 	request: typeof fetch = fetch,
 ) {
 	const controller = new AbortController();
 	let pending = false;
+	let last: { login: string; windows: QuotaWindow[] } | undefined;
 	async function refresh() {
 		if (pending || controller.signal.aborted) return;
 		pending = true;
+		let account: string | undefined;
+		let login: string | undefined;
 		try {
 			const token = await getToken();
 			if (controller.signal.aborted) return;
 			if (!token) throw new Error("login required");
+			account = accountFromToken(token, "openai-codex");
+			// Identify unchanged credentials without retaining the token itself.
+			login = createHash("sha256").update(token).digest("hex");
 			const windows = await fetchCodexUsage(token, controller.signal, request);
-			if (!controller.signal.aborted) update(windows, windows.some((window) => window.label === "7d") ? undefined : "unavailable");
+			if (controller.signal.aborted) return;
+			last = { login, windows };
+			update(windows, windows.some((window) => window.label === "7d") ? undefined : "unavailable", account);
 		} catch (error) {
-			if (!controller.signal.aborted) update(undefined, error instanceof Error && error.message === "login required" ? "login required" : "unavailable");
+			if (controller.signal.aborted) return;
+			const reason = error instanceof Error && error.message === "login required" ? "login required" : "unavailable";
+			if (reason === "login required" || login !== last?.login) last = undefined;
+			const windows = last?.windows.filter((window) => (window.resetsAt ?? 0) * 1000 > Date.now());
+			update(windows, reason, account);
 		} finally { pending = false; }
 	}
 	const timer = setInterval(() => { void refresh(); }, 60000); timer.unref?.();

@@ -14,10 +14,10 @@ test("cwdBasename uses the last path segment", () => {
 });
 
 test("footer shows only the active model's context and usage", () => {
-	const usage = { tokens: 24_800, contextWindow: 200_000, grokWeekly: "Weekly 63% left", subscription: "Weekly 88% left" };
+	const usage = { tokens: 24_800, contextWindow: 200_000, grokWeekly: "Weekly 63% left", codexAccounts: [{ label: "person@example.com", number: 1, remaining: 88 }] };
 	const grok = line({ cwd: join(homedir(), "git", "grok-style-pi"), model: "Grok 4.6", thinkingLevel: "high", provider: "xai", ...usage });
 	assert.equal(grok, `${join("~", "git", "grok-style-pi")} │ Grok 4.6 high │ Context 24,800/200,000 used │ Weekly 63% left`);
-	assert.equal(line({ cwd: "/tmp/project", model: "Codex", thinkingLevel: "high", provider: "openai-codex", ...usage }), "/tmp/project │ Codex high │ Context 24,800/200,000 used │ Weekly 88% left");
+	assert.equal(line({ cwd: "/tmp/project", model: "Codex", thinkingLevel: "high", provider: "openai-codex", ...usage }), "/tmp/project │ Codex high │ Context 24,800/200,000 used │ person@example.com (weekly 88% left)");
 	assert.equal(line({ cwd: "/tmp/project", model: "Claude", thinkingLevel: "high", provider: "anthropic", ...usage }), "/tmp/project │ Claude high │ Context 24,800/200,000 used");
 });
 
@@ -70,12 +70,13 @@ test("footer marks unknown model, thinking level, and context", () => {
 	assert.equal(modelDisplayName(null), "unknown");
 });
 
-test("footer clips the account before the model and drops it when it would be unreadable", () => {
-	const input = { cwd: "/tmp/project", model: "Codex", thinkingLevel: "high", provider: "openai-codex", tokens: 12, contextWindow: 100, subscription: "Weekly 88% left", account: "person@example.com" };
-	assert.equal(line(input), "/tmp/project │ Codex high │ Context 12/100 used │ Weekly 88% left │ Account person@example.com");
-	assert.equal(line(input, 83), "/tmp/project │ Codex high │ Context 12/100 used │ Weekly 88% left │ Account person…");
-	assert.equal(line(input, 79), "/tmp/project │ Codex high │ Context 12/100 used │ Weekly 88% left");
-	assert.equal(line(input, 63), "/tmp/project │ Codex h… │ Context 12/100 used │ Weekly 88% left");
+test("footer pairs each Codex quota with its account and shortens identities on narrow screens", () => {
+	const input = { cwd: "/tmp/project", model: "Codex", thinkingLevel: "high", provider: "codex-auto", tokens: 12, contextWindow: 100,
+		codexAccounts: [{ label: "person@example.com", number: 1, remaining: 0 }, { label: "work@example.org", number: 2, remaining: 90 }] };
+	assert.equal(line(input), "/tmp/project │ Codex high │ Context 12/100 used │ person@example.com (weekly 0% left) │ work@example.org (weekly 90% left)");
+	assert.match(line(input, 90), /Codex 1 \(0% left\) │ Codex 2 \(90% left\)$/);
+	assert.match(line({ ...input, provider: "openai-codex", fastMode: true, memoryStatus: "recalling", tokens: 24_800, contextWindow: 200_000 }, 80), /C1 0% left │ C2 90% left$/);
+	assert.match(line({ ...input, codexAccounts: [{ number: 1, loginRequired: true }] }), /Codex 1 \(login required\)$/);
 	for (const width of [0, 1, 20, 45, 60, 76, 77, 100]) {
 		assert.ok(visibleWidth(line(input, width)) <= width, `width ${width}`);
 	}
@@ -106,10 +107,10 @@ test("formatPercent rounds and uses ? when unknown", () => {
 });
 
 test("footer keeps usage on one row and clips identity first", () => {
-	const input = { cwd: "/tmp/project", model: "Codex", thinkingLevel: "off", provider: "openai-codex", tokens: 42, contextWindow: 100, subscription: "Weekly ?% left" };
+	const input = { cwd: "/tmp/project", model: "Codex", thinkingLevel: "off", provider: "openai-codex", tokens: 42, contextWindow: 100, codexAccounts: [{ number: 1 }] };
 	const narrow = renderFooter(input, { width: 45 });
 	assert.equal(narrow.length, 1);
-	assert.match(narrow[0], /│ Context 42\/100 used │ Weekly \?% left$/);
+	assert.match(narrow[0], /│ Context 42\/100 used │ Codex 1 \(\?% left\)$/);
 	assert.ok(visibleWidth(narrow[0]) <= 45);
 	assert.ok(visibleWidth(line(input, 30)) <= 30);
 	assert.deepEqual(renderFooter(input, { width: 0 }), [""]);

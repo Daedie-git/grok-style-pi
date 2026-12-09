@@ -122,6 +122,16 @@ test("redacts known credential shapes and bare hex without hiding ordinary paths
 	assert.equal(JSON.parse(f.run("list").stdout).details, details);
 });
 
+test("redacts a token that ends a sentence and a private key without its END line", t => {
+	const f = fixture(t);
+	const token = "Zq81vT0pXk2mN7rB4sW9yL3cH6jD1fGi3o";
+	const details = `The deploy key is ${token}.\nunlabelled ${"0123456789abcdef".repeat(2)}01234567.\n-----BEGIN RSA PRIVATE KEY-----\nMIIEow/IBAAKCAQEA+synthetic\nsecond/line+synthetic`;
+	const result = f.run("add", "--category", "credential", "--summary", "Sentence-final token", "--details", details);
+	assert.equal(result.status, 0, result.stderr);
+	const stored = JSON.parse(readFileSync(join(f.dir, month), "utf8")).details;
+	assert.equal(stored, "The deploy key is [redacted].\nunlabelled [redacted].\n[redacted]");
+});
+
 test("write failure does not throw in the library and is reported as a CLI error", t => {
 	const f = fixture(t);
 	writeFileSync(f.dir, "blocking file");

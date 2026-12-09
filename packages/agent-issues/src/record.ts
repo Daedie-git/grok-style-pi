@@ -72,14 +72,14 @@ function boundedText(value: string, limit: number, multiline: boolean, path: boo
 		.replace(/(\bbearer[ \t]+)[^\s,;"'<>]+/gi, "$1[redacted]")
 		.replace(/((?<![a-z\d_.-])[a-z\d_.-]*(?:token|secret|passw(?:or)?d|pwd|api[_-]?key|credentials?|private[_-]?key|signature|sig)["']?[ \t]*[:=][ \t]*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;"'<>}&]+)/gi,
 			(match, prefix, assigned) => /^PWD[ \t]*=/.test(prefix) && /^["']?(?:[a-zA-Z]:)?[/\\]/.test(assigned) ? match : `${prefix}[redacted]`)
-		.replace(/-----BEGIN ((?:[A-Z\d]+ )*PRIVATE KEY)-----[\s\S]*?-----END \1-----/g, "[redacted]")
+		.replace(/-----BEGIN ((?:[A-Z\d]+ )*PRIVATE KEY)-----[\s\S]*?(?:-----END \1-----|$)/g, "[redacted]")
 		.replace(/\b(?:eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*|AKIA[0-9A-Z]{16}\b|(?:gh[ops]_|github_pat_|glpat-|sk-|xox[abps]-|AIza|npm_)[\w-]{8,}(?:\.[\w-]+)*)/g, "[redacted]");
 	if (!path) {
 		// Preserve an explicit working-directory assignment, not password keys such as MYSQL_PWD.
 		const hex = String.raw`(?:[a-f\d]{40}|[a-f\d]{64})`;
 		const gitObject = String.raw`(?:\b(?:commit|sha|HEAD|rev)\b[ \t:=]+|@)${hex}\b|\b${hex}\.\.${hex}\b`;
 		const pwdPath = String.raw`(?<![\w.-])PWD[ \t]*=[ \t]*(?:"(?:[a-z]:)?[/\\][^"\n]*"|'(?:[a-z]:)?[/\\][^'\n]*'|(?:[a-z]:)?[/\\][^\s,;"'<>]*)`;
-		const token = String.raw`(?<![\w+./\\-])[\w+-]{32,}={0,2}(?![\w+./\\=-])`;
+		const token = String.raw`(?<![\w+./\\-])[\w+-]{32,}={0,2}(?![\w+/\\=-]|\.[\w-])`;
 		redacted = redacted.replace(new RegExp(`(${gitObject})|(${pwdPath})|${token}`, "gi"), (candidate, gitId, pwd) =>
 			gitId || (pwd && /^PWD[ \t]*=/.test(pwd)) || /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(candidate) ? candidate : "[redacted]");
 	}

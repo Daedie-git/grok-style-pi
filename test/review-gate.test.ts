@@ -85,7 +85,11 @@ test("the Claude hook and Pi Bash tool guard require the same exact approval", {
 		`timeout --signal TERM -k 2s 60s ${first}`, `nice -n 8 ionice -c2 -n 4 ${first}`, `nohup ${first}`,
 		`exec -a argv0 ${first}`, `stdbuf -o L --error=L ${first}`, `time ${first}`, `bash -lc 'sh -c "${first}"'`,
 	]) check(command, /no review recorded/);
-	for (const command of ['eval "$COMMAND"', '"$COMMAND"', 'sh -c "$COMMAND"', 'timeout 5 "$COMMAND"']) check(command, /ambiguous publish target/);
+	for (const command of ['"$PWD/scripts/test.sh" --fast', 'bash -c "echo $HOME"', '$(npm bin)/tsc --noEmit', 'npm test 2>&1 | "$PAGER"', 'eval "$COMMAND"']) check(command);
+	for (const command of ['eval "$COMMAND push"', '"$COMMAND" push', 'sh -c "$COMMAND pr create"', 'timeout 5 "$COMMAND" mr create',
+		`env -C . ${first}`, `env --chdir=. ${first}`, 'xargs -I{} git push origin {} < branches', 'xargs glab mr create',
+	]) check(command, /ambiguous publish target/);
+	for (const command of [`env -i -0 -u GIT_DIR ${first}`, `env --unset=GIT_DIR ${first}`, `sudo -H -u bot ${first}`, `sudo --group staff ${first}`]) check(command, /no review recorded/);
 	check("git push --mirror", /ambiguous.*--mirror/);
 	check("SIDECAR_REVIEW_SKIP= git push", /non-empty reason/);
 	check("SIDECAR_REVIEW_SKIP='  ' git push", /non-empty reason/);
@@ -118,8 +122,8 @@ test("the Claude hook and Pi Bash tool guard require the same exact approval", {
 	check("git push", /stale review.*origin\/release/);
 	await review("origin/release");
 	check("git push");
-	// The branch override wins even over the explicit PR base.
-	check("gh pr create --base main");
+	check("gh pr create --base release");
+	check("git push origin work:release");
 	local("config", "--unset", "branch.work.sidecarReviewBase");
 	local("branch", "--set-upstream-to=origin/release");
 	check("git push origin work");
@@ -166,4 +170,39 @@ test("the Claude hook and Pi Bash tool guard require the same exact approval", {
 	verdict = "SHIP";
 	await review();
 	check("git push", /no valid Verdict line/);
+
+	// A review of only the top commit on a stacked branch cannot publish to main.
+	local("switch", "-q", "-c", "feat1", "origin/main");
+	writeFileSync(join(repo, "code.txt"), "unreviewed lower commit\n");
+	local("commit", "-qam", "Lower commit");
+	local("push", "-qu", "origin", "feat1");
+	local("switch", "-q", "-c", "feat2", "origin/feat1");
+	writeFileSync(join(repo, "code.txt"), "unreviewed lower commit\nreviewed upper commit\n");
+	local("commit", "-qam", "Upper commit");
+	verdict = "ship";
+	await review("origin/feat1");
+	const main = new RegExp(`stale review.*base ${base} from refs/remotes/origin/main`);
+	check("git push origin feat2:main", main);
+	check("git push origin HEAD:main", main);
+	check("git push origin feat2"); // New same-name branch: no destination tracking ref yet.
+	local("config", "branch.feat2.sidecarReviewBase", "HEAD");
+	await review("HEAD");
+	check("git push origin feat2", /does not cover landing base/);
+	local("config", "--unset", "branch.feat2.sidecarReviewBase");
+	local("push", "-q", "origin", "feat2");
+	check("gh pr create --base main", main);
+	check("gh pr create --base feat1");
+	check("gh pr create", new RegExp(`does not cover landing base ${base}`));
+	await review();
+	check("git push origin feat2:main");
+	check("gh pr create --base main");
+
+	// A configured self-base and an empty ship review cannot cover a push or PR.
+	const tip = local("rev-parse", "origin/feat2");
+	local("config", "branch.feat2.sidecarReviewBase", "feat2");
+	check("gh pr create", new RegExp(`does not cover landing base ${base}`));
+	writeFileSync(join(repo, "code.txt"), "another unreviewed fix\n");
+	local("commit", "-qam", "Unreviewed fix");
+	await review("HEAD");
+	check("git push origin feat2", new RegExp(`does not cover landing base ${tip}`));
 });

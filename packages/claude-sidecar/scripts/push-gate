@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # PreToolUse hook entry. It runs before every Bash call, so it stays tiny: only commands that may publish start the
-# launcher. It guards against accidental pushes; quotes inside a command name (gi""t push) are not followed.
+# launcher. It guards against accidental publishes, not arbitrary scripts.
 # shellcheck source=scripts/sweep-trigger disable=SC1091
 source "${BASH_SOURCE[0]%/*}/sweep-trigger"
 schedule_sweep "${BASH_SOURCE[0]%/*}/sidecar"
 IFS= read -r -d '' input || true
-# Raw hook JSON: forward Unicode escapes, eval/dynamic commands, and plausible publish commands.
-[[ $input =~ git.*push|gh.*pr.*create|glab.*mr.*create|az.*repos.*pr.*create|eval || $input == *'\u'* || $input == *'$'* || $input == *'`'* ]] || exit 0
+# Raw hook JSON: only forward publish signals or Unicode escapes that might spell them.
+[[ $input =~ push|(pr|mr).*create || $input == *'\u'* ]] || exit 0
 # Gate checks use local Git and disk state; no Herdr connection or runner launch is needed.
 exec node --disable-warning=ExperimentalWarning "${BASH_SOURCE[0]%/*}/../src/cli.ts" push-gate <<<"$input"

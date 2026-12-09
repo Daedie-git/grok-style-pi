@@ -23,7 +23,12 @@ const WRAPPERS: Record<string, RegExp> = {
 	exec: /^-a$/,
 	stdbuf: /^(?:-[ioe]|--input|--output|--error)$/,
 	time: /^-f$|^--(?:format|output)$|^-o$/,
+	env: /^(?:-[uC]|--unset|--chdir)$/,
+	sudo: /^(?:-[uUgCDrtRTph]|--(?:user|other-user|group|close-from|chdir|role|type|chroot|command-timeout|prompt|host))$/,
 };
+
+const PUBLISH_SIGNAL = /(?:^|[^\w-])(?:push|(?:pr|mr)\s+create)(?=$|[^\w-])/;
+const XARGS_PUBLISH = /(?:^|[^\w-])(?:git\s+push|(?:pr|mr)\s+create)(?=$|[^\w-])/;
 
 /**
  * The directory each publishing command in a shell command line runs in: `git [global options] push`, `gh pr create`,
@@ -73,13 +78,16 @@ export function publications(command: string, start: string, home: string, depth
 				if (/^(GIT_|GH_REPO=|GLAB_|AZURE_DEVOPS_)/.test(text)) ambiguous = true;
 				continue;
 			}
-			if (["env", "command", "builtin"].includes(name)) continue;
+			if (["command", "builtin"].includes(name)) continue;
 			const takesValue = Object.hasOwn(WRAPPERS, name) && WRAPPERS[name];
 			if (!takesValue) break;
-			wrapped = true;
+			wrapped ||= name !== "env";
 			while (item[i + 1]?.text.startsWith("-")) {
 				const option = item[++i].text;
+				wrapped = true;
 				if (option === "--") break;
+				if (name === "env" && /^(?:-C|--chdir(?:=|$))/.test(option)) ambiguous = true;
+				if (name === "sudo" && /^(?:-[DRi]|--(?:chdir|chroot|login)(?:=|$))/.test(option)) ambiguous = true;
 				if (takesValue.test(option)) i++;
 			}
 			if (name === "timeout") i++; // duration
@@ -94,13 +102,12 @@ export function publications(command: string, start: string, home: string, depth
 				for (const nested of publications(script.text, dir, home, depth + 1)) found.push({ ...nested, skip: nested.skip ?? skip, ambiguous: nested.ambiguous || ambiguous, wrapped: true });
 				continue;
 			}
-			wrapped = ambiguous = true;
-			emit("unknown", []);
+			if (script && PUBLISH_SIGNAL.test(script.text)) { wrapped = ambiguous = true; emit("unknown", []); }
 			continue;
 		}
-		if (name === "eval" || (item[i] && !item[i].plain)) {
-			wrapped = ambiguous = true;
-			emit("unknown", []);
+		if (name === "xargs" || name === "eval" || (item[i] && !item[i].plain)) {
+			const signal = name === "xargs" ? XARGS_PUBLISH : PUBLISH_SIGNAL;
+			if (signal.test(item.slice(i).map(({ text }) => text).join(" "))) { wrapped = ambiguous = true; emit("unknown", []); }
 			continue;
 		}
 		if (name === "cd" || name === "pushd") {
@@ -244,7 +251,8 @@ function comparison(publish: Publish, config: Config): Comparison {
 	};
 	const defaultBranch = () => {
 		const ref = gitText(dir, ["symbolic-ref", "--quiet", `${prefix}HEAD`]);
-		return ref?.startsWith(prefix) && branchRef(ref.slice(prefix.length)) ? ref.slice(prefix.length) : refuse(`unknown integration branch for ${remote}; set branch.<name>.sidecarReviewBase or fetch the remote's default branch`);
+		const hint = kind === "git" ? "set branch.<name>.sidecarReviewBase" : "name the PR/MR target explicitly";
+		return ref?.startsWith(prefix) && branchRef(ref.slice(prefix.length)) ? ref.slice(prefix.length) : refuse(`unknown integration branch for ${remote}; fetch the remote's default branch or ${hint}`);
 	};
 	if (kind !== "git" && gitText(dir, ["rev-parse", "--verify", "--quiet", `${tracking(head!)}^{commit}`]) !== sourceCommit) {
 		refuse(`the local source does not match ${remote}/${head}; push or fetch the reviewed source first`);
@@ -252,11 +260,13 @@ function comparison(publish: Publish, config: Config): Comparison {
 	const name = target ? branchName(target) : defaultBranch();
 	const destination = `${remote}/${name}`;
 	const branch = `branch.${head}.`;
-	let integration = head ? last(config, `${branch}sidecarreviewbase`) : undefined;
-	if (integration !== undefined) {
+	const landingRef = tracking(name);
+	const useDestination = kind === "git" ? head !== name : !!target;
+	let integration = useDestination ? landingRef : head ? last(config, `${branch}sidecarreviewbase`) : undefined;
+	if (!useDestination && integration !== undefined) {
 		if (!integration || integration.startsWith("-") || /[\s~^:?*\[\]\\]|@\{/.test(integration)) return refuse(`invalid ${branch}sidecarReviewBase; use a literal Git ref`);
 		integration = gitText(dir, ["rev-parse", "--symbolic-full-name", "--verify", "--quiet", "--end-of-options", integration]) || refuse(`cannot resolve ${branch}sidecarReviewBase to one Git ref`);
-	} else if (head) {
+	} else if (!useDestination && head) {
 		const merges = config.get(`${branch}merge`), upstream = last(config, `${branch}remote`);
 		if (merges && (merges.length !== 1 || !merges[0]?.startsWith("refs/heads/") || !upstream)) refuse(`no unique upstream for ${head}; set ${branch}sidecarReviewBase`);
 		if (merges && (upstream !== remote || merges[0] !== `refs/heads/${head}`)) {
@@ -264,9 +274,18 @@ function comparison(publish: Publish, config: Config): Comparison {
 		}
 	}
 	integration ??= tracking(kind === "git" ? defaultBranch() : name);
-	const commit = gitText(dir, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${integration}^{commit}`]);
-	const base = commit && gitText(dir, ["merge-base", "--all", commit, sourceCommit]);
-	if (!base || base.includes("\n")) return refuse(`${integration} has no unique merge-base with ${source}; fetch the integration branch or set ${branch}sidecarReviewBase`);
+	const resolveCommit = (ref: string) => gitText(dir, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
+	const mergeBase = (commit: string) => gitText(dir, ["merge-base", "--all", commit, sourceCommit]);
+	const commit = resolveCommit(integration);
+	const base = commit && mergeBase(commit);
+	if (!base || base.includes("\n")) return refuse(`${integration} has no unique merge-base with ${source}; fetch the integration branch${useDestination ? "" : ` or set ${branch}sidecarReviewBase`}`);
+	// No prior tip on a first push. The integration base still cannot be the source ref itself.
+	const landingCommit = integration === landingRef ? commit : resolveCommit(landingRef);
+	const landing = landingCommit === commit || (!landingCommit && kind === "git") ? base : landingCommit && mergeBase(landingCommit);
+	if (!landing || landing.includes("\n")) return refuse(`${landingRef} has no unique landing base with ${source}; fetch the destination`);
+	if (integration === `refs/heads/${head}` || (base !== landing && !git(dir, ["merge-base", "--is-ancestor", base, landing]).ok)) {
+		throw new Error(`${destination}: review base ${base} from ${integration} does not cover landing base ${landing} from ${landingRef}; review against the landing branch`);
+	}
 	const tree = gitText(dir, ["rev-parse", "--verify", `${sourceCommit}^{tree}`]) || refuse(`cannot resolve the tree for ${source}`);
 	return { integration, base, tree, destination };
 }

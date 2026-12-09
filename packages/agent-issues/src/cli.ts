@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { collectIssues } from "./collect.ts";
-import { categories, isCategory, mainWorktree, recordIssue, type IssueRecord } from "./record.ts";
+import { categories, isCategory, recordIssue, type IssueRecord } from "./record.ts";
 import { listIssues } from "./read.ts";
 
 const usage = `Usage:
@@ -32,12 +32,10 @@ async function promote(issue: IssueRecord, local: boolean, yes: boolean): Promis
 		try {
 			let path = checkout;
 			let repo = issueRequest({ type: "repo.resolve", path });
-			if (repo.state === "unregistered" || repo.state === "ambiguous") {
-				const main = mainWorktree(checkout);
-				if (main !== checkout && (!issue.mainCheckoutRoot || issue.mainCheckoutRoot === main)) {
-					path = main;
-					repo = issueRequest({ type: "repo.resolve", path });
-				}
+			const main = issue.mainCheckoutRoot;
+			if ((repo.state === "unregistered" || repo.state === "ambiguous") && main && main !== checkout) {
+				path = main;
+				repo = issueRequest({ type: "repo.resolve", path });
 			}
 			if (repo.state === "registered" && typeof repo.repoId === "string") repoId = repo.repoId;
 			else unavailable = `Checkout is not registered: ${path}`;

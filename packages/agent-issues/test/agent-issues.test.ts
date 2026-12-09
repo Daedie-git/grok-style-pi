@@ -95,19 +95,25 @@ test("redacts prefixed keys, cookies, signatures and obfuscated passwords but pr
 	assert.equal(f.run("list").stdout, contents);
 });
 
-test("redacts JWTs and mixed-case keys with slashes or dots, without hiding PWD or SHAs", t => {
+test("redacts known credential shapes and bare hex without hiding ordinary paths or Git IDs", t => {
 	const f = fixture(t);
+	const hex40 = "0123456789abcdef0123456789abcdef01234567", hex64 = "9f".repeat(32);
 	const secrets = [
 		"eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiYXVkIjoiaHR0cHM6Ly9hcGkub3BlbmFpLmNvbSJ9.NHVaYe26MbtOYhSKkoKYdFVomg4i8ZJd8_-RU8VNbftc4TSMb4bXP3l3YlNWACwyXPGffz5aXHc6lty1Y2t4SWRqGteragsVdZufDn5BlnJl9pdR_kdVFUsra2rWKEofkZeIC4yWytE58sMIihvo9H1ScmmVwBcQP6XETqYd0aSHp1gOa9RdUPDvoXQ5oqygTqVtxaDr6wUFKrKItgBMzWIdNZ6y7O9E0DhEPTbE9rfBo6KTFsHAZnMg4k68CDp2woYIaXbmYTWcvbzIuHO7_37GT79XdIwkm95QJ7hYC9RiwrV7mesbY4PAahERJawntho0my942XheVLmGwLMBkQ",
-		"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
-		"data\\mA7Dw5h7bdK8La2v9VqW\\encoded",
+		"AKIAIOSFODNN7EXAMPLE",
+		...["ghp_", "gho_", "ghs_", "github_pat_", "glpat-", "sk-", "xoxb-", "xoxa-", "xoxp-", "xoxs-", "AIza", "npm_"].map(prefix => `${prefix}syntheticKey123`),
+		"-----BEGIN OPENSSH PRIVATE KEY-----\nsynthetic-private-content\n-----END OPENSSH PRIVATE KEY-----",
 		"sk-proj-abcdefghijklmnopqrstuvwxyz0123456789ABCD.extra",
-		"0123456789abcdef0123456789abcdef01234567", "9f".repeat(32),
+		hex40, hex64,
 	];
 	const preserved = [
-		`commit ${secrets[4]}`, `sha: ${secrets[5]}`, `HEAD ${secrets[4]}`, `rev=${secrets[5]}`, `@${secrets[4]}`, `${secrets[4]}..${secrets[5]}`,
+		`commit ${hex40}`, `sha: ${hex64}`, `HEAD ${hex40}`, `rev=${hex64}`, `@${hex40}`, `${hex40}..${hex64}`,
 		"/home/u/git/c++-tools/build/output/missing.json", "PWD=/home/aim/git/grok-style-pi missing config.json",
 		'PWD="/home/u/git/c++-tools/build/h9Ac67dRzVq2Lj0qK=profile with spaces"',
+		"Missing src/components/UserProfileCardComponent.tsx",
+		"Missing packages/herdr-runner/src/HerdrLifecycleStore.ts",
+		"Missing app/src/main/java/com/example/NativeCompactionService.java",
+		"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", // Unknown slash-containing values are not guessed to be secrets.
 	];
 	const result = f.run("add", "--category", "credential", "--summary", "Redaction regression", "--details", [...secrets, ...preserved].join("\n"));
 	assert.equal(result.status, 0, result.stderr);
@@ -218,10 +224,10 @@ if (args[0] === 'machine') {
 	assert.equal(saved.details.length, 2000);
 });
 
-for (const layout of ["linked worktree", "linked worktree with its own board", "submodule", "separate Git directory", "worktree of a bare repo"]) test(`promote resolves the right checkout for a ${layout} and creates only after --yes`, { skip: process.platform === "win32" }, t => {
+for (const layout of ["linked worktree", "linked worktree with its own board", "removed linked worktree", "submodule", "separate Git directory", "worktree of a bare repo"]) test(`promote resolves the right checkout for a ${layout} and creates only after --yes`, { skip: process.platform === "win32" }, t => {
 	const f = fixture(t);
 	const main = join(f.root, "c++-tools-A9bz6cZqMd4Xn2JL=checkout");
-	const linked = join(f.root, "linked-worktree");
+	const linked = join(layout === "removed linked worktree" ? main : f.root, "linked-worktree");
 	mkdirSync(main);
 	const git = (cwd: string, ...args: string[]) => {
 		const run = spawnSync("git", args, { cwd, encoding: "utf8" });
@@ -232,7 +238,7 @@ for (const layout of ["linked worktree", "linked worktree with its own board", "
 	git(main, "init", ...(layout === "separate Git directory" ? ["--separate-git-dir", join(hostRepo, "metadata.git")] : []));
 	git(main, "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-m", "test");
 	let cwd = main, checkout = main;
-	if (layout.startsWith("linked worktree")) {
+	if (layout.includes("linked worktree")) {
 		git(main, "worktree", "add", "--detach", linked);
 		cwd = linked;
 	} else if (layout === "submodule") {
@@ -259,7 +265,7 @@ const request = JSON.parse(process.argv[4]);
 if (request.type === 'repo.resolve') {
 	fs.appendFileSync(${JSON.stringify(lookups)}, request.path + '\\n');
 	const found = request.path === ${JSON.stringify(registered)} ? { state: 'registered', repoId: 'repo-one' }
-		: request.path === ${JSON.stringify(hostRepo)} ? { state: 'registered', repoId: 'wrong-board' } : { state: 'unregistered' };
+		: request.path === ${JSON.stringify(hostRepo)} ? { state: 'registered', repoId: 'wrong-board' } : { state: ${JSON.stringify(layout === "removed linked worktree" ? "ambiguous" : "unregistered")} };
 	console.log(JSON.stringify({ ok: true, result: found }));
 } else {
 	assert.equal(request.type, 'issue.create');
@@ -274,7 +280,11 @@ if (request.type === 'repo.resolve') {
 	const row = JSON.parse(readFileSync(join(f.dir, month), "utf8"));
 	assert.equal(row.cwd, cwd);
 	assert.equal(row.repoRoot, cwd);
-	assert.equal(row.mainCheckoutRoot, checkout);
+	assert.equal(row.mainCheckoutRoot, cwd === checkout ? undefined : checkout);
+	if (layout === "removed linked worktree") {
+		git(main, "worktree", "remove", linked);
+		assert.throws(() => readdirSync(linked), { code: "ENOENT" });
+	}
 	const id = added.stdout.trim();
 	const preview = f.run("promote", id);
 	assert.equal(preview.status, 0, preview.stderr);
@@ -285,12 +295,12 @@ if (request.type === 'repo.resolve') {
 	assert.equal(confirmed.status, 0, confirmed.stderr);
 	assert.match(confirmed.stdout, /Filed iss-one/);
 	assert.equal(JSON.parse(readFileSync(filed, "utf8")).idempotencyKey, `agent-issue-${id}`);
-	if (layout === "separate Git directory" || layout === "linked worktree") {
+	if (layout === "separate Git directory") {
 		// Simulate older or stale metadata pointing to a different registered board.
 		writeFileSync(join(f.dir, month), `${JSON.stringify({ ...row, mainCheckoutRoot: hostRepo })}\n`);
 		writeFileSync(lookups, "");
 		const stale = f.run("promote", id);
-		assert.equal(stale.status, layout === "linked worktree" ? 1 : 0, stale.stderr);
+		assert.equal(stale.status, 0, stale.stderr);
 		assert.deepEqual(readFileSync(lookups, "utf8").trim().split("\n"), [cwd]);
 	}
 });

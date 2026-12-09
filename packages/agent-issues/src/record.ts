@@ -62,11 +62,6 @@ export function stateDirectory(platform = process.platform, env = process.env, h
 		: join(env.XDG_STATE_HOME || join(home, ".local", "state"), "agent-issues");
 }
 
-function looksRandom(segment: string): boolean {
-	return segment.length >= 16 && /[a-z]/.test(segment) && /[A-Z]/.test(segment)
-		&& (/\d/.test(segment) || (segment.match(/[a-z](?=[A-Z])|[A-Z](?=[a-z])/g)?.length ?? 0) >= 4);
-}
-
 function boundedText(value: string, limit: number, multiline: boolean, path: boolean): string {
 	// Clean before matching and redact before truncating, including across the length boundary.
 	let redacted = stripVTControlCharacters(value).replace(/\r\n/g, "\n")
@@ -77,18 +72,16 @@ function boundedText(value: string, limit: number, multiline: boolean, path: boo
 		.replace(/(\bbearer[ \t]+)[^\s,;"'<>]+/gi, "$1[redacted]")
 		.replace(/((?<![a-z\d_.-])[a-z\d_.-]*(?:token|secret|passw(?:or)?d|pwd|api[_-]?key|credentials?|private[_-]?key|signature|sig)["']?[ \t]*[:=][ \t]*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;"'<>}&]+)/gi,
 			(match, prefix, assigned) => /^PWD[ \t]*=/.test(prefix) && /^["']?(?:[a-zA-Z]:)?[/\\]/.test(assigned) ? match : `${prefix}[redacted]`)
-		.replace(/\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*/g, "[redacted]");
+		.replace(/-----BEGIN ((?:[A-Z\d]+ )*PRIVATE KEY)-----[\s\S]*?-----END \1-----/g, "[redacted]")
+		.replace(/\b(?:eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*|AKIA[0-9A-Z]{16}\b|(?:gh[ops]_|github_pat_|glpat-|sk-|xox[abps]-|AIza|npm_)[\w-]{8,}(?:\.[\w-]+)*)/g, "[redacted]");
 	if (!path) {
 		// Preserve an explicit working-directory assignment, not password keys such as MYSQL_PWD.
 		const hex = String.raw`(?:[a-f\d]{40}|[a-f\d]{64})`;
 		const gitObject = String.raw`(?:\b(?:commit|sha|HEAD|rev)\b[ \t:=]+|@)${hex}\b|\b${hex}\.\.${hex}\b`;
 		const pwdPath = String.raw`(?<![\w.-])PWD[ \t]*=[ \t]*(?:"(?:[a-z]:)?[/\\][^"\n]*"|'(?:[a-z]:)?[/\\][^'\n]*'|(?:[a-z]:)?[/\\][^\s,;"'<>]*)`;
-		const token = String.raw`[a-z\d+/_\\-]+(?:\.[a-z\d+/_\\-]+)*={0,2}`;
-		redacted = redacted.replace(new RegExp(`(${gitObject})|(${pwdPath})|${token}`, "gi"), (candidate, gitId, pwd) => {
-			if (gitId || (pwd && /^PWD[ \t]*=/.test(pwd)) || candidate.length < 32 || /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(candidate)) return candidate;
-			if (!candidate.endsWith("=") && /[./\\]/.test(candidate) && !candidate.split(/[./\\]/).some(looksRandom)) return candidate;
-			return "[redacted]";
-		});
+		const token = String.raw`(?<![\w+./\\-])[\w+-]{32,}={0,2}(?![\w+./\\=-])`;
+		redacted = redacted.replace(new RegExp(`(${gitObject})|(${pwdPath})|${token}`, "gi"), (candidate, gitId, pwd) =>
+			gitId || (pwd && /^PWD[ \t]*=/.test(pwd)) || /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(candidate) ? candidate : "[redacted]");
 	}
 	return (multiline ? redacted : redacted.replace(/[\n\t]/g, " "))
 		.trim().slice(0, limit).replace(/[\uD800-\uDBFF]$/u, "");
@@ -122,17 +115,17 @@ function git(cwd: string, ...args: string[]): string | undefined {
 }
 
 /** Verify linked worktrees as the Herdr Issues panel does, not merely a separate Git directory. */
-export function mainWorktree(repoRoot: string): string {
-	if (!isAbsolute(repoRoot)) return repoRoot;
+function mainWorktree(repoRoot: string): string | undefined {
+	if (!isAbsolute(repoRoot)) return;
 	const [top, gitDir, common, extra] = git(repoRoot, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir")?.split(/\r?\n/) ?? [];
 	if (!top || resolve(top) !== resolve(repoRoot) || !gitDir || !common || extra !== undefined
-		|| dirname(resolve(gitDir)) !== join(resolve(common), "worktrees")) return repoRoot;
+		|| dirname(resolve(gitDir)) !== join(resolve(common), "worktrees")) return;
 	const first = git(repoRoot, "worktree", "list", "--porcelain", "-z")?.split("\0\0", 1)[0];
 	const [location, ...attributes] = first?.split("\0") ?? [];
 	const main = location?.startsWith("worktree ") ? location.slice("worktree ".length) : "";
-	if (!isAbsolute(main) || attributes.includes("bare")) return repoRoot;
+	if (!isAbsolute(main) || main === repoRoot || attributes.includes("bare")) return;
 	const [mainTop, mainCommon, mainExtra] = git(main, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir")?.split(/\r?\n/) ?? [];
-	return mainTop && mainCommon && mainExtra === undefined && resolve(mainTop) === resolve(main) && resolve(mainCommon) === resolve(common) ? main : repoRoot;
+	return mainTop && mainCommon && mainExtra === undefined && resolve(mainTop) === resolve(main) && resolve(mainCommon) === resolve(common) ? main : undefined;
 }
 
 /** Best-effort logging. Failure is returned to the CLI but never interrupts a caller's failure handling. */

@@ -100,13 +100,21 @@ test("normal local package discovery loads workflow outside the checkout without
 					const sections: Record<string, string> = { custom: "preserved" };
 					if (existing !== undefined) sections.workflow = existing;
 					const expected = existing ? `${existing}\n\n${WORKFLOW}` : WORKFLOW;
+					let options = { cwd: root, sections };
 					for (let application = 0; application < 2; application++) {
-						await session.extensionRunner.emitBeforeAgentStart("task", undefined, "original", { sections });
-						assert.equal(sections.workflow, expected);
-						assert.equal(sections.custom, "preserved");
+						const result = await session.extensionRunner.emitBeforeAgentStart("task", undefined, options);
+						options = result.systemPromptOptions;
+						assert.equal(options.sections.workflow, expected);
+						assert.equal(options.sections.custom, "preserved");
 					}
 				}
-				session.agent.streamFunction = (model) => {
+				let sentWorkflow: string | null | undefined;
+				session.agent.streamFunction = (model, context) => {
+					for (const message of context.messages) {
+						if (message.role === "system" && Object.hasOwn(message.sections ?? {}, "workflow")) {
+							sentWorkflow = message.sections?.workflow;
+						}
+					}
 					const stream = createAssistantMessageEventStream();
 					const message: AssistantMessage = {
 						role: "assistant", content: [{ type: "text", text: "local response" }],
@@ -118,7 +126,7 @@ test("normal local package discovery loads workflow outside the checkout without
 					return stream;
 				};
 				await session.prompt("Confirm workflow loading locally.");
-				assert.ok(session.systemPrompt.includes(`<workflow>\n${WORKFLOW}\n</workflow>`));
+				assert.equal(sentWorkflow, `<workflow>\n${WORKFLOW}\n</workflow>`);
 				assert.equal(session.thinkingLevel, thinkingLevel);
 			} finally {
 				session.dispose();

@@ -90,7 +90,7 @@ Tasks are submitted with `herdr agent prompt`. Per-session Claude command hooks 
 
 - `model` uses Claude names such as `sonnet` or `opus`, not Pi provider/model IDs. `thinking` maps to `--effort`: `low`, `medium`, `high`, `xhigh`, or `max`, subject to model support.
 - Agent-file prompts and tool lists carry over; `find` and `ls` map to `Glob`. Lists restrict tool availability, not permission approval, and disable extra MCP tools and slash commands.
-- `resume` reuses the same Claude conversation without changing runtimes. Live steering, interactive `max_turns`, and context inheritance are unsupported.
+- `resume` reuses the same Claude conversation without changing runtimes. Live steering reaches Claude after its current tool batch, or holds its final answer open; interactive `max_turns` and context inheritance are unsupported.
 - Cancellation closes the owned pane and confirms closure before reporting `stopped`; a cancelled Claude instance cannot resume.
 - Local Windows, Linux, and macOS panes are supported. Remote machines are rejected before pane creation. Keep the parent Pi session open for follow-ups and cancellation.
 
@@ -180,4 +180,4 @@ The handle exposes `spawn`, `read`, `steer`, `resume`, `cancel`, `capabilities`,
 
 Subscribe with `handle.onNotice(listener)` and commit the notice to its destination before awaiting `handle.acknowledge(noticeId)`. Reads and listener callbacks do not acknowledge notices. Unacknowledged notices survive reload and may be delivered again with the same ID. The backend does not infer receipts from Pi history: the orchestrator owns that decision. Grok's engine maps pane identities and routes `subagent-notification` through its delivery outbox, then bridges the destination receipt back to Herdr acknowledgement. This replaces direct standalone `herdr-subagent-notification` delivery; it must not run alongside a second publisher for the same pane notices.
 
-Capabilities distinguish local Pi, remote Pi, and Claude Code. Pi supports live delivery and turn limits; only local Pi panes share the local task store. Claude Code does not support live steering or turn limits. Fork is unsupported in both pane runtimes. Unknown/restored IDs conservatively report no capabilities until a read or other asynchronous operation resolves their runtime. Loading backend mode does not itself launch a pane; the embedding orchestrator decides when a pane backend is requested.
+Capabilities distinguish local Pi, remote Pi, and Claude Code. Both runtimes support live delivery; Pi also supports turn limits, and only local Pi panes share the local task store. Claude Code does not support turn limits. Fork is unsupported in both pane runtimes. Unknown/restored IDs conservatively report no capabilities until a read or other asynchronous operation resolves their runtime. Loading backend mode does not itself launch a pane; the embedding orchestrator decides when a pane backend is requested.

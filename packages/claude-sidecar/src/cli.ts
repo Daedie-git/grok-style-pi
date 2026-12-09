@@ -320,7 +320,6 @@ export class SidecarCli {
 			const agent = await runner.resolve(id);
 			const snapshot = await runner.read({ agentId: id, runId: agent.currentRunId });
 			if (!isTerminal(snapshot.phase)) {
-				if (agent.runtime === "claude-code") throw new Error("busy Claude Code sidecars cannot be steered; wait for the report, then ask");
 				await runner.steer({ agentId: id, runId: agent.currentRunId }, text);
 				this.io.stdout("steered: queued for the sidecar's next tool round\n");
 				return EXIT.report;

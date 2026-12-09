@@ -203,7 +203,7 @@ for (const [label, diagnostic, expected] of [
 	});
 }
 
-test("backend cancellation reports a request before child acknowledgement and Claude steering is unsupported", { timeout: 15_000 }, async (t) => {
+test("backend cancellation reports a request before child acknowledgement and Claude takes steers", { timeout: 15_000 }, async (t) => {
 	const f = fixture(t);
 	const parent = await install(f);
 	t.after(() => parent.close());
@@ -228,8 +228,9 @@ test("backend cancellation reports a request before child acknowledgement and Cl
 	assert.equal((await parent.backend.cancel(running.agentId)).acknowledged, true);
 	await child.dispose();
 	const claude = await parent.backend.spawn({ ...request(f.root), runtime: "claude-code", subagentType: "general" }, parent.ctx);
-	assert.deepEqual(parent.backend.capabilities(claude.agentId), { liveDelivery: false, maxTurns: false, fork: false, sharedTasks: false });
-	assert.equal((await parent.backend.steer(claude.agentId, "Change course")).ok, false);
+	const steered = await parent.backend.steer(claude.agentId, "Change course");
+	assert.equal(steered.ok, true, steered.message);
+	assert.deepEqual(parent.backend.capabilities(claude.agentId), { liveDelivery: true, maxTurns: false, fork: false, sharedTasks: false });
 	assert.equal((await parent.backend.cancel(claude.agentId)).acknowledged, true);
 	await assert.rejects(parent.backend.spawn({ ...request(f.root), runtime: "claude-code", machine: "remote" }, parent.ctx), /local Herdr panes only/);
 });

@@ -373,7 +373,12 @@ export class HerdrRunner {
 
 	async steer(ref: RunRef, message: string): Promise<void> {
 		const record = await this.resolve(ref.agentId);
-		if (record.runtime === "claude-code") throw new Error("Live steering is not supported for Claude Code. Wait for the run to finish, then use Agent with resume.");
+		if (record.runtime === "claude-code") {
+			// Claude reads the steer from its next tool-batch or stop hook.
+			if (!(await this.locateClaude(this.hostOf(record), record, ref))) throw new Error(`Agent ${record.id} is no longer running in Herdr pane ${record.paneId}.`);
+			await this.store.steerClaude(ref, message);
+			return;
+		}
 		await this.locate(record);
 		// The transactional check still targets the captured run after the asynchronous liveness check.
 		await this.store.steer(ref, message);
@@ -1399,7 +1404,7 @@ export async function spawnHerdrAgent(request: SpawnRequest, deps: RunnerDeps): 
 		const shown = { ...ref, agentId: qualifiedAgentId(ref.agentId, runner.machine) };
 		if (deps.signal?.aborted) return text(formatStatus(record, snapshot, runner.machine), { ...shown, paneId: record.paneId, status: snapshot.phase });
 		if (request.runInBackground) return text(
-			`Agent ${request.resume ? "resumed" : "started"} in a Herdr pane.\nAgent ID: ${shown.agentId}\nRun ID: ${ref.runId}\nPane: ${paneText(record.paneId, runner.machine)}\nRuntime: ${record.runtime ?? "pi"}\nType: ${record.type}\nDescription: ${record.description}\n\nYou will be notified when this run completes.\nUse get_subagent_result for full results.${record.runtime === "claude-code" ? " After completion, use Agent with resume for follow-up work; live steering is unsupported." : " Use steer_subagent to send messages."}\nDo not duplicate this agent's work.`,
+			`Agent ${request.resume ? "resumed" : "started"} in a Herdr pane.\nAgent ID: ${shown.agentId}\nRun ID: ${ref.runId}\nPane: ${paneText(record.paneId, runner.machine)}\nRuntime: ${record.runtime ?? "pi"}\nType: ${record.type}\nDescription: ${record.description}\n\nYou will be notified when this run completes.\nUse get_subagent_result for full results. Use steer_subagent to send messages.\nDo not duplicate this agent's work.`,
 			{ ...shown, status: "background", paneId: record.paneId },
 		);
 		return resultForRun(runner, record, ref, true, deps.signal);

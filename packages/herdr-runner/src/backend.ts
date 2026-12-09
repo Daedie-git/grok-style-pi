@@ -44,7 +44,7 @@ export function createBackendController(host: BackendHost) {
 		const record = await routed.runner.resolve(routed.id);
 		const id = qualifiedAgentId(record.id, routed.runner.machine);
 		const pi = record.runtime !== "claude-code";
-		const value = { liveDelivery: pi, maxTurns: pi, fork: false as const, sharedTasks: pi && !routed.runner.machine };
+		const value = { liveDelivery: true, maxTurns: pi, fork: false as const, sharedTasks: pi && !routed.runner.machine };
 		capabilities.set(id, value);
 		capabilities.set(agentId, value);
 		return { ...routed, id: record.id, record };
@@ -69,7 +69,6 @@ export function createBackendController(host: BackendHost) {
 		},
 		async steer(agentId, message, options) {
 			const { id, runner, record } = await resolve(agentId);
-			if (record.runtime === "claude-code") return { ok: false, message: "Live delivery is unsupported for Claude Code panes; wait for completion and resume instead." };
 			try { await runner.steer({ agentId: id, runId: options?.runId ?? record.currentRunId }, message); return { ok: true, message: "Queued for the agent's next tool round." }; }
 			catch (error) { return { ok: false, message: error instanceof Error ? error.message : String(error) }; }
 		},
@@ -118,7 +117,7 @@ export function createBackendController(host: BackendHost) {
 				host.assertActive();
 				sources.set(notice.id, qualifiedAgentId(notice.agentId, source.machine));
 				const pi = notice.agent.runtime !== "claude-code";
-				capabilities.set(qualifiedAgentId(notice.agentId, source.machine), { liveDelivery: pi, maxTurns: pi, fork: false, sharedTasks: pi && !source.machine });
+				capabilities.set(qualifiedAgentId(notice.agentId, source.machine), { liveDelivery: true, maxTurns: pi, fork: false, sharedTasks: pi && !source.machine });
 				const value = { noticeId: notice.id, agentId: qualifiedAgentId(notice.agentId, source.machine), runId: notice.runId, phase,
 					content: host.content(notice, source.machine), ...(source.machine ? { machine: source.machine } : {}) };
 				// If a listener throws, do not mark it delivered: the durable

@@ -78,6 +78,11 @@ export function claudeArgs(task: HerdrTask, sessionId: string, hook: ClaudeHookC
 /** Input hooks fail closed. Other hook errors stay visible and never fabricate a successful result. */
 export async function handleClaudeHook(store: HerdrStore, agentId: string, input: ClaudeHookInput): Promise<Record<string, unknown> | undefined> {
 	const accepted = await store.claudeHook(agentId, input, Date.now());
+	if (typeof accepted === "object") {
+		const context = accepted.steers.map((text) => `[Steering message from the agent that started this task]\n${text}`).join("\n\n");
+		// Stop: a block keeps the turn going with the reason as its next input. PostToolBatch: context reaches the next model call.
+		return input.hook_event_name === "Stop" ? { decision: "block", reason: context } : { hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext: context } };
+	}
 	if (!accepted && input.hook_event_name === "UserPromptSubmit" && input.prompt?.includes("<!-- grok-claude:")) {
 		return { decision: "block", reason: "This Herdr subagent command is expired, cancelled, or belongs to a different Claude session." };
 	}

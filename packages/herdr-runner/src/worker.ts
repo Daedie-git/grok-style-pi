@@ -509,6 +509,10 @@ const operations = {
 			addCommand(ref, "steer", text);
 		});
 	},
+	/** Claude Code takes steers through its hooks. A machine whose worker predates them lacks this operation, so the steer is refused, not stranded. */
+	steerClaude(ref: RunRef, text: string): void {
+		operations.steer(ref, text);
+	},
 	requestCancellation(ref: RunRef, now: number): RunSnapshot {
 		return transaction(() => {
 			const value = run(ref);
@@ -545,7 +549,8 @@ const operations = {
 		const value = run({ agentId, runId: record.currentRunId });
 		return { agent: record, token, run: value, ambiguous: commands(value).some((command) => command.state === "dispatching") };
 	},
-	claudeHook(agentId: string, input: ClaudeHookInput, now: number): boolean {
+	/** True when the hook was this session's; `steers` are queued steering messages for Claude to read now, marked delivered (at most once). */
+	claudeHook(agentId: string, input: ClaudeHookInput, now: number): boolean | { steers: string[] } {
 		return transaction(() => {
 			const binding = operations.claudeBinding(agentId);
 			if (!binding || binding.agent.sessionId !== input.session_id) return false;
@@ -572,6 +577,15 @@ const operations = {
 			// Native children share session_id, but only the main conversation may settle the run.
 			if (input.agent_id && ["Stop", "StopFailure", "SessionEnd"].includes(input.hook_event_name)) return true;
 			const confirmExecution = () => saveRun(transition(run(ref), { type: "live" }, now));
+			// Only the main conversation reads steers: a native child's tool batch or stop would hand them to that child.
+			const takeSteers = (): string[] => {
+				const value = run(ref);
+				if (input.agent_id || isTerminal(value.phase) || value.cancelRequested) return [];
+				const queued = commands(ref).filter((command) => command.type === "steer" && command.state === "queued");
+				for (const command of queued) db.prepare("UPDATE commands SET data=? WHERE id=?").run(JSON.stringify({ ...command, state: "delivered" }), command.id);
+				return queued.map((command) => command.text);
+			};
+			let steers: string[] = [];
 			const approval = () => {
 				confirmExecution();
 				db.prepare("INSERT INTO claude_approvals(run,key,count) VALUES(?,?,1) ON CONFLICT(run,key) DO UPDATE SET count=count+1").run(ref.runId, key);
@@ -602,16 +616,19 @@ const operations = {
 					db.prepare("DELETE FROM claude_approvals WHERE run=? AND key LIKE ?").run(ref.runId, `${actor}%`);
 					confirmExecution();
 					event = { type: pendingApprovals() ? "blocked" : "unblocked" };
+					steers = takeSteers();
 					break;
 				case "Stop":
 					confirmExecution();
-					event = { type: "completed", result: input.last_assistant_message ?? "" };
+					// A steer that arrived during the final answer keeps the turn going instead of settling the run.
+					steers = takeSteers();
+					if (!steers.length) event = { type: "completed", result: input.last_assistant_message ?? "" };
 					break;
 				case "StopFailure": event = { type: "failed", error: input.error_details || input.error || "Claude Code turn failed" }; break;
 				case "SessionEnd": event = { type: "failed", error: "Claude Code session ended before the task completed" }; break;
 			}
 			if (event) saveRun(transition(run(ref), event, now));
-			return true;
+			return steers.length ? { steers } : true;
 		});
 	},
 	claimNextCommand(agentId: string, token: string, streaming: boolean): Command | undefined {

@@ -7,7 +7,7 @@ export type RejectionStatus = "open" | "stands" | "withdrawn" | "overruled";
 interface Rejection { id: string; text: string; status: RejectionStatus; reason?: string }
 
 export class Rejections {
-	private readonly file: string;
+	readonly file: string;
 	constructor(dir: string, slotName: string) { this.file = join(dir, `${slotName}.rejections.jsonl`); }
 
 	private read(): Rejection[] {
@@ -69,6 +69,7 @@ export function rejectionPrompt(id: string, text: string): string {
 ${text}
 
 Re-check the finding against the current code. Concede only to evidence that refutes your failure scenario; agreement, authority or repetition is not evidence.
-- If the rejection holds, start your report with \`${id}: withdrawn\` and name the evidence that convinced you.
-- If it does not, start with \`${id}: stands\` and restate the failure scenario with its evidence: a reproduction (the command and its output) or the code and reasoning that establish it.`;
+Start the report with an updated \`Verdict: ship\`, \`Verdict: fix-first\`, or \`Verdict: rethink\` for the whole reviewed change, followed by your human-readable verdict heading.
+- If the rejection holds, include \`${id}: withdrawn\` on its own line and name the evidence that convinced you.
+- If it does not, include \`${id}: stands\` on its own line and restate the failure scenario with its evidence: a reproduction (the command and its output) or the code and reasoning that establish it.`;
 }

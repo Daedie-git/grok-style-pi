@@ -1,8 +1,9 @@
 // Plan and diff reviews, and the record of what a diff review covered (read by `unreviewed` and the push gate).
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { changeManifest, git, gitText, toplevel, untrackedDiff, type Manifest } from "./git.ts";
+import { changeManifest, git, gitText, toplevel, treeManifest, workingTree, type Manifest } from "../herdr-runner/src/review-git.ts";
+import { createReview, readReview, reviewOutcomes, reviewRepo, reviews, type ReviewRecord } from "../herdr-runner/src/review-record.ts";
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 // Bash hashed the path with its newline; the digest names the record, so it stays.
@@ -23,61 +24,62 @@ Flag every claim about performance, cost or frequency (a speedup, frame time, me
 ${context || "(none)"}`;
 }
 
-export interface PreparedDiff {
-	prompt: string;
-	/** Records what the review covered; call once its report was delivered. */
-	record(): string | undefined;
-}
-
-export interface DiffOptions {
+interface DiffOptions {
 	cwd: string;
 	base: string;
-	context: string | undefined;
-	/** The slot's name, which keys the review record. */
-	slot: string;
-	slotNumber: string;
+	slots: string[];
 	dir: string;
-	/** Rejections the reviewer has not withdrawn, as list lines. */
-	rejected: string;
+	parent?: string;
 	warn(text: string): void;
 }
 
-/** Writes the diff file and builds the request. Throws Error with the launcher's message when the base is unusable. */
-export function prepareDiff(options: DiffOptions): PreparedDiff {
-	const { cwd, slot, dir } = options;
-	let base = options.base;
-	if (base.includes("..")) throw new Error(`diff takes a single base ref, not a range (${base}). Use: sidecar --slot ${options.slotNumber} diff ${base.split("..")[0]} CONTEXT; it reviews that base through the working tree`);
-	if (!git(cwd, ["rev-parse", "--verify", "--quiet", `${base}^{commit}`]).ok) throw new Error(`unknown base: ${base}`);
-	let label = base;
-	// A base that moved past the work (origin/main after a fetch) would show its new commits as removals.
-	if (!git(cwd, ["merge-base", "--is-ancestor", base, "HEAD"]).ok) {
-		const fork = gitText(cwd, ["merge-base", base, "HEAD"]);
-		if (!fork) throw new Error(`${base} and HEAD share no history`);
-		options.warn(`sidecar: ${base} is not an ancestor of HEAD; reviewing changes since their merge-base ${fork.slice(0, 12)}\n`);
-		label = `${base} (merge-base ${fork.slice(0, 12)})`;
-		base = fork;
-	}
-	const root = toplevel(cwd);
-	if (!root) throw new Error("not a git repository");
-	const stamp = new Date().toISOString().replace(/\D/g, "").slice(0, 14);
+/** Capture once, then use the same tree for the report, record and legacy freshness check. */
+export function captureDiff({ cwd, base: ref, slots, dir, parent, warn }: DiffOptions): string {
+	if (ref.includes("..")) throw new Error(`diff takes a single base ref, not a range (${ref}). Use: sidecar diff ${ref.split("..")[0]} CONTEXT; it reviews that base through the working tree`);
+	const worktree = toplevel(cwd), repo = reviewRepo(cwd);
+	if (!worktree || !repo) throw new Error("not a git repository");
+	const commit = (name: string) => gitText(cwd, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${name}^{commit}`]);
+	const requested = commit(ref), head = commit("HEAD");
+	if (!requested) throw new Error(`unknown base: ${ref}`);
+	if (!head) throw new Error("HEAD has no commit");
+	const base = gitText(cwd, ["merge-base", "--all", requested, head]);
+	if (!base || base.includes("\n")) throw new Error(`${ref} and HEAD do not have a unique merge-base`);
+	const label = base === requested ? ref : `${ref} (merge-base ${base.slice(0, 12)})`;
+	if (base !== requested) warn(`sidecar: ${ref} is not an ancestor of HEAD; reviewing changes since their merge-base ${base.slice(0, 12)}\n`);
+	const tree = workingTree(worktree, dir);
+	const manifest = tree && treeManifest(worktree, base, tree);
+	if (!tree || !manifest) throw new Error("could not capture the working tree; not recorded as covering it");
+
+	const previous = parent && readReview(parent);
+	const followup = previous && previous.worktree === worktree && previous.base === base ? previous : undefined;
+	const diffTrees = (before: string) => git(worktree, ["-c", "diff.relative=false", "diff", "--patch", "--binary", "--full-index", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--submodule=short", before, tree]);
+	const full = diffTrees(base);
+	if (!full.ok) throw new Error(`could not diff the captured tree: ${full.stderr}`);
+	const delta = followup && diffTrees(followup.tree);
 	mkdirSync(join(dir, "requests"), { recursive: true });
-	const diffPath = join(dir, "requests", `${stamp.slice(0, 8)}-${stamp.slice(8)}-${slot}.${randomUUID().slice(0, 6)}.diff`);
-	writeFileSync(diffPath, Buffer.concat([
-		Buffer.from(`# Commits since ${base}\n`), git(cwd, ["log", "--oneline", `${base}..HEAD`]).stdout,
-		Buffer.from(`\n# Diff: ${base}..working tree\n`), git(cwd, ["-c", "diff.relative=false", "diff", base]).stdout,
-		Buffer.from("\n# Untracked files\n"), untrackedDiff(root, dir),
+	const diff = join(dir, "requests", `${randomUUID()}.diff`);
+	writeFileSync(diff, Buffer.concat([
+		Buffer.from(`# Commits since ${ref}\n`), git(cwd, ["log", "--oneline", `${base}..${head}`]).stdout,
+		Buffer.from(`\n# Full diff: ${base}..${tree}\n`), full.stdout,
+		...(delta?.ok ? [Buffer.from(`\n# Follow-up delta: ${followup!.tree}..${tree}\n`), delta.stdout] : []),
 	]));
-	// An unfingerprintable tree is still reviewed, but never recorded as covered.
-	const manifest = changeManifest(cwd, base, dir);
-	const sha = gitText(cwd, ["rev-parse", `${base}^{commit}`])!;
-	const rejected = options.rejected
-		? `\n## Findings Claude rejected earlier\nRe-check each against the current code. Report one that still holds as a finding again. Add a section \`## Rejected findings re-check\` with one line per entry: \`R<n>: withdrawn\` or \`R<n>: stands\`, and the reason.\n${options.rejected}\n`
+	return createReview(dir, { repo, worktree, base, tree, label, diff, manifest: manifest.lines, slots, created: Date.now(), parent: followup ? parent : undefined, round: followup ? followup.round + 1 : 0 });
+}
+
+export function diffPrompt(record: ReviewRecord, context: string | undefined, rejections: string): string {
+	const { diff, worktree: root, label, base: sha, tree } = record;
+	const rejected = rejections
+		? `\n## Findings Claude rejected earlier\nRe-check each against the captured change. Report one that still holds as a finding again. Add a section \`## Rejected findings re-check\` with one line per entry: \`R<n>: withdrawn\` or \`R<n>: stands\`, and the reason.\n${rejections}\n`
 		: "";
-	const prompt = `# Adversarial implementation review
+	return `# Adversarial implementation review
 
-Find bugs in the change in \`${diffPath}\` (repository: \`${root}\`, base \`${label}\`, commit \`${sha}\`).
+Find bugs in the change in \`${diff}\` (repository: \`${root}\`, base \`${label}\`, commit \`${sha}\`, target tree \`${tree}\`).
 
-The change is exactly what the diff shows. Code that exists only on a newer upstream branch is not part of it, and the change does not remove it.
+The full diff is the change you are reviewing. Inspect captured file contents with \`git show ${tree}:<path>\` rather than trusting a mutable working tree. Inspect binary changes and submodule pointer changes explicitly; use the object IDs in the diff and say when you could not verify them.
+
+For a follow-up, re-check the fix delta if shown and issue a fresh verdict for the full captured change. If no fix delta is available, review the full diff.
+
+Start the report with exactly one of \`Verdict: ship\`, \`Verdict: fix-first\`, or \`Verdict: rethink\`, then keep the usual human-readable verdict heading.
 
 Read the diff, then read the surrounding code it touches and its callers. Hunt for real defects: logic errors, broken invariants, lifecycle and ownership mistakes, races, missed error paths, edge inputs, stale callers, and behaviour that contradicts the intent below or earlier agreed decisions. Give each finding a concrete failure scenario. Skip style.
 
@@ -87,30 +89,20 @@ Give each finding an origin: \`introduced\` when the change adds or exposes it, 
 ${rejected}
 
 ## Intent and context from Claude
-${options.context || "(none)"}`;
-	return {
-		prompt,
-		record() {
-			// An empty manifest is recorded as unfingerprintable, as the Bash launcher does.
-			if (!manifest?.lines.length) {
-				rmSync(reviewedFile(dir, slot, root), { force: true });
-				options.warn("sidecar: could not fingerprint the working tree; this review is not recorded as covering it\n");
-				return undefined;
-			}
-			const file = reviewedFile(dir, slot, root);
-			writeFileSync(file, `base=${sha}\n${manifest.lines.join("\n")}\n`);
-			return file;
-		},
-	};
+${context || "(none)"}`;
 }
 
-/** What the last diff review of a repository covered, per slot. */
-export function reviewedFile(dir: string, slot: string, root: string): string {
-	return join(dir, `${slot}.reviewed.${repoKey(root)}`);
+/** For repos that did not opt in, keep the old per-pane, per-worktree freshness rule. */
+export function freshnessBaseline(dir: string, owner: string, root: string, repo: string): ReviewRecord | string | undefined {
+	for (const { file, record } of reviews(dir, repo)) {
+		if (record.worktree !== root || !record.slots.some((slot) => slot === owner || slot.startsWith(`${owner}-`))) continue;
+		if (reviewOutcomes(file, record).size) return record;
+	}
+	return latestReviewedFile(dir, owner, root);
 }
 
 /** The newest diff review of a repository from any slot of this Claude pane. */
-export function latestReviewedFile(dir: string, owner: string, root: string): string | undefined {
+function latestReviewedFile(dir: string, owner: string, root: string): string | undefined {
 	const pattern = new RegExp(`^${owner.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:-.*)?\\.reviewed\\.${repoKey(root)}$`);
 	let latest: { file: string; time: number } | undefined;
 	let names: string[] = [];
@@ -127,13 +119,13 @@ export function latestReviewedFile(dir: string, owner: string, root: string): st
 export interface Unreviewed { text: string; code: 0 | 1 }
 
 /** Compares the working tree with a review record; throws Error with the launcher's message when it cannot. */
-export function unreviewedSince(cwd: string, file: string | undefined, tmp: string): Unreviewed {
+export function unreviewedSince(cwd: string, baseline: ReviewRecord | string | undefined, tmp: string): Unreviewed {
 	const manifest = (base: string): Manifest => {
 		const result = changeManifest(cwd, base, tmp);
 		if (!result) throw new Error("could not fingerprint the working tree");
 		return result;
 	};
-	const recorded = file && existsSync(file) ? readFileSync(file, "utf8") : "";
+	const recorded = typeof baseline === "string" && existsSync(baseline) ? readFileSync(baseline, "utf8") : baseline && typeof baseline !== "string" ? `base=${baseline.base}\n${baseline.manifest.join("\n")}` : "";
 	if (!recorded) {
 		const now = manifest("HEAD");
 		if (!now.lines.length) return { text: "no changes, and no diff review recorded", code: 0 };

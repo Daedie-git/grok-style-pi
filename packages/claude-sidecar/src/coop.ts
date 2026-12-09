@@ -59,7 +59,7 @@ function incomplete(options: CoopOptions, results: { code: number; stdout: strin
 	options.save(text);
 	options.stdout(text);
 	if (results.some((result) => result.code === 3)) {
-		options.stderr("sidecar: coop-review is blocked on a question; answer it with sidecar --slot N answer TEXT, then run coop-review again\n");
+		options.stderr("sidecar: coop-review is blocked on a question; answer it with sidecar --slot N answer TEXT to continue the same review\n");
 		return 3;
 	}
 	options.stderr(`sidecar: coop-review stopped (pi exit ${results[0].code}, claude exit ${results[1].code})\n`);

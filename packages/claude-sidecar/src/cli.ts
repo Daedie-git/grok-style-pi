@@ -15,12 +15,13 @@ import { acceptTimeoutSeconds, Checks } from "./checks.ts";
 import { machineConfig, mapPath, syncMachine } from "./sync.ts";
 import { claudeAncestry, onPath, sessionContext } from "./hook.ts";
 import { coopReview } from "./coop.ts";
-import { bashQuote, toplevel } from "./git.ts";
+import { bashQuote, toplevel } from "../herdr-runner/src/review-git.ts";
 import { answerPrompt, claudeQuestion, notePrompt, profileInstructions, roleInstructions } from "./prompts.ts";
 import { loadProfile, profileSkills, profileTools, type Profile } from "./profile.ts";
-import { pushGate } from "./push-gate.ts";
+import { gateCheck } from "../herdr-runner/src/publish-gate.ts";
 import { Rejections, rejectionPrompt } from "./rejections.ts";
-import { latestReviewedFile, planPrompt, prepareDiff, unreviewedSince } from "./review.ts";
+import { captureDiff, diffPrompt, freshnessBaseline, planPrompt, unreviewedSince } from "./review.ts";
+import { readReview, recordOutcome, reviewOutcomes, reviewRepo } from "../herdr-runner/src/review-record.ts";
 import { parseSessionStart, recordTranscript, recordedTranscript } from "./session.ts";
 import { REVIEW_AGENTS, SlotState, acquireLock, ownerName, requestId, slotName, stateDir, type Backend, type Role, type SlotRecord } from "./state.ts";
 
@@ -59,8 +60,6 @@ export interface CliOptions {
 
 interface Globals { slot: string; role?: Role; agent?: Backend; machine?: string; remoteCwd?: string; profileFile?: string; model?: string; thinking?: string }
 
-/** Hook entries and read-only checks that need no runner. */
-const LIGHT = new Set(["unreviewed", "push-gate", "session-start"]);
 /** Requests whose report the launcher checks after delivery. */
 const CHECKED = new Set(["ask", "answer", "steer"]);
 
@@ -75,6 +74,8 @@ interface RequestOptions {
 	key?: string;
 	/** The question this request answers; it must still be unanswered once the slot lock is held. */
 	answers?: string;
+	/** Review header shared by all requests about this artifact. */
+	review?: string;
 	/** Updates the slot's checks under its lock, once its machine is known. */
 	prepare?: (machine?: string) => void;
 }
@@ -306,9 +307,9 @@ export class SidecarCli {
 	}
 
 	private async answer(slot: SlotState, globals: Globals, rest: string[]): Promise<number> {
-		const answers = slot.pendingId();
-		if (!answers) throw new UsageError(`no pending question in slot ${globals.slot}; use: sidecar --slot ${globals.slot} ask TEXT for a new request`);
-		return this.request(slot, globals, "answer", answerPrompt(await this.text(rest)), { answers });
+		const pending = slot.pendingQuestion();
+		if (!pending) throw new UsageError(`no pending question in slot ${globals.slot}; use: sidecar --slot ${globals.slot} ask TEXT for a new request`);
+		return this.request(slot, globals, "answer", answerPrompt(await this.text(rest)), { answers: pending.id, review: pending.review });
 	}
 
 	private async steer(slot: SlotState, globals: Globals, rest: string[]): Promise<number> {
@@ -343,9 +344,11 @@ export class SidecarCli {
 			if (record) this.assertBinding(record, globals);
 			this.assertProfile(record, globals);
 			const role = record?.role ?? globals.role ?? "adversarial-reviewer";
+			if (options.review && !REVIEW_AGENTS[role]) throw new UsageError(`slot ${globals.slot} is not a reviewer; use another slot`);
+			if (kind === "reject" && options.review && options.review !== record?.review) throw new UsageError("the slot's review changed while launching the rejection; check its latest report");
 			options.prepare?.(record ? record.machine : globals.machine);
 			const checks = new Checks(this.dir, slot.name);
-			const validation = CHECKED.has(kind) && checks.active()
+			const validation = !options.review && CHECKED.has(kind) && checks.active()
 				? { checks, seconds: acceptTimeoutSeconds(this.env, (message) => this.io.stderr(message)) } : undefined;
 			const prompt = kind === "ask" && role === "implementer" ? `${text}\n\n${checks.contract(validation?.seconds)}` : text;
 			const local = await this.parent.local();
@@ -353,6 +356,7 @@ export class SidecarCli {
 			await this.adoptTranscript(local).catch(() => undefined);
 			let ref: RunRef;
 			let runner: HerdrRunner;
+			let reviewStarted = Date.now();
 			if (record) {
 				const routed = await this.parent.routeLive(record.agentId);
 				runner = routed.runner;
@@ -374,6 +378,7 @@ export class SidecarCli {
 				if (previous.snapshot.phase === "blocked") return this.blocked(agent.herdrName);
 				if (options.keep) await runner.store.setKeep(routed.id, true);
 				const caller = await this.parent.caller(runner, agent.cwd ?? this.cwd, this.ownerSession);
+				reviewStarted = Date.now();
 				ref = await runner.resume(routed.id, prompt, undefined, true, caller);
 			} else {
 				const agent = REVIEW_AGENTS[role] ?? globals.agent ?? "pi";
@@ -385,13 +390,13 @@ export class SidecarCli {
 				record = { agentId: qualifiedAgentId(ref.agentId, runner.machine), role, agent, ...(machine ? { machine } : {}), ...(this.profile ? { profile: this.profile.hash } : {}) };
 			}
 			const id = requestId(kind, slot.name);
-			slot.write({ ...record, inflight: hash });
+			slot.write({ ...record, inflight: hash, ...(kind === "diff" ? { review: options.review } : {}) });
 			const path = slot.reportPath(id);
 			this.io.stdout(`# Sidecar report (${path})\n`);
 			slot.beginRequest(id, Math.floor(Date.now() / 1000), record.machine);
-			if (kind === "answer") slot.pending(slot.pendingId(), id);
+			if (kind === "answer") slot.pending(slot.pendingId(), id, options.review);
 			try {
-				slot.saveRunReport(ref.runId, { id, validation: validation ? "pending" : undefined });
+				slot.saveRunReport(ref.runId, { id, validation: validation ? "pending" : undefined, review: options.review ? { file: options.review, started: reviewStarted } : undefined });
 				const settled = await this.settle(local, runner, ref, id);
 				return await this.deliver(slot, record, settled.runner, ref, settled.snapshot, id, kind, globals.slot, validation);
 			} finally {
@@ -556,7 +561,11 @@ export class SidecarCli {
 			this.io.stderr("sidecar: running launcher checks\n");
 			({ body, failed: validationFailed } = await validation.checks.run(body, slot.reportPath(id), validation.seconds, this.options.acceptGraceMs));
 		}
-		if (!readOnly) slot.saveReport(id, body);
+		const saved = slot.runReport(ref.runId);
+		if (!readOnly) {
+			slot.saveReport(id, body);
+			if (!question && snapshot.phase === "completed") this.recordReview(slot, record.agent, ref.runId, id);
+		}
 		if (!question && validation && validation !== "unknown") {
 			slot.saveRunReport(ref.runId, { id, validation: validationFailed ? "fail" : "pass" });
 		}
@@ -564,13 +573,27 @@ export class SidecarCli {
 		if (!readOnly) {
 			// The job's output file is the notice's destination; it is written before the outbox entry is acknowledged.
 			await runner.store.acknowledgeNotice(ref.runId).catch(() => undefined);
-			if (slot.read()?.agentId === record.agentId) slot.pending(question ? id : undefined);
+			if (slot.read()?.agentId === record.agentId) slot.pending(question ? id : undefined, undefined, saved?.review?.file);
 		}
 		if (question) {
 			this.io.stdout(`NEEDS_ANSWER: ${question}\n`);
 			return EXIT.question;
 		}
 		return validationUnknown ? EXIT.failed : validationFailed ? EXIT.validationFailed : EXIT.report;
+	}
+
+	private recordReview(slot: SlotState, agent: Backend, run: string, id: string): void {
+		const request = slot.runReport(run)?.review;
+		if (!request) return;
+		const report = slot.reportPath(id);
+		recordOutcome(request, slot.name, run, agent, report, readFileSync(report, "utf8"), new Rejections(this.dir, slot.name).file);
+		const record = readReview(request.file);
+		if (record.round >= 3) {
+			const outcomes = reviewOutcomes(request.file, record);
+			if (outcomes.size === record.slots.length && [...outcomes.values()].some(({ verdict }) => verdict === "fix-first" || verdict === "rethink")) {
+				this.io.stderr("sidecar: serious findings remain after three follow-up rounds. Step back and bring the user a simpler design instead of another patch round.\n");
+			}
+		}
 	}
 
 	/**
@@ -590,6 +613,10 @@ export class SidecarCli {
 		if (globals.slot !== "1" || globals.role || globals.agent || globals.profileFile) throw new UsageError("coop-review chooses its own slots, agents and roles; use --pi-slot and --claude-slot");
 		if (slots.pi === slots.claude) throw new UsageError("--pi-slot and --claude-slot must differ");
 		if (globals.machine || globals.remoteCwd) throw new UsageError("coop-review runs on this machine; diff reviews need the local checkout");
+		return this.runCoop(slots, words[0] || "HEAD", words[1] ?? "");
+	}
+
+	private async runCoop(slots: { pi: string; claude: string }, base: string, context: string, parent?: string): Promise<number> {
 		const releases: Array<() => void> = [];
 		const now = new AbortController();
 		now.abort();
@@ -601,11 +628,13 @@ export class SidecarCli {
 				try { (await acquireLock(join(this.dir, "runner", `${name}.lock`), now.signal))(); }
 				catch { throw new UsageError(`slot ${slot} is busy with another request; wait for it or choose another slot with ${flag}`); }
 			}
-			const extra: string[] = [];
+			const names = [slots.pi, slots.claude].map((number) => slotName(this.owner, number));
+			const prior = names.map((name) => new SlotState(this.dir, name).read()?.review);
+			const review = captureDiff({ cwd: this.cwd, base, slots: names, dir: this.dir, parent: parent ?? (prior[0] === prior[1] ? prior[0] : undefined), warn: (text) => this.io.stderr(text) });
 			const report = join(this.dir, "reports", `${requestId("coop", this.owner)}.md`);
 			return await coopReview({
-				launch: (args, stdin, onStderr) => this.launchSelf(args, stdin, onStderr),
-				base: words[0] || "HEAD", context: words[1] ?? "", piSlot: slots.pi, claudeSlot: slots.claude, extra, reportPath: report,
+				launch: (args, stdin, onStderr) => this.launchSelf(args, stdin, onStderr, review),
+				base, context, piSlot: slots.pi, claudeSlot: slots.claude, extra: [], reportPath: report,
 				save: (text) => writeFileSync(report, text.endsWith("\n") ? text : text + "\n"),
 				readReport: (path) => readFileSync(path, "utf8"),
 				stdout: (text) => this.io.stdout(text), stderr: (text) => this.io.stderr(text),
@@ -616,9 +645,9 @@ export class SidecarCli {
 	}
 
 	/** Runs this front-end for one reviewer, so each request keeps its own slot lock, progress and exit code. */
-	private launchSelf(args: string[], stdin: string, onStderr: (line: string) => void): Promise<{ code: number; stdout: string }> {
+	private launchSelf(args: string[], stdin: string, onStderr: (line: string) => void, review: string): Promise<{ code: number; stdout: string }> {
 		return new Promise((done, fail) => {
-			const child = spawn(process.execPath, [...NODE_FLAGS, fileURLToPath(import.meta.url), ...args], { cwd: this.cwd, env: this.env, stdio: ["pipe", "pipe", "pipe"] });
+			const child = spawn(process.execPath, [...NODE_FLAGS, fileURLToPath(import.meta.url), ...args], { cwd: this.cwd, env: { ...this.env, SIDECAR_COOP_RECORD: review }, stdio: ["pipe", "pipe", "pipe"] });
 			let stdout = "", pending = "";
 			child.stdout.on("data", (chunk: Buffer) => { stdout += chunk; });
 			child.stderr.on("data", (chunk: Buffer) => {
@@ -647,21 +676,30 @@ export class SidecarCli {
 
 	private async diff(slot: SlotState, globals: Globals, rest: string[]): Promise<number> {
 		this.assertLocal(slot, globals, "diff");
-		const prepared = prepareDiff({
-			cwd: this.cwd, base: rest[0] || "HEAD", context: rest[1], slot: slot.name, slotNumber: globals.slot, dir: this.dir,
-			rejected: new Rejections(this.dir, slot.name).unsettled(), warn: (text) => this.io.stderr(text),
-		});
-		const code = await this.request(slot, globals, "diff", prepared.prompt);
-		// Reached only when a report was delivered; the review covered exactly the files fingerprinted above.
-		if (code === EXIT.report) prepared.record();
-		return code;
+		const base = rest[0] || "HEAD", parent = slot.read()?.review;
+		let review = this.env.SIDECAR_COOP_RECORD;
+		if (!review) {
+			const prior = parent && readReview(parent);
+			if (prior && prior.slots.length === 2 && prior.worktree === toplevel(this.cwd)) {
+				const number = (name: string) => name === this.owner ? "1" : name.slice(this.owner.length + 1);
+				return this.runCoop({ pi: number(prior.slots[0]), claude: number(prior.slots[1]) }, base, rest[1] ?? "", parent);
+			}
+			review = captureDiff({ cwd: this.cwd, base, slots: [slot.name], dir: this.dir, parent, warn: (text) => this.io.stderr(text) });
+		}
+		const record = readReview(review);
+		if (!record.slots.includes(slot.name) || record.worktree !== toplevel(this.cwd)) throw new UsageError("review does not match this slot and working tree");
+		return this.request(slot, globals, "diff", diffPrompt(record, rest[1], new Rejections(this.dir, slot.name).unsettled()), { review });
 	}
 
 	private async reject(slot: SlotState, globals: Globals, rest: string[]): Promise<number> {
 		const text = await this.text(rest);
 		const id = await new Rejections(this.dir, slot.name).add(text);
 		this.io.stderr(`sidecar: recorded rejection ${id}\n`);
-		return this.request(slot, globals, "reject", rejectionPrompt(id, text));
+		const review = slot.read()?.review;
+		const record = review ? readReview(review) : undefined;
+		const attached = record && review && record.worktree === toplevel(this.cwd) && reviewOutcomes(review, record).has(slot.name) ? review : undefined;
+		const context = attached ? `\n\nReassess your verdict for the exact change in \`${record!.diff}\` (base \`${record!.base}\`, tree \`${record!.tree}\`).` : "";
+		return this.request(slot, globals, "reject", rejectionPrompt(id, text) + context, { review: attached });
 	}
 
 	/** `reject --overrule R<n> REASON`: settles a rejection without the reviewer's agreement. */
@@ -687,17 +725,30 @@ export class SidecarCli {
 
 	private unreviewed(): number {
 		const root = toplevel(this.cwd);
-		if (!root) throw new UsageError("not a git repository");
-		const result = unreviewedSince(root, latestReviewedFile(this.dir, this.owner, root), this.dir);
+		const repo = root && reviewRepo(root);
+		if (!root || !repo) throw new UsageError("not a git repository");
+		const result = unreviewedSince(root, freshnessBaseline(this.dir, this.owner, root, repo), this.dir);
 		this.io.stdout(`${result.text}\n`);
 		return result.code;
 	}
 
 	/** PreToolUse hook: reads the hook JSON on stdin and prints a deny decision, or nothing. */
 	private async pushGate(): Promise<number> {
-		if (!this.parent.paneId) return EXIT.report;
-		const answer = pushGate(await this.io.stdin(), { dir: this.dir, owner: this.owner, home: this.env.HOME || homedir(), cwd: this.cwd });
-		if (answer) this.io.stdout(`${answer}\n`);
+		if (process.platform === "win32") return EXIT.report;
+		let input: { tool_input?: { command?: unknown }; cwd?: unknown };
+		try { input = JSON.parse(await this.io.stdin()); } catch { return EXIT.report; }
+		if (typeof input?.tool_input?.command !== "string") return EXIT.report;
+		const reason = gateCheck(input.tool_input.command, {
+			dir: this.dir, home: this.env.HOME || homedir(), cwd: typeof input.cwd === "string" && input.cwd ? input.cwd : this.cwd,
+			freshness: this.parent.paneId ? (cwd, repo) => {
+				const root = toplevel(cwd);
+				const latest = root && freshnessBaseline(this.dir, this.owner, root, repo);
+				if (!root || !latest) return undefined;
+				const result = unreviewedSince(root, latest, this.dir);
+				return result.code ? `${root}: ${result.text}` : undefined;
+			} : undefined,
+		});
+		if (reason) this.io.stdout(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } }) + "\n");
 		return EXIT.report;
 	}
 
@@ -755,6 +806,7 @@ export class SidecarCli {
 		const path = saved && slot.reportPath(saved.id);
 		const { question } = reportQuestion(snapshot, record.agent);
 		if (saved && path && existsSync(path) && (question || saved.validation !== "pending")) {
+			if (!question && snapshot.phase === "completed") this.recordReview(slot, record.agent, ref.runId, saved.id);
 			// A launcher that died after saving the report may not have acknowledged the notice or marked the question.
 			// Restore both only when the slot is idle and this run is still its current one.
 			const release = await slot.lock(AbortSignal.abort()).catch(() => undefined);
@@ -762,14 +814,14 @@ export class SidecarCli {
 				if (release && slot.read()?.agentId === record.agentId && (await settledRunner.resolve(ref.agentId)).currentRunId === ref.runId) {
 					await settledRunner.store.acknowledgeNotice(ref.runId).catch(() => undefined);
 					// The slot may have been forgotten while the acknowledgement was pending.
-					if (question && slot.read()?.agentId === record.agentId) slot.pending(saved.id);
+					if (question && slot.read()?.agentId === record.agentId) slot.pending(saved.id, undefined, saved.review?.file);
 				}
 			} finally { release?.(); }
 			this.io.stdout(`# Sidecar report (${path})\n${readFileSync(path, "utf8")}`);
 			if (question) { this.io.stdout(`NEEDS_ANSWER: ${question}\n`); return EXIT.question; }
 			return saved.validation === "fail" ? EXIT.validationFailed : EXIT.report;
 		}
-		const reqId = requestId("wait", slot.name);
+		const reqId = saved?.id ?? requestId("wait", slot.name);
 		if (snapshot.phase === "completed" && !question && (!saved || saved.validation)) {
 			return this.deliver(slot, record, settledRunner, ref, snapshot, reqId, "wait", "", "unknown", true);
 		}

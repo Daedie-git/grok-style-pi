@@ -4,9 +4,11 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, sy
 import { join } from "node:path";
 import test from "node:test";
 import { EXIT } from "../../src/cli.ts";
-import { bashQuote } from "../../src/git.ts";
+import { bashQuote } from "../../herdr-runner/src/review-git.ts";
 import { Rejections } from "../../src/rejections.ts";
-import { publishDirs } from "../../src/push-gate.ts";
+import { captureDiff } from "../../src/review.ts";
+import { publications } from "../../herdr-runner/src/publish-gate.ts";
+import { readReview, reviewOutcomes, reviewRepo, reviews } from "../../herdr-runner/src/review-record.ts";
 import { fixture } from "./fixture.ts";
 
 function repoIn(root: string) {
@@ -23,7 +25,7 @@ function repoIn(root: string) {
 	return { repo, git };
 }
 
-const ship = () => ({ type: "completed", result: "## Verdict\nship" }) as const;
+const ship = () => ({ type: "completed", result: "Verdict: ship\n\n## Verdict\nship" }) as const;
 const hook = (command: string, cwd: string) => JSON.stringify({ tool_name: "Bash", tool_input: { command }, cwd });
 
 test("plan sends the plan prompt with its context", async (t) => {
@@ -87,6 +89,98 @@ test("diff reviews the working tree and records what it covered; unreviewed and 
 	git("add", ".");
 	git("commit", "-qm", "Reviewed work");
 	assert.equal((await f.runWith({ cwd: repo }, "unreviewed")).code, 0);
+});
+
+test("review captures a single exact tree before the reviewer starts, with no index changes or refs", async (t) => {
+	const f = fixture(t, () => {
+		writeFileSync(join(repo, "a.txt"), "late edit\n");
+		return ship();
+	});
+	const { repo, git } = repoIn(f.root);
+	git("add", "a.txt");
+	writeFileSync(join(repo, "a.txt"), "unstaged\n");
+	writeFileSync(join(repo, "b.bin"), Buffer.from([0, 1, 2]));
+	chmodSync(join(repo, "a.txt"), 0o755);
+	const refs = git("show-ref"), index = readFileSync(join(repo, ".git", "index"));
+	assert.equal((await f.runWith({ cwd: repo }, "diff")).code, EXIT.report);
+	const [{ record }] = reviews(f.env.SIDECAR_STATE_DIR, reviewRepo(repo)!);
+	assert.equal(git("show", `${record.tree}:a.txt`), "unstaged");
+	assert.match(git("ls-tree", record.tree, "a.txt"), /^100755 blob/);
+	assert.match(readFileSync(record.diff, "utf8"), /\+unstaged[\s\S]*GIT binary patch/);
+	assert.equal(git("show-ref"), refs);
+	assert.deepEqual(readFileSync(join(repo, ".git", "index")), index);
+	assert.equal(readFileSync(join(repo, "a.txt"), "utf8"), "late edit\n");
+});
+
+test("answer and wait record the same review, including after a saved report loses its outcome", async (t) => {
+	const f = fixture(t, (_prompt, n) => n === 1 ? { type: "needs-answer", result: "Which behavior?" } : ship());
+	const { repo } = repoIn(f.root);
+	assert.equal((await f.runWith({ cwd: repo }, "diff")).code, EXIT.question);
+	const [{ file, record }] = reviews(f.env.SIDECAR_STATE_DIR, reviewRepo(repo)!);
+	assert.equal(reviewOutcomes(file, record).size, 0);
+	assert.equal((await f.runWith({ cwd: repo }, "answer", "The new behavior")).code, EXIT.report);
+	const get = () => [...reviewOutcomes(file, readReview(file)).values()];
+	assert.equal(get()[0].verdict, "ship");
+	const outcomes = file.slice(0, -5);
+	for (const name of readdirSync(outcomes)) rmSync(join(outcomes, name));
+	assert.deepEqual(get(), []);
+	assert.equal((await f.runWith({ cwd: repo }, "wait")).code, EXIT.report);
+	assert.equal((await f.runWith({ cwd: repo }, "wait")).code, EXIT.report);
+	assert.equal(get()[0].verdict, "ship");
+	assert.equal(readdirSync(outcomes).length, 1);
+});
+
+test("co-op workers read one artifact and both have to re-issue their verdict after a fix", async (t) => {
+	const f = fixture(t, ship);
+	f.client.split = ({ cwd }) => f.client.createTab({ cwd });
+	const { repo } = repoIn(f.root);
+	const dir = f.env.SIDECAR_STATE_DIR, slots = ["sc-w1-p1-98", "sc-w1-p1-99"];
+	const capture = (parent?: string) => captureDiff({ cwd: repo, base: "HEAD", slots, dir, parent, warn: assert.fail });
+	const first = capture();
+	const worker = async (slot: string, file: string) => {
+		const result = await f.runWith({ cwd: repo, env: { SIDECAR_COOP_RECORD: file } }, "--slot", slot, "diff", "HEAD");
+		assert.equal(result.code, EXIT.report, result.stderr);
+	};
+	await worker("98", first);
+	writeFileSync(join(repo, "a.txt"), "fixed\n");
+	await worker("99", first);
+	const prompt = (i: number) => f.prompts[i].split("# Adversarial implementation review\n")[1];
+	assert.ok(prompt(0));
+	assert.equal(prompt(0), prompt(1));
+	assert.equal(reviewOutcomes(first, readReview(first)).size, 2);
+	const next = capture(first), followup = readReview(next);
+	assert.equal(followup.parent, first);
+	assert.equal(followup.round, 1);
+	assert.match(readFileSync(followup.diff, "utf8"), /# Follow-up delta:[\s\S]*-two\n\+fixed/);
+	await worker("98", next);
+	assert.deepEqual([...reviewOutcomes(next, followup).keys()], [slots[0]]);
+	await worker("99", next);
+	assert.ok(prompt(2));
+	assert.equal(prompt(2), prompt(3));
+	assert.equal(reviewOutcomes(next, followup).size, 2);
+});
+
+test("a rejection can update the same artifact's verdict; a third follow-up warns about the design", async (t) => {
+	let result = "Verdict: fix-first\n\n## Verdict\nFix first.";
+	const f = fixture(t, () => ({ type: "completed", result }));
+	const { repo } = repoIn(f.root);
+	const diff = () => f.runWith({ cwd: repo }, "diff");
+	assert.equal((await diff()).code, EXIT.report);
+	const dir = f.env.SIDECAR_STATE_DIR, key = reviewRepo(repo)!;
+	const [first] = reviews(dir, key);
+	result = "Verdict: ship\n\n## Verdict\nShip.\n\nR1: withdrawn";
+	const rechecked = await f.runWith({ cwd: repo }, "reject", "Evidence disproves the failure scenario");
+	assert.equal(rechecked.code, EXIT.report, rechecked.stderr);
+	assert.match(f.prompts[1], /Reassess your verdict for the exact change/);
+	assert.equal(reviews(dir, key).length, 1);
+	assert.equal([...reviewOutcomes(first.file, first.record).values()][0].verdict, "ship");
+	result = "Verdict: rethink\n\n## Verdict\nRethink.";
+	for (let round = 1; round <= 3; round++) {
+		writeFileSync(join(repo, "a.txt"), `fix ${round}\n`);
+		const followup = await diff();
+		assert.equal(followup.code, EXIT.report, followup.stderr);
+		assert.equal(/serious findings remain after three follow-up rounds/.test(followup.stderr), round === 3);
+	}
 });
 
 test("unreviewed sees symlink retargets, mode changes and tracked changes outside a sparse cone", async (t) => {
@@ -168,6 +262,7 @@ test("a failing filter never counts as coverage", async (t) => {
 	assert.equal(failed.code, EXIT.failed);
 	assert.doesNotMatch(failed.stdout, /no changes/);
 	const result = await f.runWith({ cwd: repo }, "diff");
+	assert.equal(result.code, EXIT.failed);
 	assert.match(result.stderr, /not recorded as covering/);
 	assert.equal((await f.runWith({ cwd: repo }, "unreviewed")).code, EXIT.failed);
 });
@@ -220,12 +315,14 @@ test("bashQuote matches printf %q in the C locale", () => {
 });
 
 test("the publish scanner follows quotes, subshells, cd and git -C", () => {
-	const home = "/home/x";
-	assert.deepEqual(publishDirs("cd /usr && git push", "/", home), ["/usr"]);
-	assert.deepEqual(publishDirs("(cd /usr && pwd); git push", "/", home), ["/"]);
-	assert.deepEqual(publishDirs("git -C /usr push && gh pr create", "/", home), ["/usr", "/"]);
-	assert.deepEqual(publishDirs("SIDECAR_REVIEW_SKIP=docs git push", "/", home), []);
-	assert.deepEqual(publishDirs('echo "git push"', "/", home), []);
-	assert.deepEqual(publishDirs("git -c a=b --no-pager push", "/", home), ["/"]);
-	assert.deepEqual(publishDirs("glab-bot mr create", "/", home), ["/"]);
+	const scan = (command: string) => publications(command, "/", "/home/x");
+	const dirs = (command: string) => scan(command).map(({ dir }) => dir);
+	assert.deepEqual(dirs("cd /usr && git push"), ["/usr"]);
+	assert.deepEqual(dirs("(cd /usr && pwd); git push"), ["/"]);
+	assert.deepEqual(dirs("git -C /usr push && gh pr create"), ["/usr", "/"]);
+	assert.equal(scan("SIDECAR_REVIEW_SKIP=docs git push")[0].skip?.text, "docs");
+	assert.deepEqual(dirs('echo "git push"'), []);
+	assert.equal(scan("git -c a=b --no-pager push")[0].ambiguous, true);
+	assert.equal(scan("glab-bot mr create")[0].kind, "glab");
+	assert.equal(scan("az repos pr create")[0].kind, "az");
 });

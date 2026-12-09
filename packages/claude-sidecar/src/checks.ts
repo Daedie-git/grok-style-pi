@@ -4,7 +4,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { closeSync, existsSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { changeManifest, toplevel, gitText } from "./git.ts";
+import { changeManifest, toplevel, gitText } from "../herdr-runner/src/review-git.ts";
 
 interface SavedChecks {
 	cwd: string;

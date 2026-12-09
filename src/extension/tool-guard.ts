@@ -2,6 +2,8 @@ import type { BashSpawnContext, ExtensionAPI, ToolCallEvent, ToolCallEventResult
 import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { gateCheck } from "../../packages/herdr-runner/src/publish-gate.ts";
+import { reviewStateDir } from "../../packages/herdr-runner/src/review-record.ts";
 
 /** Commands that may name /tmp: they read, print, measure or remove, never store. */
 const TMP_READERS = new Set(["ls", "du", "df", "stat", "cat", "head", "tail", "file", "wc", "grep", "rg", "find", "rm", "rmdir", "test", "[", "echo", "printf", "realpath", "readlink", "diff", "cmp", "sha256sum", "md5sum", "tree"]);
@@ -202,12 +204,12 @@ export function needsTestTimeout(text: string, segments?: Segment[]): boolean {
 }
 
 /**
- * Enforces two standing rules in the tools instead of the prompt: nothing is stored in /tmp (a small shared tmpfs), and
- * test runs cannot hang forever while they hold a build or GPU lock.
+ * Enforces scratch and test timeout rules and the opt-in sidecar review gate on Bash publishes.
  */
 export function installToolGuard(pi: ExtensionAPI, options: ToolGuardOptions = {}) {
 	if ((options.platform ?? process.platform) === "win32") return;
 	const testTimeoutS = options.testTimeoutS ?? (Number(process.env.PI_TEST_TIMEOUT_S) || 1800);
+	const state = reviewStateDir(), home = homedir();
 	const advice = `Store scratch files in the project's captures/ directory or in ${scratchDir()}, never in /tmp.`;
 	pi.on("tool_call", (event: ToolCallEvent, ctx): ToolCallEventResult | undefined => {
 		if (event.toolName === "write" || event.toolName === "edit") {
@@ -220,6 +222,8 @@ export function installToolGuard(pi: ExtensionAPI, options: ToolGuardOptions = {
 		const segments = mayContain(input.command, "/tmp") || mayContain(input.command, "test") ? parseShell(input.command) : [];
 		const why = tmpWriteReason(input.command, segments);
 		if (why) return { block: true, reason: `Blocked: the command ${why}. ${advice}` };
+		const review = gateCheck(input.command, { cwd: ctx.cwd, dir: state, home });
+		if (review) return { block: true, reason: review };
 		if (input.timeout === undefined && needsTestTimeout(input.command, segments)) input.timeout = testTimeoutS;
 		return undefined;
 	});

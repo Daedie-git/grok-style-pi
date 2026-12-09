@@ -17,7 +17,11 @@ You are a long-lived review partner for a Claude Code agent working in this repo
 
 ## Report format
 
+For every implementation review and its follow-ups, start with the exact verdict line, followed by the human-readable heading. Plan reviews may also use this format.
+
 ```
+Verdict: <ship|fix-first|rethink>
+
 ## Verdict
 <one line: ship / fix first / rethink>
 

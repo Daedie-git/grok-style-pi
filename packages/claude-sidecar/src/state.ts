@@ -1,9 +1,10 @@
 // Slot state. The band reads the role, agent, machine, request and pending files.
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { ROLES } from "../hooks/global-options.ts";
+import type { ReviewRequest } from "../herdr-runner/src/review-record.ts";
+export { reviewStateDir as stateDir } from "../herdr-runner/src/review-record.ts";
 
 export type Role = typeof ROLES[number];
 export type Backend = "pi" | "claude";
@@ -21,10 +22,8 @@ export interface SlotRecord {
 	profile?: string;
 	/** sha256 of the request text in flight, for duplicate detection. */
 	inflight?: string;
-}
-
-export function stateDir(env: NodeJS.ProcessEnv = process.env): string {
-	return env.SIDECAR_STATE_DIR || join(homedir(), ".cache", "claude-sidecar");
+	/** Latest diff review in this conversation. */
+	review?: string;
 }
 
 /** Sidecars belong to the Claude pane, so slots survive /clear; numbered slots keep independent context. */
@@ -64,6 +63,7 @@ function readText(path: string): string | undefined {
 
 interface RunReport {
 	id: string;
+	review?: ReviewRequest;
 	/** Pending until the checked report is saved and final. Omitted for unchecked requests. */
 	validation?: "pending" | "pass" | "fail";
 }
@@ -131,19 +131,21 @@ export class SlotState {
 		});
 	}
 
-	pending(id: string | undefined, answered?: string): void {
+	pending(id: string | undefined, answered?: string, review?: string): void {
 		if (!id) { rmSync(this.path(".pending"), { force: true }); return; }
-		writeAtomic(this.path(".pending"), JSON.stringify({ id, ...(answered ? { answered } : {}) }) + "\n");
+		writeAtomic(this.path(".pending"), JSON.stringify({ id, answered, review }) + "\n");
 	}
 
-	pendingId(): string | undefined {
+	pendingQuestion(): { id: string; review?: string } | undefined {
 		const text = readText(this.path(".pending"));
 		if (!text) return undefined;
 		try {
-			const value = JSON.parse(text) as { id?: string; answered?: string };
-			return value.answered ? undefined : value.id;
+			const value = JSON.parse(text) as { id?: string; answered?: string; review?: string };
+			return !value.answered && value.id ? { id: value.id, review: value.review } : undefined;
 		} catch { return undefined; }
 	}
+
+	pendingId(): string | undefined { return this.pendingQuestion()?.id; }
 
 	reportPath(id: string): string { return join(this.dir, "reports", `${id}.md`); }
 

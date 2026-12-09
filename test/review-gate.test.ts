@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
@@ -42,7 +42,12 @@ function pushFixture(root: string) {
 test("the Claude hook and Pi Bash tool guard require the same exact approval", { skip: process.platform === "win32" }, async (t) => {
 	let verdict = "fix-first";
 	const f = fixture(t, () => ({ type: "completed", result: `Verdict: ${verdict}\n\n## Verdict\n${verdict}` }));
-	const { repo, local } = pushFixture(f.root);
+	// Keep runner state in its short temp path, but never pass a /tmp repo path to Pi's Bash guard.
+	const captures = fileURLToPath(new URL("../captures/", import.meta.url));
+	mkdirSync(captures, { recursive: true });
+	const repoRoot = mkdtempSync(join(captures, "rg-"));
+	t.after(() => rmSync(repoRoot, { recursive: true, force: true }));
+	const { repo, local } = pushFixture(repoRoot);
 	let piGuard!: (event: { toolName: "bash"; input: { command: string } }, context: { cwd: string }) => { block: boolean; reason: string } | undefined;
 	const old = process.env.SIDECAR_STATE_DIR;
 	process.env.SIDECAR_STATE_DIR = f.env.SIDECAR_STATE_DIR;
@@ -129,7 +134,7 @@ test("the Claude hook and Pi Bash tool guard require the same exact approval", {
 	check("git push", /configured push refspecs/);
 	check("git push origin HEAD:main");
 	local("config", "--unset", "remote.origin.push");
-	const linked = join(f.root, "linked");
+	const linked = join(repoRoot, "linked");
 	local("worktree", "add", "-b", "linked-work", linked, "work");
 	check("git push origin HEAD:work", undefined, linked);
 	// The first push changes the upstream to origin/work, not the integration base.

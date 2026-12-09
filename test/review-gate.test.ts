@@ -27,14 +27,12 @@ function pushFixture(root: string) {
 	writeFileSync(join(repo, "code.txt"), "base\n");
 	local("add", ".");
 	local("commit", "-qm", "Base");
+	local("branch", "release");
+	local("push", "-q", "origin", "release");
+	local("commit", "--allow-empty", "-qm", "Main advances past release");
 	local("push", "-qu", "origin", "main");
 	local("remote", "set-head", "origin", "main");
-	local("checkout", "-qb", "release");
-	local("commit", "--allow-empty", "-qm", "Different base, same tree");
-	local("push", "-qu", "origin", "release");
-	local("checkout", "-qb", "work");
-	local("branch", "--set-upstream-to", "origin/release");
-	local("config", "push.default", "upstream");
+	local("switch", "-q", "-c", "work", "origin/main");
 	local("config", "sidecar.reviewGate", "true");
 	writeFileSync(join(repo, "code.txt"), "change\n");
 	local("commit", "-qam", "Change");
@@ -67,55 +65,86 @@ test("the Claude hook and Pi Bash tool guard require the same exact approval", {
 			assert.equal(pi, undefined, command);
 		}
 	};
-	const review = async (base = "origin/release") => {
+	const review = async (base = "origin/main") => {
 		const result = await f.runWith({ cwd: repo }, "diff", base);
 		assert.equal(result.code, 0, result.stderr);
 	};
 	const recordDir = () => join(f.env.SIDECAR_STATE_DIR, "reviews", readdirSync(join(f.env.SIDECAR_STATE_DIR, "reviews"))[0]);
 	check("git status");
-	check("git push", /no review recorded/);
+	check("SIDECAR_REVIEW_SKIP= git push", undefined, f.root);
+	local("config", "sidecar.reviewGate", "false");
+	check("SIDECAR_REVIEW_SKIP= git push -u origin work");
+	check('SIDECAR_REVIEW_SKIP="$WHY" git push -u origin work');
+	check('eval "$COMMAND"');
+	check("timeout 60 git push -u origin work");
+	local("config", "sidecar.reviewGate", "true");
+	const first = "git push -u origin work";
+	const base = local("rev-parse", "origin/main");
+	check(first, new RegExp(`no review recorded.*base ${base} from refs/remotes/origin/main`));
+	for (const command of [
+		`timeout --signal TERM -k 2s 60s ${first}`, `nice -n 8 ionice -c2 -n 4 ${first}`, `nohup ${first}`,
+		`exec -a argv0 ${first}`, `stdbuf -o L --error=L ${first}`, `time ${first}`, `bash -lc 'sh -c "${first}"'`,
+	]) check(command, /no review recorded/);
+	for (const command of ['eval "$COMMAND"', '"$COMMAND"', 'sh -c "$COMMAND"', 'timeout 5 "$COMMAND"']) check(command, /ambiguous publish target/);
 	check("git push --mirror", /ambiguous.*--mirror/);
 	check("SIDECAR_REVIEW_SKIP= git push", /non-empty reason/);
 	check("SIDECAR_REVIEW_SKIP='  ' git push", /non-empty reason/);
-	check("SIDECAR_REVIEW_SKIP='user approved version bump' git push");
+	check(`SIDECAR_REVIEW_SKIP='user approved version bump' ${first}`);
 	assert.equal(readFileSync(join(recordDir(), "overrides.jsonl"), "utf8").trim().split("\n").length, 2);
 	await review();
-	check("git push", /reported fix-first/);
-	check("SIDECAR_REVIEW_SKIP='user accepts this finding' git push");
+	check(first, new RegExp(`reported fix-first.*base ${base}`));
+	check(`SIDECAR_REVIEW_SKIP='user accepts this finding' ${first}`);
 	const repoKey = reviewRepo(repo)!;
 	const [blocked] = reviews(f.env.SIDECAR_STATE_DIR, repoKey);
 	assert.match(readFileSync(join(blocked.file.slice(0, -5), "overrides.jsonl"), "utf8"), /user accepts this finding/);
 	verdict = "ship";
 	await review();
-	check("git push");
-	check("git push origin work:release");
+	check(first);
+	check(`timeout 60 bash -c '${first}'`);
 	const linked = join(f.root, "linked");
 	local("worktree", "add", "--detach", linked, "work");
-	check("git push origin work:release", undefined, linked);
-	check("git push origin work:main", /stale review/);
-	check("git push origin work:untracked", /no unique merge-base/);
-	// The fixture simulates a pushed source branch, leaving both proposed target branches unchanged.
-	check("git push origin work"); // push.default=upstream also maps a branch-only refspec to release.
-	local("push", "-q", "origin", "work:work");
-	check("gh pr create", /stale review/);
-	check("gh pr create --base release --title 'Change' --body 'Reason'");
-	check("glab mr create --target-branch=release");
-	check("az repos pr create --source-branch work --target-branch refs/heads/release");
+	check("git push origin work:work", undefined, linked);
+	// The first push changes the upstream to origin/work, not the integration base.
+	local("push", "-qu", "origin", "work");
+	check("git push");
+	check("gh pr create");
+	check("gh pr create --base main --title 'Change' --body 'Reason'");
+	check("glab mr create --target-branch=main");
+	check("az repos pr create --source-branch work --target-branch refs/heads/main");
+	check("gh pr create --base release", /stale review.*refs\/remotes\/origin\/release/);
+	local("remote", "set-head", "origin", "--delete");
+	check("git push", /unknown integration branch/);
+	local("config", "branch.work.sidecarReviewBase", "origin/release");
+	check("git push", /stale review.*origin\/release/);
+	await review("origin/release");
+	check("git push");
+	// The branch override wins even over the explicit PR base.
+	check("gh pr create --base main");
+	local("config", "--unset", "branch.work.sidecarReviewBase");
+	local("branch", "--set-upstream-to=origin/release");
+	check("git push origin work");
+	check("gh pr create --base main");
+	local("branch", "--set-upstream-to=origin/work");
+	local("remote", "set-head", "origin", "main");
 	local("commit", "--allow-empty", "-qm", "Different commit, identical tree");
 	check("git push");
-	check("az repos pr create --target-branch release", /does not match origin\/work/);
+	check("az repos pr create --target-branch main", /does not match origin\/work/);
 	// Whitespace alone changes the exact tree even when stable patch IDs agree.
 	writeFileSync(join(repo, "code.txt"), "  change\n");
 	local("commit", "-qam", "Changed exact tree");
 	check("git push", /stale review/);
+	await review();
+	check("git push");
+	local("push", "-q");
+	check("gh pr create --base main");
 
-	// The same tree/base had approval, but a newer completed co-op review has a blocker.
+	// A blocking outcome in a newer co-op review counts even before the other reviewer finishes.
 	local("reset", "--hard", "origin/work");
 	const state = f.env.SIDECAR_STATE_DIR;
 	const { file, record } = reviews(state, repoKey)[0];
 	const coop = join(recordDir(), "coop.json");
 	writeFileSync(coop, JSON.stringify({ ...record, slots: ["p", "c"], created: Date.now() }));
-	check("git push"); // An unfinished review does not supersede a completed one.
+	check("git push"); // An unfinished review with no blockers does not supersede a completed one.
 	const outcome = (slot: string, agent: string, text: string) => new Promise<void>((resolve, reject) => {
 		const child = spawn(process.execPath, ["--input-type=module", "-e", `import { recordOutcome } from ${JSON.stringify(records)};
 			const [file, slot, agent, text] = process.argv.slice(1);
@@ -123,6 +152,10 @@ test("the Claude hook and Pi Bash tool guard require the same exact approval", {
 		child.on("error", reject);
 		child.on("exit", (code) => code === 0 ? resolve() : reject(new Error(`outcome writer exited ${code}`)));
 	});
+	await outcome("p", "pi", "Verdict: rethink");
+	check("git push", /p reported rethink/);
+	await outcome("p", "pi", "Missing verdict line");
+	check("git push", /p reported no valid Verdict line/);
 	await Promise.all([outcome("p", "pi", "Verdict: fix-first"), outcome("c", "claude", "Verdict: ship")]);
 	assert.equal(reviewOutcomes(coop, { ...record, slots: ["p", "c"] }).size, 2);
 	assert.equal(reviewOutcomes(file, record).size, 1);

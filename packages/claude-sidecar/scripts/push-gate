@@ -5,7 +5,7 @@
 source "${BASH_SOURCE[0]%/*}/sweep-trigger"
 schedule_sweep "${BASH_SOURCE[0]%/*}/sidecar"
 IFS= read -r -d '' input || true
-# Raw hook JSON: forward Unicode escapes and plausible, directly spelled publish commands.
-[[ $input =~ git.*push|gh.*pr.*create|glab.*mr.*create|az.*repos.*pr.*create || $input == *'\u'* ]] || exit 0
+# Raw hook JSON: forward Unicode escapes, eval/dynamic commands, and plausible publish commands.
+[[ $input =~ git.*push|gh.*pr.*create|glab.*mr.*create|az.*repos.*pr.*create|eval || $input == *'\u'* || $input == *'$'* || $input == *'`'* ]] || exit 0
 # Gate checks use local Git and disk state; no Herdr connection or runner launch is needed.
 exec node --disable-warning=ExperimentalWarning "${BASH_SOURCE[0]%/*}/../src/cli.ts" push-gate <<<"$input"

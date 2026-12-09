@@ -7,11 +7,23 @@ import { logOverride, reviewOutcomes, reviewRepo, reviews } from "./review-recor
 interface Word { text: string; plain: boolean }
 interface Publish {
 	dir: string;
-	kind: "git" | "gh" | "glab" | "az";
+	kind: "git" | "gh" | "glab" | "az" | "unknown";
 	args: Word[];
+	wrapped: boolean;
 	skip?: Word;
 	ambiguous: boolean;
 }
+
+// Options that take a separate argument; other options are single words (including --option=value).
+const WRAPPERS: Record<string, RegExp> = {
+	timeout: /^(?:-k|-s|--kill-after|--signal)$/,
+	nice: /^(?:-n|--adjustment)$/,
+	ionice: /^(?:-[cn]|--class|--classdata)$/,
+	nohup: /^$/,
+	exec: /^-a$/,
+	stdbuf: /^(?:-[ioe]|--input|--output|--error)$/,
+	time: /^-f$|^--(?:format|output)$|^-o$/,
+};
 
 /**
  * The directory each publishing command in a shell command line runs in: `git [global options] push`, `gh pr create`,
@@ -19,7 +31,7 @@ interface Publish {
  * `cd DIR`/`git -C DIR` are followed. An unresolved directory retains the previous repo but marks the target ambiguous.
  * This is a command scanner, not a Bash interpreter; heredocs and shell state are not modeled.
  */
-export function publications(command: string, start: string, home: string): Publish[] {
+export function publications(command: string, start: string, home: string, depth = 0): Publish[] {
 	const items: Array<Word[] | "(" | ")"> = [];
 	let words: Word[] = [];
 	let word = "", has = false, raw = false, quote = "";
@@ -53,14 +65,44 @@ export function publications(command: string, start: string, home: string): Publ
 	for (const item of items) {
 		if (item === "(") { stack.push({ dir, uncertain }); continue; }
 		if (item === ")") { if (stack.length) ({ dir, uncertain } = stack.pop()!); continue; }
-		let words = item, skip: Word | undefined, ambiguous = uncertain;
-		while (words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0].text) || ["env", "command", "builtin"].includes(words[0].text))) {
-			const { text, plain } = words[0];
-			if (text.startsWith("SIDECAR_REVIEW_SKIP=")) skip = { text: text.slice("SIDECAR_REVIEW_SKIP=".length), plain };
-			if (/^(GIT_|GH_REPO=|GLAB_|AZURE_DEVOPS_)/.test(text)) ambiguous = true;
-			words = words.slice(1);
+		let i = 0, skip: Word | undefined, ambiguous = uncertain, wrapped = false;
+		for (; i < item.length; i++) {
+			const { text, plain } = item[i], name = basename(text);
+			if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(text)) {
+				if (text.startsWith("SIDECAR_REVIEW_SKIP=")) skip = { text: text.slice("SIDECAR_REVIEW_SKIP=".length), plain };
+				if (/^(GIT_|GH_REPO=|GLAB_|AZURE_DEVOPS_)/.test(text)) ambiguous = true;
+				continue;
+			}
+			if (["env", "command", "builtin"].includes(name)) continue;
+			const takesValue = Object.hasOwn(WRAPPERS, name) && WRAPPERS[name];
+			if (!takesValue) break;
+			wrapped = true;
+			while (item[i + 1]?.text.startsWith("-")) {
+				const option = item[++i].text;
+				if (option === "--") break;
+				if (takesValue.test(option)) i++;
+			}
+			if (name === "timeout") i++; // duration
 		}
-		const name = basename(words[0]?.text ?? ""), rest = words.slice(1);
+		const name = basename(item[i]?.text ?? ""), rest = item.slice(i + 1);
+		const emit = (kind: Publish["kind"], args: Word[], target = dir) => found.push({ dir: target, kind, args, skip, ambiguous, wrapped });
+		if (name === "sh" || name === "bash") {
+			const flag = rest.findIndex(({ text }) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(text));
+			if (flag < 0) continue; // Script files are outside the preflight.
+			const script = rest[flag + 1];
+			if (script?.plain && depth < 8 && rest.slice(0, flag).every(({ text, plain }) => plain && text.startsWith("-"))) {
+				for (const nested of publications(script.text, dir, home, depth + 1)) found.push({ ...nested, skip: nested.skip ?? skip, ambiguous: nested.ambiguous || ambiguous, wrapped: true });
+				continue;
+			}
+			wrapped = ambiguous = true;
+			emit("unknown", []);
+			continue;
+		}
+		if (name === "eval" || (item[i] && !item[i].plain)) {
+			wrapped = ambiguous = true;
+			emit("unknown", []);
+			continue;
+		}
 		if (name === "cd" || name === "pushd") {
 			let i = 0;
 			while (i < rest.length && /^-(?:-|[LPe@]+)$/.test(rest[i].text)) { if (rest[i++].text === "--") break; }
@@ -79,19 +121,19 @@ export function publications(command: string, start: string, home: string): Publ
 					if (["-c", "--git-dir", "--work-tree", "--namespace", "--config-env"].includes(flag)) i++;
 				}
 			}
-			if (rest[i]?.text === "push") found.push({ dir: target, kind: "git", args: rest.slice(i + 1), skip, ambiguous });
+			if (rest[i]?.text === "push") emit("git", rest.slice(i + 1), target);
 		} else if (name === "gh" && rest[0]?.text === "pr" && rest[1]?.text === "create") {
-			found.push({ dir, kind: "gh", args: rest.slice(2), skip, ambiguous });
+			emit("gh", rest.slice(2));
 		} else if (/^glab(-bot)?$/.test(name) && rest[0]?.text === "mr" && rest[1]?.text === "create") {
-			found.push({ dir, kind: "glab", args: rest.slice(2), skip, ambiguous });
+			emit("glab", rest.slice(2));
 		} else if (name === "az" && rest[0]?.text === "repos" && rest[1]?.text === "pr" && rest[2]?.text === "create") {
-			found.push({ dir, kind: "az", args: rest.slice(3), skip, ambiguous });
+			emit("az", rest.slice(3));
 		}
 	}
 	return found;
 }
 
-interface Comparison { base: string; tree: string; destination: string }
+interface Comparison { integration: string; base: string; tree: string; destination: string }
 export interface GateContext {
 	dir: string;
 	home: string;
@@ -101,7 +143,7 @@ export interface GateContext {
 }
 type Config = Map<string, Array<string | null>>;
 
-const CONFIG_KEYS = "^(sidecar\\.reviewgate|remote\\..*\\.(url|pushurl|fetch|push|mirror)|remote\\.pushdefault|push\\.(default|followtags)|branch\\..*\\.(remote|pushremote|merge|gh-merge-base)|url\\..*\\.pushinsteadof)$";
+const CONFIG_KEYS = "^(sidecar\\.reviewgate|remote\\..*\\.(url|pushurl|fetch|push|mirror)|remote\\.pushdefault|push\\.(default|followtags)|branch\\..*\\.(remote|pushremote|merge|gh-merge-base|sidecarreviewbase)|url\\..*\\.pushinsteadof)$";
 const gitBool = (value: string | null | undefined) => value === null || /^(true|yes|on|[+-]?0*[1-9][0-9]*)$/i.test(value ?? "");
 const last = (config: Config, key: string) => config.get(key)?.at(-1);
 const branchName = (name: string) => name.replace(/^refs\/heads\//, "");
@@ -120,7 +162,7 @@ function publishConfig(cwd: string): Config {
 	return config;
 }
 
-const PR_FLAGS: Record<Exclude<Publish["kind"], "git">, { base: string[]; source: string[]; switches: string[]; values: string[] }> = {
+const PR_FLAGS: Record<Exclude<Publish["kind"], "git" | "unknown">, { base: string[]; source: string[]; switches: string[]; values: string[] }> = {
 	gh: { base: ["--base", "-B"], source: ["--head", "-H"], switches: ["--draft", "-d", "--fill", "-f", "--fill-first", "--fill-verbose", "--no-maintainer-edit"], values: ["--title", "-t", "--body", "-b", "--body-file", "-F", "--assignee", "-a", "--label", "-l", "--milestone", "-m", "--project", "-p", "--reviewer", "-r"] },
 	glab: { base: ["--target-branch", "-b"], source: ["--source-branch", "-s"], switches: ["--draft", "--fill", "--yes", "-y", "--remove-source-branch", "--squash-before-merge"], values: ["--title", "-t", "--description", "-d", "--assignee", "-a", "--label", "-l", "--milestone", "-m", "--reviewer"] },
 	az: { base: ["--target-branch", "-t"], source: ["--source-branch", "-s"], switches: [], values: ["--title", "--description", "-d", "--draft", "--delete-source-branch", "--squash", "--auto-complete", "--output", "-o"] },
@@ -129,7 +171,7 @@ const PR_FLAGS: Record<Exclude<Publish["kind"], "git">, { base: string[]; source
 function comparison(publish: Publish, config: Config): Comparison {
 	const { dir, kind } = publish;
 	const refuse = (why: string): never => { throw new Error(`ambiguous publish target: ${why}`); };
-	if (publish.ambiguous) refuse("use a literal directory and no repository-changing shell or Git options");
+	if (publish.ambiguous || kind === "unknown") return refuse("use a literal command and directory, with no repository-changing shell or Git options");
 	const args = publish.args.map(({ text }) => text);
 	const current = () => gitText(dir, ["symbolic-ref", "--quiet", "--short", "HEAD"]) || refuse("HEAD is detached; name the source branch");
 	let source: string | undefined, target: string | undefined, remote: string | undefined;
@@ -186,55 +228,67 @@ function comparison(publish: Publish, config: Config): Comparison {
 		const remotes = [...config.keys()].flatMap((key) => /^remote\.(.*)\.url$/.exec(key)?.[1] ?? []);
 		if (remotes.length !== 1) refuse("the PR/MR repository is not unambiguous (the checkout must have one remote)");
 		remote = remotes[0];
-		if (!target) {
-			if (kind === "gh" && last(config, `branch.${branchName(source)}.gh-merge-base`)) refuse("pass --base explicitly instead of using gh-merge-base configuration");
-			const ref = gitText(dir, ["symbolic-ref", "--quiet", `refs/remotes/${remote}/HEAD`]);
-			const prefix = `refs/remotes/${remote}/`;
-			target = ref?.startsWith(prefix) ? ref.slice(prefix.length) : refuse(`unknown default branch for ${remote}; pass the target branch explicitly`);
-		}
+		if (!target && kind === "gh" && last(config, `branch.${branchName(source)}.gh-merge-base`)) refuse("pass --base explicitly instead of using gh-merge-base configuration");
 	}
 	const url = config.get(`remote.${remote}.url`), pushUrl = config.get(`remote.${remote}.pushurl`);
 	if (url?.length !== 1 || (kind === "git" && pushUrl && (pushUrl.length !== 1 || pushUrl[0] !== url[0]))) refuse("use one named remote whose tracking refs describe the publish destination");
 	if (kind === "git" && !pushUrl && [...config].some(([key, prefixes]) => key.startsWith("url.") && key.endsWith(".pushinsteadof") && prefixes.some((prefix) => prefix !== null && url?.[0]?.startsWith(prefix)))) refuse("pushInsteadOf redirects this remote; its tracking refs do not identify the push destination");
-	if (!source || !target || !branchRef(source) || !branchRef(target)) return refuse("invalid source or target branch");
-	const name = branchName(target);
-	const destination = `${remote}/${name}`, tracking = `refs/remotes/${destination}`;
-	const fetch = config.get(`remote.${remote}.fetch`) ?? [];
-	const wildcard = `refs/heads/*:refs/remotes/${remote}/*`, mapping = fetch[0]?.replace(/^\+/, "");
-	if (fetch.length !== 1 || (mapping !== wildcard && mapping !== `refs/heads/${name}:${tracking}`)) refuse(`cannot map ${destination} to a unique remote-tracking ref`);
-	const local = kind === "git" && source === "HEAD" ? "HEAD" : `refs/heads/${branchName(source)}`;
-	const sourceCommit = gitText(dir, ["rev-parse", "--verify", "--quiet", `${local}^{commit}`]) || refuse(`local source ${source} does not exist`);
-	if (kind !== "git") {
-		const head = branchName(source), remoteHead = `refs/remotes/${remote}/${head}`;
-		if ((mapping !== wildcard && mapping !== `refs/heads/${head}:${remoteHead}`)
-			|| gitText(dir, ["rev-parse", "--verify", "--quiet", `${remoteHead}^{commit}`]) !== sourceCommit) {
-			refuse(`the local source does not match ${remote}/${head}; push or fetch the reviewed source first`);
+	if (!source || !branchRef(source) || (target && !branchRef(target))) return refuse("invalid source or target branch");
+	const prefix = `refs/remotes/${remote}/`;
+	const head = kind === "git" && source === "HEAD" ? gitText(dir, ["symbolic-ref", "--quiet", "--short", "HEAD"]) : branchName(source);
+	const sourceCommit = gitText(dir, ["rev-parse", "--verify", "--quiet", `${head ? `refs/heads/${head}` : "HEAD"}^{commit}`]) || refuse(`local source ${source} does not exist`);
+	const tracking = (name: string) => {
+		const fetch = config.get(`remote.${remote}.fetch`);
+		if (fetch?.length !== 1 || ![`refs/heads/*:${prefix}*`, `refs/heads/${name}:${prefix}${name}`].includes(fetch[0]?.replace(/^\+/, "") ?? "")) refuse(`cannot map ${remote}/${name} to a unique remote-tracking ref`);
+		return `${prefix}${name}`;
+	};
+	const defaultBranch = () => {
+		const ref = gitText(dir, ["symbolic-ref", "--quiet", `${prefix}HEAD`]);
+		return ref?.startsWith(prefix) && branchRef(ref.slice(prefix.length)) ? ref.slice(prefix.length) : refuse(`unknown integration branch for ${remote}; set branch.<name>.sidecarReviewBase or fetch the remote's default branch`);
+	};
+	if (kind !== "git" && gitText(dir, ["rev-parse", "--verify", "--quiet", `${tracking(head!)}^{commit}`]) !== sourceCommit) {
+		refuse(`the local source does not match ${remote}/${head}; push or fetch the reviewed source first`);
+	}
+	const name = target ? branchName(target) : defaultBranch();
+	const destination = `${remote}/${name}`;
+	const branch = `branch.${head}.`;
+	let integration = head ? last(config, `${branch}sidecarreviewbase`) : undefined;
+	if (integration !== undefined) {
+		if (!integration || integration.startsWith("-") || /[\s~^:?*\[\]\\]|@\{/.test(integration)) return refuse(`invalid ${branch}sidecarReviewBase; use a literal Git ref`);
+		integration = gitText(dir, ["rev-parse", "--symbolic-full-name", "--verify", "--quiet", "--end-of-options", integration]) || refuse(`cannot resolve ${branch}sidecarReviewBase to one Git ref`);
+	} else if (head) {
+		const merges = config.get(`${branch}merge`), upstream = last(config, `${branch}remote`);
+		if (merges && (merges.length !== 1 || !merges[0]?.startsWith("refs/heads/") || !upstream)) refuse(`no unique upstream for ${head}; set ${branch}sidecarReviewBase`);
+		if (merges && (upstream !== remote || merges[0] !== `refs/heads/${head}`)) {
+			integration = gitText(dir, ["rev-parse", "--symbolic-full-name", "--verify", "--quiet", `${head}@{upstream}`]) || refuse(`cannot resolve the upstream for ${head}; fetch it or set ${branch}sidecarReviewBase`);
 		}
 	}
-	const base = gitText(dir, ["merge-base", "--all", tracking, sourceCommit]);
-	if (!base || base.includes("\n")) return refuse(`${destination} has no unique merge-base with ${source}; fetch the destination or name the intended branch`);
+	integration ??= tracking(kind === "git" ? defaultBranch() : name);
+	const commit = gitText(dir, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${integration}^{commit}`]);
+	const base = commit && gitText(dir, ["merge-base", "--all", commit, sourceCommit]);
+	if (!base || base.includes("\n")) return refuse(`${integration} has no unique merge-base with ${source}; fetch the integration branch or set ${branch}sidecarReviewBase`);
 	const tree = gitText(dir, ["rev-parse", "--verify", `${sourceCommit}^{tree}`]) || refuse(`cannot resolve the tree for ${source}`);
-	return { base, tree, destination };
+	return { integration, base, tree, destination };
 }
 
 /** Why a supported publish should be denied, or undefined when preflight passes. */
 export function gateCheck(command: string, env: GateContext): string | undefined {
 	// No processes or filesystem reads for ordinary commands.
-	if (!command.includes("push") && !command.includes("create") && !/["'\\]/.test(command)) return undefined;
+	if (!/push|create|eval|["'\\$`]/.test(command)) return undefined;
 	const reasons: string[] = [];
 	for (const publish of publications(command, env.cwd, env.home)) {
 		const { dir, skip } = publish;
-		if (skip && (!skip.plain || !skip.text.trim())) { reasons.push("SIDECAR_REVIEW_SKIP needs a literal, non-empty reason"); continue; }
 		const repo = reviewRepo(dir);
 		if (!repo) continue;
 		try {
 			const config = publishConfig(dir);
 			const optedIn = gitBool(last(config, "sidecar.reviewgate"));
-			if (!optedIn && !skip) {
-				const stale = env.freshness?.(dir, repo);
+			if (!optedIn) {
+				const stale = !skip && !publish.wrapped && env.freshness?.(dir, repo);
 				if (stale) reasons.push(stale);
 				continue;
 			}
+			if (skip && (!skip.plain || !skip.text.trim())) { reasons.push("SIDECAR_REVIEW_SKIP needs a literal, non-empty reason"); continue; }
 			let outgoing: Comparison;
 			try { outgoing = comparison(publish, config); }
 			catch (error) {
@@ -245,21 +299,20 @@ export function gateCheck(command: string, env: GateContext): string | undefined
 			const all = reviews(env.dir, repo);
 			const matches = all.filter(({ record }) => record.base === outgoing.base && record.tree === outgoing.tree);
 			if (skip) { logOverride(env.dir, repo, matches[0]?.file, { kind: publish.kind, dir, reason: skip.text, ...outgoing }); continue; }
-			let completed: ReturnType<typeof reviewOutcomes> | undefined;
+			const base = `base ${outgoing.base} from ${outgoing.integration}, tree ${outgoing.tree}`;
+			let decided = false;
 			for (const { file, record } of matches) {
 				const outcomes = reviewOutcomes(file, record);
-				if (record.slots.every((slot) => outcomes.has(slot))) { completed = outcomes; break; }
+				const blockers = [...outcomes.values()].filter(({ verdict }) => verdict !== "ship");
+				for (const { slot, verdict, report } of blockers) reasons.push(`${outgoing.destination}: ${slot} reported ${verdict ?? "no valid Verdict line"} (${base}); see ${report}`);
+				if (blockers.length || record.slots.every((slot) => outcomes.has(slot))) { decided = true; break; }
 			}
-			if (!completed) {
+			if (!decided) {
 				const why = matches.length ? "review pending" : all.length ? "stale review: no review matches the exact base and target tree" : "no review recorded";
-				reasons.push(`${outgoing.destination}: ${why} (base ${outgoing.base}, tree ${outgoing.tree})`);
-				continue;
-			}
-			for (const { slot, verdict, report } of completed.values()) {
-				if (verdict !== "ship") reasons.push(`${outgoing.destination}: ${slot} reported ${verdict ?? "no valid Verdict line"}; see ${report}`);
+				reasons.push(`${outgoing.destination}: ${why} (${base})`);
 			}
 		} catch (error) { reasons.push(`${dir}: ${error instanceof Error ? error.message : String(error)}`); }
 	}
 	if (!reasons.length) return undefined;
-	return `Sidecar review gate: ${reasons.join("; ")}. Review the full branch delta with \`sidecar diff <base>\` (or \`sidecar coop-review <base>\`) and get a ship verdict from every required reviewer. If an override is authorized, set SIDECAR_REVIEW_SKIP=<reason> and tell the user.`;
+	return `Sidecar review gate: ${reasons.join("; ")}. Review the full branch delta against the integration branch with \`sidecar diff <base>\` (or \`sidecar coop-review <base>\`) and get a ship verdict from every required reviewer. If an override is authorized, set SIDECAR_REVIEW_SKIP=<reason> and tell the user.`;
 }

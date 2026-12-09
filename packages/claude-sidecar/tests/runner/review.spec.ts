@@ -77,7 +77,7 @@ test("diff reviews the working tree and records what it covered; unreviewed and 
 		assert.equal(decision.permissionDecision, "deny", command);
 		assert.match(decision.permissionDecisionReason, /late\.txt/);
 	}
-	for (const command of ["git status", "git log --grep push", "SIDECAR_REVIEW_SKIP=tickets git push", 'echo "Use git push after review"', `git -C ${f.root} push`, `(cd "${f.root}" && git push)`]) {
+	for (const command of ["git status", "git log --grep push", "SIDECAR_REVIEW_SKIP=tickets git push", "SIDECAR_REVIEW_SKIP= git push", 'SIDECAR_REVIEW_SKIP="$WHY" git push', "timeout 60 git push", 'echo "Use git push after review"', `git -C ${f.root} push`, `(cd "${f.root}" && git push)`]) {
 		assert.equal((await f.runWith({ cwd: repo, stdin: hook(command, repo) }, "push-gate")).stdout, "", command);
 	}
 	const outside = await f.runWith({ cwd: repo, stdin: hook("git push", repo), env: { HERDR_ENV: undefined, HERDR_PANE_ID: undefined } }, "push-gate");

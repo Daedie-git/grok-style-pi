@@ -1,23 +1,64 @@
-// Best-effort publish preflight: check the current branch in the tool's working directory, not shell refspecs.
+// Best-effort publish preflight: accept only the reviewed HEAD of the resolved checkout.
+import { homedir } from "node:os";
+import { publishDirs, type Publication } from "./publish-dirs.ts";
 import { gitText } from "./review-git.ts";
 import { logOverride, reviewOutcomes, reviewRepo, reviews } from "./review-record.ts";
 
 export interface GateContext {
 	dir: string;
 	cwd: string;
+	home?: string;
 	/** Compatibility check for clients that previously kept per-session freshness records. */
-	freshness?(command: string): string | undefined;
+	freshness?(cwd: string, repo: string): string | undefined;
 }
 
-// Keep a quoted skip reason together, even if it contains a shell separator. The rest is just keyword matching.
-const SEGMENT = /(?:SIDECAR_REVIEW_SKIP=(?:'[^']*'|"[^"]*")|[^;\n&|])+/g;
-const SKIP = /^\s*(?:env\s+)?SIDECAR_REVIEW_SKIP=(?:'([^']*)'|"([^"]*)"|([^\s'"]*))(?=\s|$)/;
+const HEADS = "refs/heads/";
+const PUSH_OPTIONS = /^(?:-[uvfq]+|--(?:set-upstream|force|force-with-lease(?:=.*)?|force-if-includes|follow-tags|quiet|verbose|porcelain|atomic|no-atomic|no-verify|dry-run|progress))$/;
+const PR_SOURCE = /^--(?:head|source-branch)(?:=|$)/;
+const PR_VALUES = /^(?:--(?:base|target-branch|title|body|body-file|description|assignee|label|milestone|project|reviewer|output)|-[BtbFalmpro]|-d)$/;
 
-function comparison(cwd: string) {
+function assertHeadOnly({ kind, args, dir }: Publication, branch: string): void {
+	const name = branch.slice(HEADS.length);
+	const refuse = (why: string): never => { throw new Error(`${why}; the review gate covers only HEAD (${name})`); };
+	if (kind === "git") {
+		const positional: string[] = [];
+		let options = true;
+		for (const { text, plain } of args) {
+			if (!plain) refuse("dynamic Git push arguments are refused");
+			if (options && text === "--") { options = false; continue; }
+			if (options && text.startsWith("-")) {
+				if (!PUSH_OPTIONS.test(text)) refuse(`Git push option ${text.split("=")[0]} is refused`);
+			} else positional.push(text);
+		}
+		if (positional.length > 2) refuse("more than one Git push refspec is refused");
+		const refspec = positional[1];
+		if (refspec !== undefined) {
+			const [source, destination, ...extra] = refspec.replace(/^\+/, "").split(":");
+			if (!["HEAD", name, branch].includes(source) || destination === "" || extra.length) refuse(`Git push refspec ${refspec || "(empty)"} is not a single HEAD refspec`);
+		}
+		const configured = gitText(dir, ["config", "--get-regexp", "^(push\\.default|remote\\..*\\.(mirror|push))$"]) ?? "";
+		if (configured.split("\n").some((line) => /^remote\..*\.mirror(?:\s|$)/.test(line) && !/\s(?:false|no|off|0)$/i.test(line))) refuse("Git remote mirror configuration is refused");
+		if (refspec === undefined && /^(?:push\.default[ \t]+matching|remote\..*\.push(?:[ \t]|$))/m.test(configured)) refuse("configured push refspecs or push.default=matching need an explicit HEAD refspec");
+		return;
+	}
+	let seen = false;
+	for (let i = 0; i < args.length; i++) {
+		const { text, plain } = args[i];
+		if (!plain) refuse("dynamic PR/MR options are refused");
+		if (PR_SOURCE.test(text) || text.startsWith(kind === "gh" ? "-H" : "-s")) {
+			const equal = text.indexOf("=");
+			const source = equal >= 0 ? text.slice(equal + 1) : text.startsWith("--") || text.length === 2 ? args[++i]?.text : text.slice(2);
+			if (seen) refuse("more than one PR/MR source option is refused");
+			if (!source || ![name, branch].includes(source) || !args[i]?.plain) refuse(`PR/MR source ${source || "(missing)"} is not the current branch`);
+			seen = true;
+		} else if (PR_VALUES.test(text) && (text !== "-d" || kind !== "gh")) i++;
+		else if (/^-[^-].+/.test(text)) refuse(`combined PR/MR option ${text} is refused`);
+	}
+}
+
+function comparison(cwd: string, branch: string) {
 	const text = (...args: string[]) => gitText(cwd, args);
-	const branch = text("symbolic-ref", "--quiet", "HEAD");
-	if (!branch?.startsWith("refs/heads/")) throw new Error("switch to a branch before publishing");
-	const key = `branch.${branch.slice("refs/heads/".length)}.sidecarReviewBase`;
+	const key = `branch.${branch.slice(HEADS.length)}.sidecarReviewBase`;
 	const configured = text("config", "--get", key);
 	const upstream = configured === undefined ? text("for-each-ref", "--format=%(upstream:remotename)", branch) : undefined;
 	const integration = configured ?? `refs/remotes/${upstream && upstream !== "." ? upstream : "origin"}/HEAD`;
@@ -27,9 +68,6 @@ function comparison(cwd: string) {
 	if (!head || !tip || ref === branch || tip === head) throw new Error(`cannot review HEAD against ${integration || "an empty integration ref"}; set ${key} to the intended integration branch (not HEAD or the current branch)`);
 	const base = text("merge-base", "--all", tip, head);
 	if (!base || base.includes("\n")) throw new Error(`no unique merge-base with ${integration}; set ${key} to the intended integration branch`);
-	const status = text("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none");
-	if (status === undefined) throw new Error("could not check working tree cleanliness");
-	if (status) throw new Error("working tree is not clean; commit or stash first");
 	const tree = text("rev-parse", "--verify", `${head}^{tree}`);
 	if (!tree) throw new Error("cannot resolve the tree for HEAD");
 	return { integration, base, tree };
@@ -37,51 +75,53 @@ function comparison(cwd: string) {
 
 /** Why a supported publish should be denied, or undefined when preflight passes. */
 export function gateCheck(command: string, env: GateContext): string | undefined {
-	if (!/push|create|\\/.test(command)) return undefined;
-	const publications = (command.replace(/\\\r?\n/g, "").match(SEGMENT) ?? []).flatMap((segment) => {
-		const skip = SKIP.exec(segment);
-		const words: string[] = segment.slice(skip?.[0].length ?? 0).match(/[\w-]+/g) ?? [];
-		const git = words.indexOf("git");
-		const push = git >= 0 && words.some((word, i) => i > git && word === "push" && words[i - 1] !== "stash");
-		if (!push && !/(?:^| )(?:gh pr create|glab mr create|az repos pr create)(?= |$)/.test(words.join(" "))) return [];
-		return [{ mirror: push && words.includes("--mirror"), skip }];
-	});
-	if (!publications.length && !(env.freshness && /\bglab-bot\s+mr\s+create\b/.test(command))) return undefined;
-	const { cwd, dir } = env;
-	const repo = reviewRepo(cwd);
-	if (!repo || gitText(cwd, ["config", "--type=bool", "--get", "sidecar.reviewGate"]) !== "true") return env.freshness?.(command);
+	if (!/push|create|["'\\]/.test(command)) return undefined;
+	const deny = (why: string) => `Sidecar review gate: ${why}. Review the full HEAD delta against the integration branch with \`sidecar diff <base>\` (or \`sidecar coop-review <base>\`) and get a ship verdict from every required reviewer. If a review override is authorized, set SIDECAR_REVIEW_SKIP=<reason> and tell the user.`;
+	const publications = publishDirs(command, env.cwd, env.home ?? homedir());
 	if (!publications.length) return undefined;
-
-	const deny = (why: string) => `Sidecar review gate: ${why}. Review the full HEAD delta against the integration branch with \`sidecar diff <base>\` (or \`sidecar coop-review <base>\`) and get a ship verdict from every required reviewer. If an override is authorized, set SIDECAR_REVIEW_SKIP=<reason> and tell the user.`;
-	if (publications.some(({ mirror }) => mirror)) return "Sidecar review gate: --mirror pushes every ref; publish the reviewed branch instead.";
-	const reasons: string[] = [];
-	for (const { skip } of publications) {
-		if (!skip) continue;
-		const reason = skip[1] ?? skip[2] ?? skip[3];
-		if (!reason?.trim() || (skip[1] === undefined && /[$`]/.test(reason))) return deny("SIDECAR_REVIEW_SKIP needs a literal, non-empty reason");
-		reasons.push(reason);
+	const gitEnvironment = Object.fromEntries(Object.keys(process.env).filter((key) => /^(?:GIT_DIR|GIT_WORK_TREE|GIT_NAMESPACE|GIT_CONFIG(?:_\w+)?)$/.test(key)).map((key) => [key, undefined]));
+	for (const publish of publications) {
+		const { dir: cwd, skip } = publish;
+		try {
+			if (gitText(cwd, ["config", "--type=bool", "--get", "sidecar.reviewGate"], gitEnvironment) !== "true") {
+				if (publish.legacy && !skip && env.freshness) {
+					const repo = reviewRepo(cwd), stale = repo && env.freshness(cwd, repo);
+					if (stale) return deny(stale);
+				}
+				continue;
+			}
+			const repo = reviewRepo(cwd, gitEnvironment);
+			if (!repo) continue;
+			if (publish.problem) return deny(`${cwd}: ${publish.problem}; the publication must resolve to HEAD`);
+			if (Object.keys(gitEnvironment).length) return deny(`${cwd}: ${Object.keys(gitEnvironment).join(", ")} overrides Git's repository or configuration`);
+			const branch = gitText(cwd, ["symbolic-ref", "--quiet", "HEAD"]);
+			if (!branch?.startsWith(HEADS)) return deny(`${cwd}: switch to a branch before publishing`);
+			assertHeadOnly(publish, branch);
+			const reason = skip?.text.trim();
+			if (skip && (!skip.plain || !reason)) return deny("SIDECAR_REVIEW_SKIP needs a literal, non-empty reason");
+			let outgoing: ReturnType<typeof comparison>;
+			try { outgoing = comparison(cwd, branch); }
+			catch (error) {
+				if (!reason) throw error;
+				logOverride(env.dir, repo, undefined, { cwd, reason, unresolved: String(error) });
+				continue;
+			}
+			const all = reviews(env.dir, repo);
+			const matches = all.filter(({ record }) => record.base === outgoing.base && record.tree === outgoing.tree);
+			if (reason) { logOverride(env.dir, repo, matches[0]?.file, { cwd, reason, ...outgoing }); continue; }
+			const base = `base ${outgoing.base} from ${outgoing.integration}, tree ${outgoing.tree}`;
+			let complete = false;
+			for (const { file, record } of matches) {
+				const outcomes = reviewOutcomes(file, record);
+				const blockers = [...outcomes.values()].flatMap(({ slot, verdict, report }) => verdict === "ship" ? [] : [`${slot} reported ${verdict ?? "no valid Verdict line"}; see ${report}`]);
+				if (blockers.length) return deny(`${blockers.join("; ")} (${base})`);
+				if (record.slots.every((slot) => outcomes.has(slot))) { complete = true; break; }
+			}
+			if (!complete) {
+				const why = matches.length ? "review pending" : all.length ? "stale review: no review matches the exact base and target tree" : "no review recorded";
+				return deny(`${why} (${base})`);
+			}
+		} catch (error) { return deny(`${cwd}: ${error instanceof Error ? error.message : String(error)}`); }
 	}
-	const requireReview = reasons.length !== publications.length;
-	try {
-		let outgoing: ReturnType<typeof comparison>;
-		try { outgoing = comparison(cwd); }
-		catch (error) {
-			for (const reason of reasons) logOverride(dir, repo, undefined, { cwd, reason, unresolved: String(error) });
-			if (requireReview) throw error;
-			return undefined;
-		}
-		const all = reviews(dir, repo);
-		const matches = all.filter(({ record }) => record.base === outgoing.base && record.tree === outgoing.tree);
-		for (const reason of reasons) logOverride(dir, repo, matches[0]?.file, { cwd, reason, ...outgoing });
-		if (!requireReview) return undefined;
-		const base = `base ${outgoing.base} from ${outgoing.integration}, tree ${outgoing.tree}`;
-		for (const { file, record } of matches) {
-			const outcomes = reviewOutcomes(file, record);
-			const blockers = [...outcomes.values()].flatMap(({ slot, verdict, report }) => verdict === "ship" ? [] : [`${slot} reported ${verdict ?? "no valid Verdict line"}; see ${report}`]);
-			if (blockers.length) return deny(`${blockers.join("; ")} (${base})`);
-			if (record.slots.every((slot) => outcomes.has(slot))) return undefined;
-		}
-		const why = matches.length ? "review pending" : all.length ? "stale review: no review matches the exact base and target tree" : "no review recorded";
-		return deny(`${why} (${base})`);
-	} catch (error) { return deny(error instanceof Error ? error.message : String(error)); }
+	return undefined;
 }

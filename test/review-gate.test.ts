@@ -77,18 +77,27 @@ test("the Claude hook and Pi Bash tool guard require the same exact approval", {
 	check('SIDECAR_REVIEW_SKIP="$WHY" git push -u origin work');
 	check('eval "$COMMAND"');
 	check("timeout 60 git push -u origin work");
+	check("git push --mirror");
+	check("git push origin evil:main");
 	local("config", "sidecar.reviewGate", "true");
 	const first = "git push -u origin work";
 	const base = local("rev-parse", "origin/main");
 	check(first, new RegExp(`no review recorded.*base ${base} from refs/remotes/origin/HEAD`));
-	for (const command of [`timeout 60 ${first}`, `env -S "${first}"`, `sudo -E ${first}`, `bash -lc 'sh -c "${first}"'`,
-		'xargs -n1 git -C sub push origin < branches', 'xargs glab mr create', 'az repos pr create', 'gh pr create',
+	for (const command of [`timeout 60 ${first}`, `env -S "${first}"`, `env -S 'git' push`, `env -u GIT_DIR ${first}`, `sudo -E ${first}`, `bash -lc 'sh -c "${first}"'`, 'git pu""sh',
+		'az repos pr create', 'gh pr create',
 	]) check(command, /no review recorded/);
+	check(`git -C "${repo}" push`, /no review recorded/, f.root);
+	check(`cd "${repo}" && timeout 60 git push`, /no review recorded/, f.root);
+	check('git -C "$UNKNOWN" push', /publication directory is not literal/);
+	check('git -C "$UNKNOWN" push', undefined, f.root);
+	for (const command of ['xargs -n1 git -C sub push origin < branches', 'xargs glab mr create']) check(command, /xargs supplies publication arguments/);
+	check('eval "git push"', /dynamic command/);
 	for (const command of ['"$PWD/scripts/test.sh" --fast', 'bash -c "echo $HOME"', '$(npm bin)/tsc --noEmit', 'npm test 2>&1 | "$PAGER"',
 		'eval "$COMMAND"', 'git stash push', 'bash -c "git stash push -m $MSG"', 'git status; echo push',
+		'git commit --amend -m "Fix the push gate"', 'grep -rn "git push" src', 'git log --oneline --grep=push', 'rg "gh pr create" README.md',
 	]) check(command);
-	check("git push --mirror", /--mirror pushes every ref/);
-	check("SIDECAR_REVIEW_SKIP=authorized git push --mirror", /--mirror pushes every ref/);
+	check("git push --mirror", /--mirror is refused/);
+	check("SIDECAR_REVIEW_SKIP=authorized git push --mirror", /--mirror is refused/);
 	check("SIDECAR_REVIEW_SKIP= git push", /non-empty reason/);
 	check("SIDECAR_REVIEW_SKIP='  ' git push", /non-empty reason/);
 	check(`SIDECAR_REVIEW_SKIP='user approved version bump' ${first}`);
@@ -103,9 +112,26 @@ test("the Claude hook and Pi Bash tool guard require the same exact approval", {
 	await review();
 	check(first);
 	check(`timeout 60 bash -c '${first}'`);
+	local("branch", "evil", "origin/release");
+	check("git push --follow-tags origin +HEAD:release");
+	check("git -c color.ui=never push origin HEAD:main");
+	check("git push origin refs/heads/work:release");
+	check("gh pr create --head work --base main --title '--head evil'");
+	check("glab mr create --source-branch=work");
+	check("az repos pr create --source-branch refs/heads/work");
+	for (const command of ["git push origin evil:main", "git push origin evil", "git push origin :main", "git push origin work evil", "git push origin >log evil", "git push origin 2>&1 evil"]) check(command, /refspec.*refused|not a single HEAD refspec/);
+	for (const command of ["gh pr create --head evil --base main", "gh pr create -Hevil", "glab mr create --source-branch=evil", "az repos pr create -s evil"]) check(command, /source evil is not the current branch/);
+	for (const flag of ["--all", "--branches", "--tags", "--delete", "-d"]) check(`git push ${flag} origin work`, /option.*is refused/);
+	for (const command of ["git --git-dir=.git push", "git --work-tree . push", "GIT_DIR=.git git push", "GIT_WORK_TREE=. git push"]) check(command, /changes Git invocation|overrides the Git repository/);
+	check(`git -C "${repo}" push origin evil:main`, /not a single HEAD refspec/, f.root);
+	check(`cd "${repo}" && git push origin HEAD:main`, undefined, f.root);
+	local("config", "remote.origin.push", "evil:main");
+	check("git push", /configured push refspecs/);
+	check("git push origin HEAD:main");
+	local("config", "--unset", "remote.origin.push");
 	const linked = join(f.root, "linked");
 	local("worktree", "add", "-b", "linked-work", linked, "work");
-	check("git push origin work:work", undefined, linked);
+	check("git push origin HEAD:work", undefined, linked);
 	// The first push changes the upstream to origin/work, not the integration base.
 	local("push", "-qu", "origin", "work");
 	check("git push");
@@ -113,7 +139,7 @@ test("the Claude hook and Pi Bash tool guard require the same exact approval", {
 	check("gh pr create --base main --title 'Change' --body 'Reason'");
 	check("glab mr create --target-branch=main");
 	check("az repos pr create --source-branch work --target-branch refs/heads/main");
-	check("gh pr create --base release"); // The tool checks HEAD, not shell arguments.
+	check("gh pr create --base release"); // The target does not select the integration base.
 	local("config", "branch.work.sidecarReviewBase", "origin/release");
 	check("git push", /stale review.*origin\/release/);
 	await review("origin/release");
@@ -122,12 +148,12 @@ test("the Claude hook and Pi Bash tool guard require the same exact approval", {
 	local("commit", "--allow-empty", "-qm", "Different commit, identical tree");
 	check("git push");
 	writeFileSync(join(repo, "untracked.txt"), "untracked\n");
-	check("git push", /commit or stash first/);
+	check("git push");
 	rmSync(join(repo, "untracked.txt"));
 	writeFileSync(join(repo, "code.txt"), "  change\n");
-	check("git push", /commit or stash first/);
+	check("git push");
 	local("add", "code.txt");
-	check("git push", /commit or stash first/);
+	check("git push");
 	local("commit", "-qm", "Changed exact tree");
 	check("git push", /stale review/);
 	await review();

@@ -36,8 +36,8 @@ interface Outcome {
 }
 
 /** The common Git directory identifies a repository across linked worktrees. */
-export function reviewRepo(cwd: string): string | undefined {
-	return gitText(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+export function reviewRepo(cwd: string, env?: NodeJS.ProcessEnv): string | undefined {
+	return gitText(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"], env);
 }
 
 export function reviewStateDir(env: NodeJS.ProcessEnv = process.env): string {

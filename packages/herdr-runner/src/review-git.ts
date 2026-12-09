@@ -13,8 +13,8 @@ export function git(cwd: string, args: string[], options: { env?: NodeJS.Process
 }
 
 /** Trimmed stdout of a git command that must succeed, else undefined. */
-export function gitText(cwd: string, args: string[]): string | undefined {
-	const result = git(cwd, args);
+export function gitText(cwd: string, args: string[], env?: NodeJS.ProcessEnv): string | undefined {
+	const result = git(cwd, args, { env });
 	return result.ok ? result.stdout.toString().trim() : undefined;
 }
 

@@ -32,7 +32,7 @@ async function promote(issue: IssueRecord, local: boolean, yes: boolean): Promis
 		try {
 			let path = checkout;
 			let repo = issueRequest({ type: "repo.resolve", path });
-			if (repo.state === "unregistered") {
+			if (repo.state === "unregistered" || repo.state === "ambiguous") {
 				const main = mainWorktree(checkout);
 				if (main !== checkout && (!issue.mainCheckoutRoot || issue.mainCheckoutRoot === main)) {
 					path = main;

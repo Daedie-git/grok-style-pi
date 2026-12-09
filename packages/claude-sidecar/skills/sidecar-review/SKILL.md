@@ -72,6 +72,8 @@ Notes return in seconds and cost little; the reviews they inform are sharper for
 
 When asked to update a saved machine's sidecar tooling, run `sidecar sync-machine NAME`. This does not select or move a slot. It finds the machine's `grok-style-pi` checkout (which holds the plugin and the runner) through Pi settings/known locations, or the machine configuration's `tooling.grok-style-pi` path, and fast-forwards its current branch from `origin`. It must be clean and have no local-only/diverged commits; a refusal preserves that work. Exit 0 means synchronized; exit 1 means refusal/failure. It cannot transfer unpublished commits or install dependencies (run `npm install` there after a dependency change). A sidecar's pane closes after each report, so its next request starts a fresh Pi with the new resources.
 
+If the machine has `tooling.nix` set to an absolute checkout path, the same command fast-forwards it and maintains links from Claude's skills directory to its shared skills. It reports created, removed, and skipped links; collisions don't fail the sync.
+
 ## Pane lifecycle
 
 A pane closes once its request delivers a report, and when this Claude pane ends; the next request to the slot resumes the same conversation in a new pane, so keep using the slot for follow-ups. Panes with a pending question, a request that ended without a report, or user focus stay open. Pass `ask --keep` only when the user watches the pane; `sidecar [--slot N] keep|unkeep` changes the pin later. Clearing Claude keeps the slots: the new conversation takes them over.

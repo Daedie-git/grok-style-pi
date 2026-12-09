@@ -102,6 +102,8 @@ The prompt follows the shared protocol in place of the role file. `allow`/`deny`
 
 `sync-machine NAME` fast-forwards the machine's grok-style-pi checkout from `origin` by running `scripts/sync-machine.cjs` there over SSH. It refuses local changes, local-only or diverged commits, ambiguous checkouts and detached HEADs. `~/.config/claude-sidecar/machines.json` may set, per machine label or ID, `tooling.grok-style-pi` (the checkout), `home`, and `paths` (local-to-remote prefixes).
 
+Set `tooling.nix` to the absolute path of an existing nix checkout to fast-forward it under the same checks. Afterward the command links its `dotfiles/shared/agents/skills` into `$CLAUDE_CONFIG_DIR/skills` (or `~/.claude/skills`), reports collisions without overwriting them, and removes only dangling links to that shared skills directory.
+
 ## Safety
 
 Sidecars inspect by default but can edit, commit, push and write to GitLab/GitHub when asked. Pi runs with all its tools; Claude Code uses its configured permissions. Claude remains responsible for verifying findings.

@@ -3,8 +3,6 @@
 const fs = require('fs'), path = require('path'), os = require('os');
 const { execFileSync } = require('child_process');
 const options = JSON.parse(typeof args === 'undefined' ? process.argv[2] || '{}' : args[0]);
-// The plugin and the runner its sidecars need both live in grok-style-pi.
-const names = ['grok-style-pi'];
 const home = os.homedir();
 const gitEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never',
   GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND || 'ssh -o BatchMode=yes -o ConnectTimeout=10' };
@@ -74,13 +72,14 @@ function settingsCandidates() {
   if (options.runtimeHome) result.push(expand(options.runtimeHome));
   return result;
 }
+function configuredCheckout(name, configured) {
+  if (typeof configured !== 'string' || (!path.isAbsolute(configured) && !(name === 'grok-style-pi' && configured.startsWith('~')))) throw Error(`tooling.${name} must be an absolute path`);
+  const root = checkout(expand(configured));
+  if (!root) throw Error(`tooling.${name} is not a Git checkout: ${configured}`);
+  return root;
+}
 function discover(name, configured) {
-  if (configured !== undefined) {
-    if (typeof configured !== 'string' || (!path.isAbsolute(configured) && !configured.startsWith('~'))) throw Error(`tooling.${name} must be an absolute path`);
-    const root = checkout(expand(configured));
-    if (!root) throw Error(`tooling.${name} is not a Git checkout: ${configured}`);
-    return root;
-  }
+  if (configured !== undefined) return configuredCheckout(name, configured);
   const resources = settingsCandidates().map(candidate => {
     const ancestor = resourceAncestor(candidate);
     return { candidate, ancestor, root: ancestor && checkout(ancestor) };
@@ -112,9 +111,45 @@ function preflight(name, root) {
   git(root, 'remote', 'get-url', 'origin');
   return { name, root, branch, old: git(root, 'rev-parse', 'HEAD') };
 }
+function statPath(file, follow = true) {
+  try { return follow ? fs.statSync(file) : fs.lstatSync(file); }
+  catch (error) { if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error; }
+}
+function syncClaudeSkills(root) {
+  const shared = path.join(root, 'dotfiles', 'shared', 'agents', 'skills');
+  const skills = path.join(expand(process.env.CLAUDE_CONFIG_DIR || '~/.claude'), 'skills');
+  const entries = dir => statPath(dir) ? fs.readdirSync(dir) : [];
+  const owned = (link, stat) => {
+    if (!stat?.isSymbolicLink()) return false;
+    const relative = path.relative(shared, path.resolve(skills, fs.readlinkSync(link)));
+    return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+  };
+  for (const name of entries(skills)) {
+    const link = path.join(skills, name);
+    if (owned(link, statPath(link, false)) && !statPath(link)) {
+      fs.unlinkSync(link);
+      console.log(`removed ${link}`);
+    }
+  }
+  for (const name of entries(shared)) {
+    const target = path.join(shared, name);
+    if (name === '.system' || !statPath(target)?.isDirectory()) continue;
+    const link = path.join(skills, name);
+    const existing = statPath(link, false);
+    if (!existing) {
+      fs.mkdirSync(skills, { recursive: true });
+      fs.symlinkSync(target, link, process.platform === 'win32' ? 'junction' : 'dir');
+      console.log(`created ${link}`);
+    } else if (!owned(link, existing)) {
+      console.log(`skipped ${link}: not a link to the shared skills`);
+    }
+  }
+}
 try {
   if (options.tooling != null && (typeof options.tooling !== 'object' || Array.isArray(options.tooling))) throw Error('tooling must be an object of checkout paths');
-  const repos = names.map(name => preflight(name, discover(name, options.tooling?.[name])));
+  const repos = [preflight('grok-style-pi', discover('grok-style-pi', options.tooling?.['grok-style-pi']))];
+  const nix = options.tooling?.nix === undefined ? undefined : preflight('nix', configuredCheckout('nix', options.tooling.nix));
+  if (nix) repos.push(nix);
   // Fetch and validate both destinations before advancing either checkout. Never reset, rebase, stash or switch branches.
   for (const repo of repos) {
     git(repo.root, 'fetch', '--no-tags', 'origin', `+refs/heads/${repo.branch}:refs/remotes/origin/${repo.branch}`);
@@ -132,4 +167,5 @@ try {
     git(repo.root, 'merge', '--ff-only', '--no-edit', `refs/remotes/origin/${repo.branch}`);
     console.log(`${repo.name}: ${repo.old} -> ${git(repo.root, 'rev-parse', 'HEAD')} (${repo.root}; ${repo.branch})`);
   }
+  if (nix) syncClaudeSkills(nix.root);
 } catch (error) { console.error(`sync-machine: ${error.message}`); process.exitCode = 1; }

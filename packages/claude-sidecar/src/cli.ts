@@ -19,6 +19,7 @@ import { bashQuote, toplevel } from "../herdr-runner/src/review-git.ts";
 import { answerPrompt, claudeQuestion, notePrompt, profileInstructions, roleInstructions } from "./prompts.ts";
 import { loadProfile, profileSkills, profileTools, type Profile } from "./profile.ts";
 import { gateCheck } from "../herdr-runner/src/publish-gate.ts";
+import { publishDirs } from "./legacy-publish-dirs.ts";
 import { Rejections, rejectionPrompt } from "./rejections.ts";
 import { captureDiff, diffPrompt, freshnessBaseline, planPrompt, unreviewedSince } from "./review.ts";
 import { readReview, recordOutcome, reviewOutcomes, reviewRepo } from "../herdr-runner/src/review-record.ts";
@@ -738,14 +739,22 @@ export class SidecarCli {
 		let input: { tool_input?: { command?: unknown }; cwd?: unknown };
 		try { input = JSON.parse(await this.io.stdin()); } catch { return EXIT.report; }
 		if (typeof input?.tool_input?.command !== "string") return EXIT.report;
+		const cwd = typeof input.cwd === "string" && input.cwd ? input.cwd : this.cwd;
 		const reason = gateCheck(input.tool_input.command, {
-			dir: this.dir, home: this.env.HOME || homedir(), cwd: typeof input.cwd === "string" && input.cwd ? input.cwd : this.cwd,
-			freshness: this.parent.paneId ? (cwd, repo) => {
-				const root = toplevel(cwd);
-				const latest = root && freshnessBaseline(this.dir, this.owner, root, repo);
-				if (!root || !latest) return undefined;
-				const result = unreviewedSince(root, latest, this.dir);
-				return result.code ? `${root}: ${result.text}` : undefined;
+			dir: this.dir, cwd,
+			freshness: this.parent.paneId ? (command) => {
+				const issues: string[] = [];
+				for (const target of new Set(publishDirs(command, cwd, this.env.HOME || homedir()))) {
+					const root = toplevel(target), repo = root && reviewRepo(root);
+					if (!root || !repo) continue;
+					try {
+						const latest = freshnessBaseline(this.dir, this.owner, root, repo);
+						if (!latest) continue;
+						const result = unreviewedSince(root, latest, this.dir);
+						if (result.code) issues.push(`${root}: ${result.text}`);
+					} catch (error) { issues.push(`${root}: ${messageOf(error)}`); }
+				}
+				return issues.length ? `Sidecar review gate: ${issues.join("; ")}. Run \`sidecar diff <base>\` before publishing.` : undefined;
 			} : undefined,
 		});
 		if (reason) this.io.stdout(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } }) + "\n");

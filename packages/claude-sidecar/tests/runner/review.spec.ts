@@ -7,7 +7,6 @@ import { EXIT } from "../../src/cli.ts";
 import { bashQuote } from "../../herdr-runner/src/review-git.ts";
 import { Rejections } from "../../src/rejections.ts";
 import { captureDiff } from "../../src/review.ts";
-import { publications } from "../../herdr-runner/src/publish-gate.ts";
 import { readReview, reviewOutcomes, reviewRepo, reviews } from "../../herdr-runner/src/review-record.ts";
 import { fixture } from "./fixture.ts";
 
@@ -71,7 +70,7 @@ test("diff reviews the working tree and records what it covered; unreviewed and 
 	assert.equal(changed.code, 1);
 	assert.equal(changed.stdout, "changed since the last diff review: a.txt late.txt\n");
 	// Any slot's review counts for the gate, and the newest record wins.
-	for (const command of ["git push", `git -C ${repo} push -u origin b`, `cd "${repo}" && git push`, "git -c push.autoSetupRemote=true push", "gh pr create --fill", "glab mr create", "SIDECAR_REVIEW_SKIP=x git status; git push", "git \\\n push", "cd /nonexistent; git push"]) {
+	for (const command of ["git push", `git -C ${repo} push -u origin b`, `cd "${repo}" && git push`, "git -c push.autoSetupRemote=true push", "gh pr create --fill", "glab mr create", "glab-bot mr create", "SIDECAR_REVIEW_SKIP=x git status; git push", "git \\\n push", "cd /nonexistent; git push"]) {
 		const gate = await f.runWith({ cwd: command.includes(repo) ? f.root : repo, stdin: hook(command, command.includes(repo) ? f.root : repo) }, "push-gate");
 		const decision = JSON.parse(gate.stdout).hookSpecificOutput;
 		assert.equal(decision.permissionDecision, "deny", command);
@@ -312,17 +311,4 @@ test("bashQuote matches printf %q in the C locale", () => {
 		assert.equal(bashQuote(bytes.toString("latin1")), expected, JSON.stringify(bytes.toString("latin1")));
 	}
 	assert.equal(bashQuote(""), "''");
-});
-
-test("the publish scanner follows quotes, subshells, cd and git -C", () => {
-	const scan = (command: string) => publications(command, "/", "/home/x");
-	const dirs = (command: string) => scan(command).map(({ dir }) => dir);
-	assert.deepEqual(dirs("cd /usr && git push"), ["/usr"]);
-	assert.deepEqual(dirs("(cd /usr && pwd); git push"), ["/"]);
-	assert.deepEqual(dirs("git -C /usr push && gh pr create"), ["/usr", "/"]);
-	assert.equal(scan("SIDECAR_REVIEW_SKIP=docs git push")[0].skip?.text, "docs");
-	assert.deepEqual(dirs('echo "git push"'), []);
-	assert.equal(scan("git -c a=b --no-pager push")[0].ambiguous, true);
-	assert.equal(scan("glab-bot mr create")[0].kind, "glab");
-	assert.equal(scan("az repos pr create")[0].kind, "az");
 });

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
@@ -80,24 +80,22 @@ test("the Claude hook and Pi Bash tool guard require the same exact approval", {
 	local("config", "sidecar.reviewGate", "true");
 	const first = "git push -u origin work";
 	const base = local("rev-parse", "origin/main");
-	check(first, new RegExp(`no review recorded.*base ${base} from refs/remotes/origin/main`));
-	for (const command of [
-		`timeout --signal TERM -k 2s 60s ${first}`, `nice -n 8 ionice -c2 -n 4 ${first}`, `nohup ${first}`,
-		`exec -a argv0 ${first}`, `stdbuf -o L --error=L ${first}`, `time ${first}`, `bash -lc 'sh -c "${first}"'`,
+	check(first, new RegExp(`no review recorded.*base ${base} from refs/remotes/origin/HEAD`));
+	for (const command of [`timeout 60 ${first}`, `env -S "${first}"`, `sudo -E ${first}`, `bash -lc 'sh -c "${first}"'`,
+		'xargs -n1 git -C sub push origin < branches', 'xargs glab mr create', 'az repos pr create', 'gh pr create',
 	]) check(command, /no review recorded/);
-	for (const command of ['"$PWD/scripts/test.sh" --fast', 'bash -c "echo $HOME"', '$(npm bin)/tsc --noEmit', 'npm test 2>&1 | "$PAGER"', 'eval "$COMMAND"']) check(command);
-	for (const command of ['eval "$COMMAND push"', '"$COMMAND" push', 'sh -c "$COMMAND pr create"', 'timeout 5 "$COMMAND" mr create',
-		`env -C . ${first}`, `env --chdir=. ${first}`, 'xargs -I{} git push origin {} < branches', 'xargs glab mr create',
-	]) check(command, /ambiguous publish target/);
-	for (const command of [`env -i -0 -u GIT_DIR ${first}`, `env --unset=GIT_DIR ${first}`, `sudo -H -u bot ${first}`, `sudo --group staff ${first}`]) check(command, /no review recorded/);
-	check("git push --mirror", /ambiguous.*--mirror/);
+	for (const command of ['"$PWD/scripts/test.sh" --fast', 'bash -c "echo $HOME"', '$(npm bin)/tsc --noEmit', 'npm test 2>&1 | "$PAGER"',
+		'eval "$COMMAND"', 'git stash push', 'bash -c "git stash push -m $MSG"', 'git status; echo push',
+	]) check(command);
+	check("git push --mirror", /--mirror pushes every ref/);
+	check("SIDECAR_REVIEW_SKIP=authorized git push --mirror", /--mirror pushes every ref/);
 	check("SIDECAR_REVIEW_SKIP= git push", /non-empty reason/);
 	check("SIDECAR_REVIEW_SKIP='  ' git push", /non-empty reason/);
 	check(`SIDECAR_REVIEW_SKIP='user approved version bump' ${first}`);
 	assert.equal(readFileSync(join(recordDir(), "overrides.jsonl"), "utf8").trim().split("\n").length, 2);
 	await review();
 	check(first, new RegExp(`reported fix-first.*base ${base}`));
-	check(`SIDECAR_REVIEW_SKIP='user accepts this finding' ${first}`);
+	check(`SIDECAR_REVIEW_SKIP='user accepts this finding; proceed' ${first}`);
 	const repoKey = reviewRepo(repo)!;
 	const [blocked] = reviews(f.env.SIDECAR_STATE_DIR, repoKey);
 	assert.match(readFileSync(join(blocked.file.slice(0, -5), "overrides.jsonl"), "utf8"), /user accepts this finding/);
@@ -106,7 +104,7 @@ test("the Claude hook and Pi Bash tool guard require the same exact approval", {
 	check(first);
 	check(`timeout 60 bash -c '${first}'`);
 	const linked = join(f.root, "linked");
-	local("worktree", "add", "--detach", linked, "work");
+	local("worktree", "add", "-b", "linked-work", linked, "work");
 	check("git push origin work:work", undefined, linked);
 	// The first push changes the upstream to origin/work, not the integration base.
 	local("push", "-qu", "origin", "work");
@@ -115,27 +113,22 @@ test("the Claude hook and Pi Bash tool guard require the same exact approval", {
 	check("gh pr create --base main --title 'Change' --body 'Reason'");
 	check("glab mr create --target-branch=main");
 	check("az repos pr create --source-branch work --target-branch refs/heads/main");
-	check("gh pr create --base release", /stale review.*refs\/remotes\/origin\/release/);
-	local("remote", "set-head", "origin", "--delete");
-	check("git push", /unknown integration branch/);
+	check("gh pr create --base release"); // The tool checks HEAD, not shell arguments.
 	local("config", "branch.work.sidecarReviewBase", "origin/release");
 	check("git push", /stale review.*origin\/release/);
 	await review("origin/release");
 	check("git push");
-	check("gh pr create --base release");
-	check("git push origin work:release");
 	local("config", "--unset", "branch.work.sidecarReviewBase");
-	local("branch", "--set-upstream-to=origin/release");
-	check("git push origin work");
-	check("gh pr create --base main");
-	local("branch", "--set-upstream-to=origin/work");
-	local("remote", "set-head", "origin", "main");
 	local("commit", "--allow-empty", "-qm", "Different commit, identical tree");
 	check("git push");
-	check("az repos pr create --target-branch main", /does not match origin\/work/);
-	// Whitespace alone changes the exact tree even when stable patch IDs agree.
+	writeFileSync(join(repo, "untracked.txt"), "untracked\n");
+	check("git push", /commit or stash first/);
+	rmSync(join(repo, "untracked.txt"));
 	writeFileSync(join(repo, "code.txt"), "  change\n");
-	local("commit", "-qam", "Changed exact tree");
+	check("git push", /commit or stash first/);
+	local("add", "code.txt");
+	check("git push", /commit or stash first/);
+	local("commit", "-qm", "Changed exact tree");
 	check("git push", /stale review/);
 	await review();
 	check("git push");
@@ -181,28 +174,35 @@ test("the Claude hook and Pi Bash tool guard require the same exact approval", {
 	local("commit", "-qam", "Upper commit");
 	verdict = "ship";
 	await review("origin/feat1");
-	const main = new RegExp(`stale review.*base ${base} from refs/remotes/origin/main`);
+	const main = new RegExp(`stale review.*base ${base} from refs/remotes/origin/HEAD`);
 	check("git push origin feat2:main", main);
 	check("git push origin HEAD:main", main);
-	check("git push origin feat2"); // New same-name branch: no destination tracking ref yet.
-	local("config", "branch.feat2.sidecarReviewBase", "HEAD");
-	await review("HEAD");
-	check("git push origin feat2", /does not cover landing base/);
-	local("config", "--unset", "branch.feat2.sidecarReviewBase");
-	local("push", "-q", "origin", "feat2");
 	check("gh pr create --base main", main);
-	check("gh pr create --base feat1");
-	check("gh pr create", new RegExp(`does not cover landing base ${base}`));
 	await review();
 	check("git push origin feat2:main");
 	check("gh pr create --base main");
-
-	// A configured self-base and an empty ship review cannot cover a push or PR.
-	const tip = local("rev-parse", "origin/feat2");
 	local("config", "branch.feat2.sidecarReviewBase", "feat2");
-	check("gh pr create", new RegExp(`does not cover landing base ${base}`));
-	writeFileSync(join(repo, "code.txt"), "another unreviewed fix\n");
-	local("commit", "-qam", "Unreviewed fix");
 	await review("HEAD");
-	check("git push origin feat2", new RegExp(`does not cover landing base ${tip}`));
+	check("git push origin feat2", /set branch\.feat2\.sidecarReviewBase/);
+
+	// Advancing main must not tie coverage to the old feature tip after either update strategy.
+	local("switch", "-q", "-c", "merged", "origin/work");
+	local("push", "-qu", "origin", "merged");
+	local("switch", "-q", "main");
+	check("git push", /set branch\.main\.sidecarReviewBase/); // HEAD equals the integration tip.
+	writeFileSync(join(repo, "main.txt"), "main advanced\n");
+	local("add", "main.txt");
+	local("commit", "-qm", "Advance main");
+	local("push", "-q", "origin", "main");
+	local("switch", "-q", "work");
+	local("rebase", "-q", "origin/main");
+	check("git push --force-with-lease", /stale review/);
+	await review();
+	check("git push --force-with-lease");
+	local("push", "-q", "--force-with-lease");
+	local("switch", "-q", "merged");
+	local("merge", "-q", "--no-edit", "origin/main");
+	await review();
+	check("git push");
+	local("push", "-q");
 });

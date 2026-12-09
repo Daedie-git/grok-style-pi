@@ -209,7 +209,7 @@ export function needsTestTimeout(text: string, segments?: Segment[]): boolean {
 export function installToolGuard(pi: ExtensionAPI, options: ToolGuardOptions = {}) {
 	if ((options.platform ?? process.platform) === "win32") return;
 	const testTimeoutS = options.testTimeoutS ?? (Number(process.env.PI_TEST_TIMEOUT_S) || 1800);
-	const state = reviewStateDir(), home = homedir();
+	const state = reviewStateDir();
 	const advice = `Store scratch files in the project's captures/ directory or in ${scratchDir()}, never in /tmp.`;
 	pi.on("tool_call", (event: ToolCallEvent, ctx): ToolCallEventResult | undefined => {
 		if (event.toolName === "write" || event.toolName === "edit") {
@@ -222,7 +222,7 @@ export function installToolGuard(pi: ExtensionAPI, options: ToolGuardOptions = {
 		const segments = mayContain(input.command, "/tmp") || mayContain(input.command, "test") ? parseShell(input.command) : [];
 		const why = tmpWriteReason(input.command, segments);
 		if (why) return { block: true, reason: `Blocked: the command ${why}. ${advice}` };
-		const review = gateCheck(input.command, { cwd: ctx.cwd, dir: state, home });
+		const review = gateCheck(input.command, { cwd: ctx.cwd, dir: state });
 		if (review) return { block: true, reason: review };
 		if (input.timeout === undefined && needsTestTimeout(input.command, segments)) input.timeout = testTimeoutS;
 		return undefined;

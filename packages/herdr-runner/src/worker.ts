@@ -516,6 +516,7 @@ const operations = {
 			const value = run(ref);
 			if (!current(ref) || isTerminal(value.phase) || value.cancelRequested) throw new Error(`Run ${ref.runId} is not running`);
 			if (!value.steerHooks) throw new Error(`Claude Code has not received run ${ref.runId} yet, or its pane runs hooks too old for steering. Wait for the report, then ask.`);
+			if (value.stopHeld) throw new Error(`Claude Code is finishing run ${ref.runId} after an earlier steer and may not read another. Wait for the report, then ask.`);
 			addCommand(ref, "steer", text);
 		});
 	},
@@ -630,7 +631,8 @@ const operations = {
 					// Only from a stop no hook has continued yet: Claude Code caps consecutive blocks, and an
 					// ignored block would leave the run open forever. Later steers stay queued and unread.
 					if (!input.stop_hook_active) steers = takeSteers();
-					if (!steers.length) event = { type: "completed", result: input.last_assistant_message ?? "" };
+					if (steers.length) saveRun({ ...run(ref), stopHeld: true });
+					else event = { type: "completed", result: input.last_assistant_message ?? "" };
 					break;
 				case "StopFailure": event = { type: "failed", error: input.error_details || input.error || "Claude Code turn failed" }; break;
 				case "SessionEnd": event = { type: "failed", error: "Claude Code session ended before the task completed" }; break;

@@ -370,8 +370,8 @@ test("a steer that arrives during Claude's final answer holds the turn open", as
 	assert.equal(stop?.decision, "block");
 	assert.match(String(stop?.reason), /Also cover the resume path/);
 	assert.equal((await f.runner.read(ref)).phase, "running", "the blocked stop does not settle the run");
+	await assert.rejects(f.runner.steer(ref, "One more thing"), /finishing run .* after an earlier steer/, "refused, not accepted and left unread");
 	// Claude Code caps consecutive blocks: a stop that a hook already continued always settles.
-	await f.runner.steer(ref, "One more thing");
 	assert.equal(await f.hook("Stop", { last_assistant_message: "Final", stop_hook_active: true }), undefined);
 	assert.equal((await f.runner.read(ref)).result, "Final");
 	await assert.rejects(f.runner.steer(ref, "Too late"), /is not running/);

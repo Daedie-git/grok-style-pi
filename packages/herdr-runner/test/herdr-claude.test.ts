@@ -370,14 +370,17 @@ test("a steer that arrives during Claude's final answer holds the turn open", as
 	assert.equal(stop?.decision, "block");
 	assert.match(String(stop?.reason), /Also cover the resume path/);
 	assert.equal((await f.runner.read(ref)).phase, "running", "the blocked stop does not settle the run");
-	await f.hook("Stop", { last_assistant_message: "Final", stop_hook_active: true });
+	// Claude Code caps consecutive blocks: a stop that a hook already continued always settles.
+	await f.runner.steer(ref, "One more thing");
+	assert.equal(await f.hook("Stop", { last_assistant_message: "Final", stop_hook_active: true }), undefined);
 	assert.equal((await f.runner.read(ref)).result, "Final");
 	await assert.rejects(f.runner.steer(ref, "Too late"), /is not running/);
 });
 
-test("Claude steers are refused for a gone pane and a machine runner without them", async (t) => {
+test("Claude steers are refused before steering hooks took the prompt, for a gone pane and a machine runner without them", async (t) => {
 	const f = fixture(t);
 	const ref = await f.runner.spawn(f.request);
+	await assert.rejects(f.runner.steer(ref, "Too early"), /has not received run .* or its pane runs hooks too old/, "a pane on older hooks never sets the marker");
 	await f.hook("UserPromptSubmit", { prompt: f.prompts[0] });
 	const store = f.runner.store as unknown as { call(op: string, ...args: unknown[]): Promise<unknown> };
 	const call = store.call.bind(store);

@@ -20,6 +20,8 @@ export interface RunSnapshot extends RunRef {
 	dispatched?: true;
 	/** Claude input-hook receipt is durable dispatch evidence, not execution acceptance. */
 	inputReceived?: boolean;
+	/** This run's prompt reached hooks that hand over steers; hooks from an older install never set it. */
+	steerHooks?: true;
 	cancelRequested: boolean;
 	deadline: number;
 	/** Set when this run's start window differs from START_TIMEOUT_MS. */

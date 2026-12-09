@@ -88,7 +88,7 @@ If the slot is idle, `steer TEXT` runs as an `ask` and waits for its report. Han
 sidecar --slot 3 steer "Stop refactoring; the user wants only the failing test fixed."
 ```
 
-For a busy slot, it exits 0 once queued and 1 when refused (a run that just ended, or a machine runner too old to steer Claude Code). A steer is applied after the sidecar's current tool call finishes, not mid-command; a Claude Code sidecar that is writing its final answer reads it before the turn ends.
+For a busy slot, it exits 0 once queued and 1 when refused (a run that just ended, or a Claude Code sidecar that has not received its request yet or runs hooks too old to steer; wait for its report, then `ask`). A steer is applied after the sidecar's current tool call finishes, not mid-command; a Claude Code sidecar that is writing its final answer reads it before the turn ends.
 
 ## Plan review
 

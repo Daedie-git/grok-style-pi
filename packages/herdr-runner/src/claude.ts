@@ -15,6 +15,8 @@ export interface ClaudeHookInput {
 	notification_type?: string;
 	tool_name?: string;
 	tool_input?: unknown;
+	/** Stop: this turn is already continuing because a stop hook blocked. */
+	stop_hook_active?: boolean;
 }
 
 // Claude can wrap large bracketed pastes in <pasted_content>; marker position is not stable.

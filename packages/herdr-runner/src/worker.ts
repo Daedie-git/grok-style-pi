@@ -509,6 +509,17 @@ const operations = {
 			addCommand(ref, "steer", text);
 		});
 	},
+	/** Claude Code takes steers through its hooks. A machine whose worker predates them lacks this operation, so the steer is refused, not stranded. */
+	steerClaude(ref: RunRef, text: string): void {
+		transaction(() => {
+			// A pane keeps the hook entry it was launched with, so the worker taking the steer proves nothing about the reader.
+			const value = run(ref);
+			if (!current(ref) || isTerminal(value.phase) || value.cancelRequested) throw new Error(`Run ${ref.runId} is not running`);
+			if (!value.steerHooks) throw new Error(`Claude Code has not received run ${ref.runId} yet, or its pane runs hooks too old for steering. Wait for the report, then ask.`);
+			if (value.stopHeld) throw new Error(`Claude Code is finishing run ${ref.runId} after an earlier steer and may not read another. Wait for the report, then ask.`);
+			addCommand(ref, "steer", text);
+		});
+	},
 	requestCancellation(ref: RunRef, now: number): RunSnapshot {
 		return transaction(() => {
 			const value = run(ref);
@@ -545,7 +556,8 @@ const operations = {
 		const value = run({ agentId, runId: record.currentRunId });
 		return { agent: record, token, run: value, ambiguous: commands(value).some((command) => command.state === "dispatching") };
 	},
-	claudeHook(agentId: string, input: ClaudeHookInput, now: number): boolean {
+	/** True when the hook was this session's; `steers` are queued steering messages for Claude to read now, marked delivered (at most once). */
+	claudeHook(agentId: string, input: ClaudeHookInput, now: number): boolean | { steers: string[] } {
 		return transaction(() => {
 			const binding = operations.claudeBinding(agentId);
 			if (!binding || binding.agent.sessionId !== input.session_id) return false;
@@ -558,7 +570,7 @@ const operations = {
 				db.prepare("INSERT INTO claude_turns(agent,run) VALUES(?,?) ON CONFLICT(agent) DO UPDATE SET run=excluded.run").run(agentId, ref.runId);
 				// Submission hooks run concurrently: another hook may still reject this input.
 				// Execution is confirmed by PreToolUse/PermissionRequest or the final Stop, not receipt.
-				saveRun({ ...run(ref), inputReceived: true, deadline: now + CLAUDE_START_TIMEOUT_MS, updatedAt: now });
+				saveRun({ ...run(ref), inputReceived: true, steerHooks: true, deadline: now + CLAUDE_START_TIMEOUT_MS, updatedAt: now });
 				return true;
 			}
 			const active = db.prepare("SELECT run FROM claude_turns WHERE agent=?").get(agentId)?.run;
@@ -572,6 +584,15 @@ const operations = {
 			// Native children share session_id, but only the main conversation may settle the run.
 			if (input.agent_id && ["Stop", "StopFailure", "SessionEnd"].includes(input.hook_event_name)) return true;
 			const confirmExecution = () => saveRun(transition(run(ref), { type: "live" }, now));
+			// Only the main conversation reads steers: a native child's tool batch or stop would hand them to that child.
+			const takeSteers = (): string[] => {
+				const value = run(ref);
+				if (input.agent_id || isTerminal(value.phase) || value.cancelRequested) return [];
+				const queued = commands(ref).filter((command) => command.type === "steer" && command.state === "queued");
+				for (const command of queued) db.prepare("UPDATE commands SET data=? WHERE id=?").run(JSON.stringify({ ...command, state: "delivered" }), command.id);
+				return queued.map((command) => command.text);
+			};
+			let steers: string[] = [];
 			const approval = () => {
 				confirmExecution();
 				db.prepare("INSERT INTO claude_approvals(run,key,count) VALUES(?,?,1) ON CONFLICT(run,key) DO UPDATE SET count=count+1").run(ref.runId, key);
@@ -602,16 +623,22 @@ const operations = {
 					db.prepare("DELETE FROM claude_approvals WHERE run=? AND key LIKE ?").run(ref.runId, `${actor}%`);
 					confirmExecution();
 					event = { type: pendingApprovals() ? "blocked" : "unblocked" };
+					steers = takeSteers();
 					break;
 				case "Stop":
 					confirmExecution();
-					event = { type: "completed", result: input.last_assistant_message ?? "" };
+					// A steer that arrived during the final answer keeps the turn going instead of settling the run.
+					// Only from a stop no hook has continued yet: Claude Code caps consecutive blocks, and an
+					// ignored block would leave the run open forever. Later steers stay queued and unread.
+					if (!input.stop_hook_active) steers = takeSteers();
+					if (steers.length) saveRun({ ...run(ref), stopHeld: true });
+					else event = { type: "completed", result: input.last_assistant_message ?? "" };
 					break;
 				case "StopFailure": event = { type: "failed", error: input.error_details || input.error || "Claude Code turn failed" }; break;
 				case "SessionEnd": event = { type: "failed", error: "Claude Code session ended before the task completed" }; break;
 			}
 			if (event) saveRun(transition(run(ref), event, now));
-			return true;
+			return steers.length ? { steers } : true;
 		});
 	},
 	claimNextCommand(agentId: string, token: string, streaming: boolean): Command | undefined {

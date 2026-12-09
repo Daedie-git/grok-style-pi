@@ -340,8 +340,56 @@ test("Unsupported Claude controls fail before opening a pane", async (t) => {
 	}
 	assert.equal(f.starts.length, 0);
 	assert.deepEqual(await f.runner.store.listAgents(), []);
+});
+
+test("Claude reads a steer once, from the main conversation's next tool batch", async (t) => {
+	const f = fixture(t);
 	const ref = await f.runner.spawn(f.request);
-	await assert.rejects(f.runner.steer(ref, "Change focus"), /Live steering is not supported/);
+	await f.hook("UserPromptSubmit", { prompt: f.prompts[0] });
+	await f.runner.steer(ref, "Change focus");
+	assert.equal(await f.hook("PostToolUse", { tool_name: "Read" }), undefined, "single tools wait for the batch");
+	assert.equal(await f.hook("PostToolBatch", { agent_id: "native-child" }), undefined, "a native child never takes the main conversation's steer");
+	const batch = await f.hook("PostToolBatch") as { hookSpecificOutput: { hookEventName: string; additionalContext: string } };
+	assert.equal(batch.hookSpecificOutput.hookEventName, "PostToolBatch");
+	assert.match(batch.hookSpecificOutput.additionalContext, /^\[Steering message from the agent that started this task\]\nChange focus$/);
+	assert.equal(await f.hook("PostToolBatch"), undefined, "delivered at most once");
+	await f.runner.steer(ref, "First");
+	await f.runner.steer(ref, "Second");
+	const both = await f.hook("PostToolBatch") as { hookSpecificOutput: { additionalContext: string } };
+	assert.match(both.hookSpecificOutput.additionalContext, /First[\s\S]*Second/);
+	assert.equal((await f.runner.read(ref)).phase, "running");
+});
+
+test("a steer that arrives during Claude's final answer holds the turn open", async (t) => {
+	const f = fixture(t);
+	const ref = await f.runner.spawn(f.request);
+	await f.hook("UserPromptSubmit", { prompt: f.prompts[0] });
+	await f.runner.steer(ref, "Also cover the resume path");
+	assert.equal(await f.hook("Stop", { agent_id: "native-child", last_assistant_message: "Child" }), undefined);
+	const stop = await f.hook("Stop", { last_assistant_message: "Draft" });
+	assert.equal(stop?.decision, "block");
+	assert.match(String(stop?.reason), /Also cover the resume path/);
+	assert.equal((await f.runner.read(ref)).phase, "running", "the blocked stop does not settle the run");
+	await assert.rejects(f.runner.steer(ref, "One more thing"), /finishing run .* after an earlier steer/, "refused, not accepted and left unread");
+	// Claude Code caps consecutive blocks: a stop that a hook already continued always settles.
+	assert.equal(await f.hook("Stop", { last_assistant_message: "Final", stop_hook_active: true }), undefined);
+	assert.equal((await f.runner.read(ref)).result, "Final");
+	await assert.rejects(f.runner.steer(ref, "Too late"), /is not running/);
+});
+
+test("Claude steers are refused before steering hooks took the prompt, for a gone pane and a machine runner without them", async (t) => {
+	const f = fixture(t);
+	const ref = await f.runner.spawn(f.request);
+	await assert.rejects(f.runner.steer(ref, "Too early"), /has not received run .* or its pane runs hooks too old/, "a pane on older hooks never sets the marker");
+	await f.hook("UserPromptSubmit", { prompt: f.prompts[0] });
+	const store = f.runner.store as unknown as { call(op: string, ...args: unknown[]): Promise<unknown> };
+	const call = store.call.bind(store);
+	store.call = async (op, ...args) => { if (op === "steerClaude") throw new Error("Unknown Herdr control operation"); return call(op, ...args); };
+	await assert.rejects(f.runner.steer(ref, "Change focus"), /too old to steer Claude Code/);
+	store.call = call;
+	f.live.clear();
+	await assert.rejects(f.runner.steer(ref, "Change focus"), /no longer running/);
+	assert.equal(await f.hook("PostToolBatch"), undefined, "nothing was queued");
 });
 
 test("Claude tool selection maps built-ins without granting permission bypass", () => {
@@ -1239,6 +1287,12 @@ test("Generated exec-form Claude hooks communicate through SQLite with native pa
 		assert.equal(result.stdout, "");
 	}
 	assert.equal((await f.runner.read(ref)).result, "Entry result é");
+	await f.runner.resume(ref.agentId, "Follow-up");
+	assert.equal(invoke("UserPromptSubmit", { prompt: f.prompts[1] }).status, 0);
+	await f.runner.steer(await f.runner.resolve(ref.agentId).then((agent) => ({ agentId: agent.id, runId: agent.currentRunId })), "Steer $HOME `x` é");
+	const steered = invoke("PostToolBatch", {});
+	assert.equal(steered.status, 0, steered.stderr);
+	assert.match(JSON.parse(steered.stdout).hookSpecificOutput.additionalContext, /Steer \$HOME `x` é$/, "the entry prints the steer as Claude hook output");
 	const stale = invoke("UserPromptSubmit", { prompt: f.prompts[0] });
 	assert.equal(stale.status, 0, stale.stderr);
 	assert.equal(JSON.parse(stale.stdout).decision, "block", "exec form preserves fail-closed input decisions");

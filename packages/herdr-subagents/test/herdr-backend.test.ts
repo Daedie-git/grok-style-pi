@@ -8,6 +8,7 @@ import { createHerdrSubagents, type HerdrBackendHandle, type HerdrBackendNotice,
 import { workerChannel } from "herdr-runner/store.ts";
 import type { HerdrClient } from "herdr-runner/client.ts";
 import { createChildSession } from "herdr-runner/child.ts";
+import { handleClaudeHook } from "herdr-runner/claude.ts";
 import { HerdrRunner } from "herdr-runner/runner.ts";
 
 async function until(check: () => boolean | Promise<boolean>) {
@@ -19,13 +20,14 @@ function fixture(t: TestContext) {
 	mkdirSync(captures, { recursive: true });
 	const root = mkdtempSync(join(captures, "herdr-backend-"));
 	const live = new Map<string, string>();
+	const prompts: string[] = [];
 	let sequence = 0;
 	const client: HerdrClient = {
 		async createTab() { return { paneId: `child-${++sequence}`, tabId: `tab-${sequence}` }; },
 		async split() { return { paneId: `child-${++sequence}` }; },
 		async startPi(value) { live.set(value.name, value.paneId); },
 		async startClaude(value) { live.set(value.name, value.paneId); },
-		async promptAgent() {},
+		async promptAgent(_name, text) { prompts.push(text); },
 		async closePane(pane) { for (const [id, value] of live) if (value === pane) live.delete(id); },
 		async isAlive(id) { return live.has(id); },
 		async getAgent(id) { const paneId = live.get(id); return paneId ? { name: id, paneId } : undefined; },
@@ -39,7 +41,7 @@ function fixture(t: TestContext) {
 		await observer.close();
 		rmSync(root, { recursive: true, force: true, maxRetries: 3 });
 	});
-	return { root, client, observer, cleanups };
+	return { root, client, observer, cleanups, prompts };
 }
 async function install(f: ReturnType<typeof fixture>, paneId = "parent", sessionFile = "/parent/session.jsonl", sessionId = "parent", options: Partial<HerdrSubagentOptions> = {}) {
 	const handlers = new Map<string, (...args: any[]) => any>();
@@ -203,7 +205,7 @@ for (const [label, diagnostic, expected] of [
 	});
 }
 
-test("backend cancellation reports a request before child acknowledgement and Claude steering is unsupported", { timeout: 15_000 }, async (t) => {
+test("backend cancellation reports a request before child acknowledgement and Claude takes steers", { timeout: 15_000 }, async (t) => {
 	const f = fixture(t);
 	const parent = await install(f);
 	t.after(() => parent.close());
@@ -228,8 +230,12 @@ test("backend cancellation reports a request before child acknowledgement and Cl
 	assert.equal((await parent.backend.cancel(running.agentId)).acknowledged, true);
 	await child.dispose();
 	const claude = await parent.backend.spawn({ ...request(f.root), runtime: "claude-code", subagentType: "general" }, parent.ctx);
-	assert.deepEqual(parent.backend.capabilities(claude.agentId), { liveDelivery: false, maxTurns: false, fork: false, sharedTasks: false });
-	assert.equal((await parent.backend.steer(claude.agentId, "Change course")).ok, false);
+	await until(() => f.prompts.length > 0);
+	const claudeRecord = await f.observer.resolve(claude.agentId);
+	await handleClaudeHook(f.observer.store, claudeRecord.id, { session_id: claudeRecord.sessionId!, hook_event_name: "UserPromptSubmit", prompt: f.prompts.at(-1) });
+	const steered = await parent.backend.steer(claude.agentId, "Change course");
+	assert.equal(steered.ok, true, steered.message);
+	assert.deepEqual(parent.backend.capabilities(claude.agentId), { liveDelivery: true, maxTurns: false, fork: false, sharedTasks: false });
 	assert.equal((await parent.backend.cancel(claude.agentId)).acknowledged, true);
 	await assert.rejects(parent.backend.spawn({ ...request(f.root), runtime: "claude-code", machine: "remote" }, parent.ctx), /local Herdr panes only/);
 });

@@ -335,6 +335,13 @@ export class HerdrStore {
 	beginRun(agentId: string, previousRunId: string, prompt: string, notify: boolean, now: number, ownership?: AgentOwnership, startTimeoutMs?: number) { return this.call("beginRun", agentId, previousRunId, prompt, notify, now, ownership, startTimeoutMs); }
 	publish(ref: RunRef, prompt: string, notify: boolean, now: number, startTimeoutMs?: number) { return this.call("publish", ref, prompt, notify, now, startTimeoutMs); }
 	steer(ref: RunRef, text: string) { return this.call("steer", ref, text); }
+	async steerClaude(ref: RunRef, text: string): Promise<void> {
+		try { await this.call("steerClaude", ref, text); }
+		catch (error) {
+			if (error instanceof Error && error.message === "Unknown Herdr control operation") throw new Error("This machine runs a Herdr runner too old to steer Claude Code. Update it there (sidecar sync-machine), then retry.");
+			throw error;
+		}
+	}
 	requestCancellation(ref: RunRef, now: number) { return this.call("requestCancellation", ref, now); }
 	expireUnacceptedRun(ref: RunRef, now: number) { return this.call("expireUnacceptedRun", ref, now); }
 	recordPaneClosed(ref: RunRef, now: number) { return this.call("recordPaneClosed", ref, now); }

@@ -81,7 +81,7 @@ For a follow-up, re-check the fix delta if shown and issue a fresh verdict for t
 
 Start the report with exactly one of \`Verdict: ship\`, \`Verdict: fix-first\`, or \`Verdict: rethink\`, then keep the usual human-readable verdict heading.
 
-Read the diff, then read the surrounding code it touches and its callers. Hunt for real defects: logic errors, broken invariants, lifecycle and ownership mistakes, races, missed error paths, edge inputs, stale callers, and behaviour that contradicts the intent below or earlier agreed decisions. Give each finding a concrete failure scenario. Skip style.
+Read the diff, then read the surrounding code it touches and its callers. Hunt for real defects: logic errors, broken invariants, lifecycle and ownership mistakes, races, missed error paths, edge inputs, stale callers, and behaviour that contradicts the intent below or earlier agreed decisions. When the repository has rules for code (its agent instructions, the documents they route to, a code-review skill), check every changed file against them thoroughly; a broken rule needs no failure scenario, so quote the rule and the line. Give every other finding a concrete failure scenario. Skip formatting the repository's rules do not require.
 
 Give each finding an evidence status: \`reproduced\` (quote the command and its output; run the existing tests or a short script when that is the cheapest proof), \`statically supported\` (cite the code and the reasoning that establishes the defect), or \`inconclusive\` (the concern, the evidence, and the missing check).
 

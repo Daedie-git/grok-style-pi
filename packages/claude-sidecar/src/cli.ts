@@ -706,7 +706,7 @@ export class SidecarCli {
 		const [, id, ...reason] = rest;
 		if (!/^R\d+$/.test(id ?? "") || !reason.length) throw new UsageError("usage: sidecar reject --overrule R<n> REASON");
 		if (!await new Rejections(this.dir, slotName(this.owner, globals.slot)).set(id, "overruled", reason.join(" "))) throw new UsageError(`slot ${globals.slot} has no rejection ${id}`);
-		this.io.stdout(`sidecar: ${id} overruled; tell the user, with the reviewer's failure scenario and your reason\n`);
+		this.io.stdout(`sidecar: ${id} overruled; tell the user, with the reviewer's failure scenario or quoted rule, and your reason\n`);
 		return EXIT.report;
 	}
 

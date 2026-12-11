@@ -68,8 +68,8 @@ export function rejectionPrompt(id: string, text: string): string {
 
 ${text}
 
-Re-check the finding against the current code. Concede only to evidence that refutes your failure scenario; agreement, authority or repetition is not evidence.
+Re-check the finding against the current code. Concede only to evidence that refutes your failure scenario, or that the rule you quoted does not apply to the line; agreement, authority or repetition is not evidence.
 Start the report with an updated \`Verdict: ship\`, \`Verdict: fix-first\`, or \`Verdict: rethink\` for the whole reviewed change, followed by your human-readable verdict heading.
 - If the rejection holds, include \`${id}: withdrawn\` on its own line and name the evidence that convinced you.
-- If it does not, include \`${id}: stands\` on its own line and restate the failure scenario with its evidence: a reproduction (the command and its output) or the code and reasoning that establish it.`;
+- If it does not, include \`${id}: stands\` on its own line and restate the failure scenario, or the quoted rule and how the changed line breaks it, with its evidence: a reproduction (the command and its output) or the code and reasoning that establish it.`;
 }

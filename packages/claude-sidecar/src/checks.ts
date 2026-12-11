@@ -86,7 +86,7 @@ export class Checks {
 			"- First line of your report: `Status: done`, `Status: partial` or `Status: blocked`. Partial work is never done.",
 			"- Exercise the change through the real entry point a user or caller uses (the CLI command, editor action, app or service run), not only tests that call internals directly. A section `## Verified` quotes each command you ran and its result.",
 			"- A section `## Not verified` lists what you did not run (GPU, other platforms, slow suites) and why.",
-			"- Change only what the task needs, as the smallest diff in the surrounding code's style. List anything else you think should change under `## Suggested follow-ups` instead of doing it. A section `## Files changed` lists every file you touched.",
+			"- Change only what the task needs, as the smallest diff that follows the repository's rules. List anything else you think should change under `## Suggested follow-ups` instead of doing it. A section `## Files changed` lists every file you touched.",
 			"- A section `## Additions` names each new function, type, option, flag, fallback, file or dependency you added and the part of the task that required it, or says `none`. Remove any addition the task does not require before reporting.",
 		];
 		if (checks) {

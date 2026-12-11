@@ -151,7 +151,8 @@ test("built-ins expose immutable-by-call contracts and gated fork", () => {
 	assert.match(definitions[3].prompt, /cite each claim's source with its URL or absolute path/);
 	assert.match(definitions[4].description, /on your own model/);
 	assert.match(definitions[4].prompt, /Do not implement changes/);
-	assert.match(definitions[4].prompt, /a severity, and an evidence status/);
+	assert.match(definitions[4].prompt, /a severity and an evidence status/);
+	assert.match(definitions[4].prompt, /a broken rule is a finding without a failure scenario/);
 	assert.deepEqual(definitions[4].tools, ["read", "grep", "find", "ls", "bash"]);
 	assert.equal(definitions[4].isolated, true);
 	assert.equal(definitions[4].effort, "high");

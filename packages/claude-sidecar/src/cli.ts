@@ -31,7 +31,7 @@ export const EXIT = { report: 0, failed: 1, noReport: 2, question: 3, duplicate:
 /** The launcher commands. */
 // The band refuses commands outside INLINE, JOB_COMMANDS and INTERNAL in hooks/jobs.ts; add a new command there too.
 export const RUNNER_COMMANDS = new Set([
-	"ask", "answer", "note", "steer", "status", "report", "stop", "wait", "maintain",
+	"ask", "answer", "note", "steer", "status", "report", "stop", "wait", "maintain", "finish-orphans",
 	"plan", "diff", "unreviewed", "push-gate", "reject", "keep", "unkeep", "session-start", "coop-review", "sync-machine",
 ]);
 
@@ -56,6 +56,8 @@ export interface CliOptions {
 	reconnectMs?: number;
 	/** How long `maintain` keeps panes under supervision. */
 	maintainMs?: number;
+	/** How long `finish-orphans` waits for its checks. */
+	orphansMs?: number;
 }
 
 interface Globals { slot: string; role?: Role; agent?: Backend; machine?: string; remoteCwd?: string; profileFile?: string; model?: string; thinking?: string }
@@ -116,6 +118,7 @@ function repoSkills(cwd: string): string[] {
 }
 
 const RECONNECT_MS = 10_000;
+const ORPHANS_MS = 25_000;
 interface Outage { limit: number; deadline: number; retrying: boolean }
 class Stalled extends Error {}
 
@@ -249,6 +252,7 @@ export class SidecarCli {
 				case "stop": return await this.stop(slot, globals, rest);
 				case "wait": return await this.waitCurrent(slot);
 				case "maintain": return await this.maintain();
+				case "finish-orphans": return await this.finishOrphans();
 			}
 			return EXIT.failed;
 		} catch (error) {
@@ -792,6 +796,14 @@ export class SidecarCli {
 		recordTranscript(this.dir, this.owner, transcript);
 	}
 
+	/**
+	 * The slot's lock if it is idle. While request ID is unfinished, finish-orphans may hold it briefly, so retry; never
+	 * wait behind a later request.
+	 */
+	private settledLock(slot: SlotState, id?: string): Promise<(() => void) | undefined> {
+		return slot.lock(id && slot.unfinishedRequest() === id ? AbortSignal.timeout(2000) : AbortSignal.abort()).catch(() => undefined);
+	}
+
 	private async waitCurrent(slot: SlotState): Promise<number> {
 		const record = slot.read();
 		if (!record) throw new UsageError("no sidecar in this slot");
@@ -808,7 +820,7 @@ export class SidecarCli {
 			if (!question && snapshot.phase === "completed") this.recordReview(slot, record.agent, ref.runId, saved.id);
 			// A launcher that died after saving the report may not have acknowledged the notice or marked the question.
 			// Restore both only when the slot is idle and this run is still its current one.
-			const release = await slot.lock(AbortSignal.abort()).catch(() => undefined);
+			const release = await this.settledLock(slot, saved?.id);
 			try {
 				if (release && slot.read()?.agentId === record.agentId && (await settledRunner.resolve(ref.agentId)).currentRunId === ref.runId) {
 					await settledRunner.store.acknowledgeNotice(ref.runId).catch(() => undefined);
@@ -824,8 +836,8 @@ export class SidecarCli {
 		if (snapshot.phase === "completed" && !question && (!saved || saved.validation)) {
 			return this.deliver(slot, record, settledRunner, ref, snapshot, reqId, "wait", "", "unknown", true);
 		}
-		// Recover undelivered slot state only if the slot is idle and the run is still current. Never wait for its lock.
-		const release = await slot.lock(AbortSignal.abort()).catch(() => undefined);
+		// Recover undelivered slot state only if the slot is idle and the run is still current.
+		const release = await this.settledLock(slot, saved?.id);
 		try {
 			const current = !!release && slot.read()?.agentId === record.agentId
 				&& (await settledRunner.resolve(ref.agentId)).currentRunId === ref.runId && slot.read()?.agentId === record.agentId;
@@ -901,6 +913,53 @@ export class SidecarCli {
 	}
 
 	/**
+	 * Ends requests whose launcher died (killed, or the machine restarted) once their runs are over. The band runs it
+	 * every minute while it shows a running request, so a check that fails or takes too long is left to the next one.
+	 */
+	private async finishOrphans(): Promise<number> {
+		const checks = Promise.allSettled(SlotState.slots(this.dir, this.owner).map((number) => this.finishOrphan(new SlotState(this.dir, slotName(this.owner, number)))));
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		// Closing the parent afterwards ends the checks still waiting for a machine.
+		await Promise.race([checks, new Promise<void>((done) => { timer = setTimeout(done, this.options.orphansMs ?? ORPHANS_MS); })]);
+		clearTimeout(timer);
+		return EXIT.report;
+	}
+
+	private async finishOrphan(slot: SlotState): Promise<void> {
+		const record = slot.read();
+		if (!record || !slot.unfinishedRequest()) return;
+		// A launcher holds the slot lock until its request ends; the OS releases a dead one's.
+		const idle = () => slot.lock(AbortSignal.abort()).catch(() => undefined);
+		const probe = await idle();
+		if (!probe) return;
+		probe();
+		// Connecting to another machine can take seconds, so the lock is held only from here on: everything the decision
+		// rests on is read under it, and no new request starts meanwhile.
+		const { id: agentId, runner } = await this.parent.routeLive(record.agentId);
+		const release = await idle();
+		if (!release) return;
+		try {
+			const id = slot.unfinishedRequest();
+			if (!id || slot.read()?.agentId !== record.agentId) return;
+			const agent = await runner.store.findAgent(agentId);
+			const snapshot = agent && await runner.read({ agentId, runId: agent.currentRunId });
+			if (snapshot && !isTerminal(snapshot.phase) && snapshot.phase !== "blocked") {
+				// Whether its pane still exists takes a maintenance pass to settle; a later check reads the outcome.
+				this.options.maintainLater?.();
+				return;
+			}
+			if (snapshot?.phase === "completed" || snapshot?.phase === "needs-answer") {
+				const { question } = reportQuestion(snapshot, record.agent);
+				// A forced stop skips the slot lock and may have forgotten the request.
+				await slot.withStateLock(() => {
+					if (slot.unfinishedRequest() === id) slot.pending(question ? id : undefined, undefined, slot.runReport(snapshot.runId)?.review?.file);
+				});
+			}
+			await slot.completeRequest(record.agentId, id, Math.floor(Date.now() / 1000));
+		} finally { release(); }
+	}
+
+	/**
 	 * Keeps coordination running so finished panes close and departed owners' panes are cleaned up. One pass runs per
 	 * owner; a later request extends it through the deadline file instead of starting another.
 	 */
@@ -948,5 +1007,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
 		stderr: (text) => process.stderr.write(text),
 		stdin: readStdin,
 	}, { maintainLater: process.argv[2] === "maintain" ? undefined : () => maintainDetached() });
+	// finish-orphans holds slot locks: it must end even if closing its connections stalls.
+	if (process.argv[2] === "finish-orphans") setTimeout(() => process.exit(EXIT.failed), ORPHANS_MS + 5000).unref();
 	process.exitCode = await cli.run(process.argv.slice(2));
 }

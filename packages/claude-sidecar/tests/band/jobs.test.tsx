@@ -257,3 +257,21 @@ test('outside Herdr there is no tool and Bash is untouched', async ($, on) => {
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   expect((await $.tool.call({ tool: 'Bash', command: 'sidecar ask x' })).deny).toBe(undefined)
 })
+
+test('orphaned requests are looked for every minute while a request over a minute old shows as running', async ($, on) => {
+  const s = setup(on)
+  const request = '/fake-home/.cache/claude-sidecar/sc-pane-1-2.request.json'
+  const started = Date.UTC(2026, 10, 12, 9, 0, 0) / 1000
+  const checks = () => s.runs.filter(argv => argv.at(-1) === 'finish-orphans').length
+  s.files[request] = JSON.stringify({ id: '20261112-090000-ask-sc-pane-1-2.x', started })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await s.clock.advance(57000)
+  expect(checks()).toBe(0)
+  await s.clock.advance(3000)
+  expect(checks()).toBe(1)
+  await s.clock.advance(60000)
+  expect(checks()).toBe(2)
+  s.files[request] = JSON.stringify({ id: '20261112-090000-ask-sc-pane-1-2.x', started, finished: started + 120 })
+  await s.clock.advance(180000)
+  expect(checks()).toBe(2)
+})

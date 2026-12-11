@@ -70,10 +70,10 @@ export function fixture(t: test.TestContext, reply: (prompt: string, n: number) 
 		HERDR_ENV: "1", HERDR_PANE_ID: OWNER.paneId, HERDR_WORKSPACE_ID: "w1", CLAUDE_CODE_SESSION_ID: OWNER.session,
 		CLAUDE_CONFIG_DIR: join(root, "claude"), SIDECAR_STATE_DIR: join(root, "state"), SIDECAR_CONFIG_FILE: join(root, "no-config.json"), PATH: process.env.PATH,
 	};
-	const runWith = async (options: { cwd?: string; stdin?: string; env?: Record<string, string | undefined>; parent?: Partial<ParentOptions>; reconnectMs?: number; acceptGraceMs?: number }, ...argv: string[]) => {
+	const runWith = async (options: { cwd?: string; stdin?: string; env?: Record<string, string | undefined>; parent?: Partial<ParentOptions>; reconnectMs?: number; acceptGraceMs?: number; maintainLater?: () => void }, ...argv: string[]) => {
 		let stdout = "", stderr = "";
 		const cli = new SidecarCli({ stdout: (text) => { stdout += text; }, stderr: (text) => { stderr += text; }, stdin: async () => options.stdin ?? "from stdin" }, {
-			env: { ...env, ...options.env } as NodeJS.ProcessEnv, cwd: options.cwd ?? root, pollMs: 10, progressMs: 0, reconnectMs: options.reconnectMs, acceptGraceMs: options.acceptGraceMs,
+			env: { ...env, ...options.env } as NodeJS.ProcessEnv, cwd: options.cwd ?? root, pollMs: 10, progressMs: 0, reconnectMs: options.reconnectMs, acceptGraceMs: options.acceptGraceMs, maintainLater: options.maintainLater,
 			parent: { client, root: join(root, "store"), agentDir: join(root, "agent"), listMachines: async () => [], ...options.parent },
 		});
 		const code = await cli.run(argv);

@@ -109,6 +109,14 @@ export class SlotState {
 		writeAtomic(this.path(".request.json"), JSON.stringify({ id, started, ...(machine ? { machine } : {}) }) + "\n");
 	}
 
+	/** The request still marked as running, whether or not its launcher survives. */
+	unfinishedRequest(): string | undefined {
+		try {
+			const request = JSON.parse(readText(this.path(".request.json")) ?? "{}") as { id?: string; finished?: number };
+			return request.finished === undefined ? request.id : undefined;
+		} catch { return undefined; }
+	}
+
 	async completeRequest(agentId: string, id: string, finished: number): Promise<void> {
 		await this.withStateLock(() => {
 			try {

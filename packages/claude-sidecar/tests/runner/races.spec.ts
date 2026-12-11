@@ -8,6 +8,7 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { HerdrClient } from "../../herdr-runner/src/client.ts";
+import type { ExecutionEvent } from "../../herdr-runner/src/state.ts";
 import { EXIT, SidecarCli } from "../../src/cli.ts";
 import { recordTranscript } from "../../src/session.ts";
 import { acquireLock, SlotState } from "../../src/state.ts";
@@ -381,4 +382,95 @@ test("maintenance reopens the machines of the owner's remote slots", async (t) =
 	});
 	assert.equal(await cli.run(["maintain"]), EXIT.report);
 	assert.ok(opened > 0);
+});
+
+/** A slot whose launcher hangs while its run works until `work` opens; `die` releases its lock as its death would. */
+async function hungLauncher(t: test.TestContext, reply: ExecutionEvent = { type: "completed", result: "done" }) {
+	const work = gate();
+	t.after(work.open);
+	const f = fixture(t, async (_, n) => {
+		if (n > 1) return { type: "completed", result: "done" };
+		await work.ready;
+		return reply;
+	});
+	const dir = join(f.root, "state");
+	const slot = new SlotState(dir, "sc-w1-p1");
+	// Kept reachable until the test ends, or garbage collection would close its lock.
+	const hung: Array<() => void> = [];
+	t.after(() => { hung.length = 0; });
+	void f.runWith({ parent: { sleep: () => f.prompts.length ? new Promise((resolve) => { hung.push(resolve); }) : delay(5) } }, "ask", "task");
+	while (!f.prompts.length || !slot.unfinishedRequest()) await delay(5);
+	return {
+		f, slot, work,
+		die: () => rmSync(join(dir, "runner", "sc-w1-p1.lock.sqlite")),
+		finishOrphans: (maintainLater?: () => void) => f.runWith({ maintainLater }, "finish-orphans"),
+	};
+}
+
+test("finish-orphans ends a dead launcher's request once its run is over, and leaves a live launcher's alone", async (t) => {
+	const { f, slot, work, die, finishOrphans } = await hungLauncher(t);
+	const id = slot.unfinishedRequest();
+	assert.equal((await finishOrphans()).code, EXIT.report);
+	assert.equal(slot.unfinishedRequest(), id, "a live launcher's request was ended");
+
+	die();
+	let passes = 0;
+	assert.equal((await finishOrphans(() => { passes++; })).code, EXIT.report);
+	assert.equal(passes, 1, "no maintenance pass checks whether the run's pane is gone");
+	assert.equal(slot.unfinishedRequest(), id, "a working run's request was ended");
+
+	work.open();
+	assert.equal((await finishOrphans()).code, EXIT.report);
+	assert.equal(typeof JSON.parse(readFileSync(join(f.root, "state", "sc-w1-p1.request.json"), "utf8")).finished, "number");
+	// The same task can be sent again instead of being refused as in flight.
+	assert.equal((await f.run("ask", "task")).code, EXIT.report);
+});
+
+test("a question from a dead launcher's run can be answered after finish-orphans", async (t) => {
+	const { f, slot, work, die, finishOrphans } = await hungLauncher(t, { type: "needs-answer", result: "Keep the old API?" });
+	const id = slot.unfinishedRequest();
+	die();
+	work.open();
+	assert.equal((await finishOrphans()).code, EXIT.report);
+	assert.equal(slot.unfinishedRequest(), undefined);
+	assert.equal(slot.pendingId(), id);
+	const answered = await f.run("answer", "yes");
+	assert.equal(answered.code, EXIT.report, answered.stderr);
+});
+
+test("finish-orphans gives up on a machine that stops answering and releases the slot", async (t) => {
+	const root = mkdtempSync(join(tmpdir(), "sidecar-stalled-"));
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const slot = new SlotState(join(root, "state"), "sc-w1-p1-2");
+	slot.write({ agentId: "a1@lappy", role: "reviewer", agent: "claude", machine: "lappy" });
+	slot.beginRequest("20261209-135408-ask-x", 1, "lappy");
+	let opened = 0, closed = 0;
+	const client = { listAgents: async () => [], listPanes: async () => [] } as unknown as HerdrClient;
+	const cli = new SidecarCli({ stdout: () => {}, stderr: () => {}, stdin: async () => "" }, {
+		env: { HERDR_ENV: "1", HERDR_PANE_ID: "w1:p1", SIDECAR_STATE_DIR: join(root, "state") }, orphansMs: 200,
+		parent: {
+			client, root: join(root, "store"), agentDir: join(root, "agent"),
+			listMachines: async () => [{ id: "m1", label: "lappy", target: "lappy", enabled: true }],
+			machineClient: () => client,
+			machineChannel: async () => { opened++; return () => ({ post() {}, hold() {}, async close() { closed++; } }); },
+		},
+	});
+	assert.equal(await cli.run(["finish-orphans"]), EXIT.report);
+	assert.deepEqual([opened, closed], [1, 1]);
+	assert.ok(slot.unfinishedRequest(), "an unreachable run's request was ended");
+	(await slot.lock(AbortSignal.timeout(1000)))();
+});
+
+test("wait outlasts a brief orphan check, so its question can be answered", async (t) => {
+	const { f, slot, work, die } = await hungLauncher(t, { type: "needs-answer", result: "Keep the old API?" });
+	die();
+	const release = await slot.lock();
+	work.open();
+	const waiting = f.run("wait");
+	await delay(1000);
+	release();
+	assert.equal((await waiting).code, EXIT.question);
+	assert.ok(slot.pendingId());
+	const answered = await f.run("answer", "yes");
+	assert.equal(answered.code, EXIT.report, answered.stderr);
 });

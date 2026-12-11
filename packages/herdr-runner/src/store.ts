@@ -29,6 +29,9 @@ export interface HerdrTask {
 	maxTurns?: number;
 	depth: number;
 	model?: string;
+	/** Pi's selection at attach, separate from the launch arguments used for cold resume. */
+	selectedModel?: string;
+	defaultReviewEffort?: boolean;
 	thinking?: string;
 	parentPaneId?: string;
 	/** Stable local managed ownership; pane IDs are only the current delivery address. */
@@ -345,7 +348,7 @@ export class HerdrStore {
 	requestCancellation(ref: RunRef, now: number) { return this.call("requestCancellation", ref, now); }
 	expireUnacceptedRun(ref: RunRef, now: number) { return this.call("expireUnacceptedRun", ref, now); }
 	recordPaneClosed(ref: RunRef, now: number) { return this.call("recordPaneClosed", ref, now); }
-	attach(paneId: string, sessionFile: string, sessionId: string) { return this.call("attach", paneId, sessionFile, sessionId); }
+	attach(paneId: string, sessionFile: string, sessionId: string, model?: string) { return this.call("attach", paneId, sessionFile, sessionId, model); }
 	claudeBinding(agentId: string) { return this.call("claudeBinding", agentId); }
 	claudeHook(agentId: string, input: import("./claude.ts").ClaudeHookInput, now: number) { return this.call("claudeHook", agentId, input, now); }
 	claimNextCommand(agentId: string, token: string, streaming: boolean) { return this.call("claimNextCommand", agentId, token, streaming); }

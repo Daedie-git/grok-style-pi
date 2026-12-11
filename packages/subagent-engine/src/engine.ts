@@ -495,9 +495,11 @@ export class Engine {
 		}
 		const model = invocation.ctx.modelRegistry.find(modelChoice.model.provider, modelChoice.model.id) ?? parentModel;
 		const parentThinking = (caller.agentId ? this.backend?.session(caller.agentId)?.thinkingLevel : undefined) ?? root.pi.getThinkingLevel();
+		const externalReview = definition.agentType === "review" && (params.machine?.trim() || params.runtime === "claude-code");
 		const effortChoice = resolveEffort({
-			invocation: params.effort, definition: definition.effort, roleDefault: roleDefaultEffort(definition.agentType),
-			parent: parentThinking, env: this.deps.env, isFork,
+			invocation: params.effort, definition: definition.effort,
+			roleDefault: roleDefaultEffort(definition.agentType, externalReview ? params.model ?? definition.model : model.id),
+			parent: parentThinking, env: externalReview ? {} : this.deps.env, isFork,
 		});
 
 		const agentId = newAgentId();
@@ -818,7 +820,7 @@ export class Engine {
 				agentId: meta.agentId, agentType: meta.agentType, description: meta.description, backend: meta.backend,
 				disposition: conversation.disposition, running: Boolean(conversation.active), runId: conversation.active?.runId ?? run?.runId,
 				status: run?.status, startedAt: conversation.active?.startedAt ?? run?.startedAt, endedAt: run?.endedAt,
-				model: meta.model?.effective, effort: meta.effort?.effective, depth: meta.spawnDepth,
+				model: meta.model?.effective ?? meta.selectedModel, effort: meta.effort?.effective, depth: meta.spawnDepth,
 			};
 			if (meta.name) snapshot.name = meta.name;
 			if (meta.ownerAgentId) snapshot.ownerAgentId = meta.ownerAgentId;
@@ -1038,7 +1040,7 @@ export class Engine {
 			...(params.runtime === "claude-code"
 				? { model: params.model ?? (definition.model === "inherit" ? undefined : definition.model), thinking: params.effort ?? definition.effort }
 				: params.machine?.trim()
-					? { model: params.model ?? (definition.model === "inherit" ? undefined : definition.model), thinking: params.effort ?? definition.effort }
+					? { model: meta.model?.effective, thinking: definition.agentType === "review" && meta.model ? meta.effort?.effective : params.effort ?? definition.effort }
 					: { model: meta.model?.effective, thinking: meta.effort?.effective }),
 			definitionsCwd: invocation.ctx.cwd, machine: params.machine?.trim() || undefined, machineCwd: params.machine_cwd,
 		}, invocation.ctx, { background, signal: invocation.signal });

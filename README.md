@@ -212,12 +212,14 @@ With `integrations/subagents.ts`, configure each agent's defaults under `subagen
   "subagents": {
     "explore": { "model": "inherit", "effort": "medium" },
     "plan": { "model": "inherit", "effort": "high" },
-    "review": { "model": "inherit", "effort": "high" },
+    "review": { "model": "inherit" },
     "general-purpose": { "model": "inherit", "effort": "medium" },
     "researcher": { "model": "inherit", "effort": "high" }
   }
 }
 ```
+
+`review` defaults to `medium` on GPT‑6.3 Astra and `high` on other models. Remove any pinned `review.effort` to use this default.
 
 `model` accepts `inherit`, a model alias such as `sonnet`, or `provider/model-id`. `effort` accepts `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`; the selected model may clamp unsupported levels. Either field is optional; remove it to restore the agent definition's default. Custom agent types can use the same mapping. Invalid entries report a configuration error instead of silently ignoring misspelled fields.
 
@@ -239,7 +241,7 @@ Load `integrations/subagents.ts` instead of the default Grok entrypoint to use t
 
 When switching an existing package installation, disable this package's default extension: use `{"source":"/path/to/grok-style-pi","extensions":[]}` in `packages` and add `/path/to/grok-style-pi/integrations/subagents.ts` to `extensions`. Themes remain installed. Load only one Grok entrypoint and only one subagent extension, then run `/reload`. The combined entrypoint includes the same core chrome and codemode styling as the default entrypoint.
 
-The activity bar reserves space above the composer when a shell tool or engine subagent runs. Agent rows show the effective model and effort reported by the engine. Click **View** to follow its live output, **Stop** to request a user-source cancellation of that agent, or **Close** to hide it without cancelling. Hidden agents remain accessible through `/activity`, and resumed agents reappear. Stopping a shell command preserves its parent turn and peers. Separate **Active subagents** and **Active tasks** sections show up to three entries each; the latter are shell commands, not the engine's shared task list. Finished entries leave the bar but remain inspectable through `/activity` (up to twelve). A child other than a fork or unattended workflow agent can end its run with `needs_answer`: the activity view shows “needs answer”, and its notice or foreground result leads with the question. Reply with `SendMessage` to resume the same child with the answer.
+The activity bar reserves space above the composer when a shell tool or engine subagent runs. Agent rows show the effective model and effort reported by the engine. When a remote Pi uses its own default, the model appears after the remote child attaches and reports its selection. Older remote installations may show only the effort. Click **View** to follow its live output, **Stop** to request a user-source cancellation of that agent, or **Close** to hide it without cancelling. Hidden agents remain accessible through `/activity`, and resumed agents reappear. Stopping a shell command preserves its parent turn and peers. Separate **Active subagents** and **Active tasks** sections show up to three entries each; the latter are shell commands, not the engine's shared task list. Finished entries leave the bar but remain inspectable through `/activity` (up to twelve). A child other than a fork or unattended workflow agent can end its run with `needs_answer`: the activity view shows “needs answer”, and its notice or foreground result leads with the question. Reply with `SendMessage` to resume the same child with the answer.
 
 Streaming activity redraws are coalesced to one per 16 ms; cancellation and terminal statuses update immediately. Public `agentSnapshots()` values restore run metrics after handover, while `workflowSnapshots()` restores each active workflow's logical states, including cached and queued calls and workflow-level failures. Engine events feed transcripts bounded to the latest 64,000 characters. The activity adapter never reads the engine's mutable registry. Engine-managed pane agents appear alongside in-process agents, subject to the events their backend provides.
 

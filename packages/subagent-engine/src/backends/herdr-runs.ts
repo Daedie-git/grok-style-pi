@@ -4,7 +4,7 @@ import { launchResultText } from "../policy/text.ts";
 
 export type PanePhase = "queued" | "starting" | "running" | "blocked" | "completed" | "failed" | "stopped" | "needs-answer";
 export type PaneTerminalPhase = Extract<PanePhase, "completed" | "failed" | "stopped" | "needs-answer">;
-export interface PaneRead { phase: PanePhase; resultText: string; text: string; status: string; runId?: string }
+export interface PaneRead { phase: PanePhase; resultText: string; text: string; status: string; runId?: string; selectedModel?: string; thinking?: string }
 export interface PaneNotice { noticeId: string; agentId: string; herdrAgentId: string; runId: string; phase: PaneTerminalPhase; text: string; machine?: string }
 export interface PaneRequest {
 	prompt: string; description: string; subagentType: string; cwd: string; runInBackground: boolean;
@@ -136,6 +136,7 @@ export class HerdrRuns {
 		this.unsubscribe = unsubscribe;
 		active = true;
 		for (const notice of buffered) this.receive(notice);
+		for (const run of this.runs.values()) this.observeRuntime(run);
 		for (const pending of [...this.notices.values(), ...this.acks.values(), ...this.destinationWrites.values()]) { pending.attempts = 0; pending.next = this.now(); }
 		void this.retryPending();
 		return () => { if (this.generation === generation) { this.generation++; this.unsubscribe?.(); this.unsubscribe = undefined; this.port = undefined; } };
@@ -360,7 +361,36 @@ export class HerdrRuns {
 		this.runs.set(runId, run);
 		this.byHerdr.set(key(ref.agentId, ref.runId), run);
 		this.host.trackRun(meta.agentId, runId, run.handle, background);
+		this.observeRuntime(run);
 		return run;
+	}
+
+	/** The remote Pi chooses its default after spawn. Bound retries for older workers that never report it. */
+	private observeRuntime(run: LiveRun): void {
+		if (!run.meta.herdr?.machine || run.meta.model || !this.available()) return;
+		const generation = this.generation;
+		const current = () => this.available() && this.generation === generation && !run.settling && !run.outcome
+			&& this.runs.get(run.identity.runId) === run && run.ownerMeta.herdr?.runId === run.identity.herdrRunId;
+		// Cover the runner's full Pi startup window, including slow machine launches.
+		const deadline = this.now() + 120_000;
+		const schedule = (attempt: number) => this.schedule(() => {
+			void probe(attempt).catch((error) => this.host.diagnostic(errorText(error)));
+		}, Math.min(5000, 500 * 2 ** attempt));
+		const probe = async (attempt: number): Promise<void> => {
+			if (!current()) return;
+			const read = await this.readCaptured(run).catch(() => undefined);
+			if (!current()) return;
+			if (!read?.selectedModel) {
+				if (this.now() < deadline && !(read && terminal(read.phase))) schedule(attempt + 1);
+				return;
+			}
+			const meta = run.ownerMeta;
+			meta.selectedModel = read.selectedModel;
+			if (read.thinking) meta.effort = { ...meta.effort, effective: read.thinking };
+			this.emit(run, { type: "runtime", model: read.selectedModel, effort: meta.effort?.effective });
+			this.host.persist(meta);
+		};
+		schedule(0);
 	}
 	private transport(): HerdrRunsPort {
 		if (!this.available()) throw new Error("Herdr pane transport is unavailable");

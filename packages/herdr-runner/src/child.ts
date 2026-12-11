@@ -14,6 +14,8 @@ export interface ChildMessenger {
 export interface ChildIdentity {
 	sessionFile: string;
 	sessionId: string;
+	model?: string;
+	applyReviewDefault?(agentId: string, effort: "medium" | "high"): void;
 	checkpoint?: { ref: RunRef; event: ExecutionEvent };
 }
 
@@ -52,9 +54,10 @@ export function commandMessage(command: Command): string {
 /** Attach by pane AND session identity. Starting a different conversation never inherits tool restrictions. */
 export async function createChildSession(store: HerdrStore, paneId: string, identity: ChildIdentity, messenger: ChildMessenger): Promise<ChildSession | undefined> {
 	if (!paneId || !identity.sessionFile) return undefined;
-	const binding = await store.attach(paneId, identity.sessionFile, identity.sessionId);
+	const binding = await store.attach(paneId, identity.sessionFile, identity.sessionId, identity.model);
 	if (!binding) return undefined;
 	const { agent, token } = binding;
+	if (agent.defaultReviewEffort && (agent.thinking === "medium" || agent.thinking === "high")) identity.applyReviewDefault?.(agent.id, agent.thinking);
 	let active: RunRef | undefined;
 	let armed = false;
 	let cancelling = false;

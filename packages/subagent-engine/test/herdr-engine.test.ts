@@ -24,6 +24,7 @@ class FakeHerdr implements HerdrBackendHandle {
 	readonly runs = new Map<string, PaneRun>();
 	private readonly listeners = new Set<(notice: HerdrBackendNotice) => void>();
 	foreground: "completed" | "blocked" = "completed";
+	selectedModel?: string;
 	readGate?: Promise<void>;
 	spawnGate?: Promise<void>;
 	autoCancel = true;
@@ -48,7 +49,7 @@ class FakeHerdr implements HerdrBackendHandle {
 			run.status = this.foreground;
 			run.text = this.foreground === "blocked" ? "Approve this action in the Herdr pane" : "Pane report: inspected src/panes.ts";
 		}
-		return { status: run.status, phase: run.status, resultText: run.text, text: run.text, runId: run.runId };
+		return { selectedModel: this.selectedModel, thinking: "medium", status: run.status, phase: run.status, resultText: run.text, text: run.text, runId: run.runId };
 	}
 	async steer(agentId: string, message: string) {
 		this.steering.push({ agentId, message });
@@ -537,6 +538,39 @@ test("a Claude Code pane falls back to the definition's native model and effort"
 	await harness.parent.prompt("Claude pane", { source: "extension" });
 	assert.equal(fake.spawns[0].model, "claude-opus-5-5");
 	assert.equal(fake.spawns[0].thinking, "high");
+});
+
+test("a remote review updates the live activity row and snapshot when Pi reports its default", { timeout: 20_000 }, async (t) => {
+	const { harness, fake } = await setup(t, ({ index }) => index === 0
+		? { tools: [{ name: "Agent", args: { ...assignment, machine: "laptop", subagent_type: "review" } }] } : { text: "Working" });
+	const labels: (string | undefined)[] = [];
+	const adapter = new SubagentAdapter(harness.engine, (entry) => labels.push(entry.model));
+	t.after(() => adapter.dispose());
+	await harness.parent.prompt("Review remotely", { source: "extension" });
+	assert.equal(fake.spawns[0].model, undefined);
+	assert.equal(fake.spawns[0].thinking, undefined);
+	await until(() => fake.reads.length > 0);
+	fake.selectedModel = "openai-codex/gpt-6.3-astra";
+	await until(() => labels.includes("openai-codex/gpt-6.3-astra · medium"));
+	assert.equal(harness.engine.agentSnapshots()[0].model, fake.selectedModel);
+	assert.equal(harness.engine.agentSnapshots()[0].effort, "medium");
+});
+
+test("Claude Code reviews do not use the Astra parent's effort default", async (t) => {
+	const { harness } = await setup(t, ({ index }) => index === 0
+		? { tools: [{ name: "Agent", args: { ...assignment, runtime: "claude-code", subagent_type: "review" } }] } : { text: "Working" });
+	harness.parent.agent.state.model = { ...harness.parent.model!, id: "gpt-6.3-astra" };
+	await harness.parent.prompt("Review in Claude Code", { source: "extension" });
+	assert.equal(harness.engine.agentSnapshots()[0].effort, "high");
+});
+
+test("remote Astra reviews ignore the local forced effort and honor explicit effort", async (t) => {
+	const args = { ...assignment, machine: "laptop", subagent_type: "review", model: "openai-codex/gpt-6.3-astra" };
+	const { harness, fake } = await setup(t, ({ index }) => index === 0 ? { tools: [
+		{ name: "Agent", args }, { name: "Agent", args: { ...args, name: "explicit", effort: "low" } },
+	] } : { text: "Working" }, { env: { PI_SUBAGENT_EFFORT: "high" } });
+	await harness.parent.prompt("Review remotely", { source: "extension" });
+	assert.deepEqual(fake.spawns.map((spawn) => spawn.thinking).sort(), ["low", "medium"]);
 });
 
 test("configured review defaults reach both local and machine pane requests", { timeout: 20_000 }, async (t) => {

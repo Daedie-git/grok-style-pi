@@ -1,3 +1,4 @@
+import { defaultReviewThinking } from "./agent-file.ts";
 import { isDeepStrictEqual } from "node:util";
 import { DatabaseSync } from "node:sqlite";
 import { parentPort, threadId, workerData } from "node:worker_threads";
@@ -537,16 +538,21 @@ const operations = {
 	recordPaneClosed(ref: RunRef, now: number): RunSnapshot {
 		return transaction(() => agent(ref.agentId)?.paneClose ? run(ref) : saveRun(transition(run(ref), { type: "failed", error: departureError(run(ref), ref) }, now)));
 	},
-	attach(paneId: string, sessionFile: string, sessionId: string): ChildBinding | undefined {
+	attach(paneId: string, sessionFile: string, sessionId: string, model?: string): ChildBinding | undefined {
 		return transaction(() => {
 			const record = operations.agentForSession(paneId, sessionFile);
 			if (!record || record.paneState === "parked" || (record.sessionId && record.sessionId !== sessionId)) return undefined;
 			const token = randomUUID();
-			saveAgent({ ...record, sessionId, paneState: undefined });
+			const attached = { ...record, sessionId, paneState: undefined };
+			if (model && record.runtime !== "claude-code") {
+				attached.selectedModel = model;
+				if (record.defaultReviewEffort) attached.thinking = defaultReviewThinking(model);
+			}
+			saveAgent(attached);
 			db.prepare("UPDATE agents SET binding=? WHERE id=?").run(token, record.id);
 			const value = run({ agentId: record.id, runId: record.currentRunId });
 			const ambiguous = commands(value).some((command) => command.state === "dispatching");
-			return { agent: { ...record, sessionId }, token, run: value, ambiguous };
+			return { agent: attached, token, run: value, ambiguous };
 		});
 	},
 	claudeBinding(agentId: string): ChildBinding | undefined {

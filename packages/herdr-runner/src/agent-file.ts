@@ -9,6 +9,10 @@ export interface ParsedAgentFile {
 	isolation?: string;
 }
 
+export function defaultReviewThinking(model?: string): "medium" | "high" {
+	return model?.split("/").at(-1) === "gpt-6.3-astra" ? "medium" : "high";
+}
+
 /** Role defaults apply only when neither the request nor agent file sets thinking. */
 export function defaultThinking(subagentType: string): "medium" | "high" | undefined {
 	const words = subagentType.toLowerCase().split(/[^a-z]+/);

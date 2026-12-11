@@ -10,7 +10,7 @@ export interface HerdrBackendHandle {
 	/** Saved-machine selectors and host-specific launch guidance for the orchestrator's Agent tool. */
 	readonly machineGuidance?: string;
 	spawn(request: HerdrBackendRequest, ctx: ExtensionContext, signal?: AbortSignal): Promise<{ agentId: string; runId: string; text: string }>;
-	read(agentId: string, options: { runId?: string; wait?: boolean; signal?: AbortSignal }): Promise<{ status: string; phase: RunPhase; resultText: string; text: string; runId?: string }>;
+	read(agentId: string, options: { runId?: string; wait?: boolean; signal?: AbortSignal }): Promise<{ status: string; phase: RunPhase; resultText: string; text: string; runId?: string; selectedModel?: string; thinking?: string }>;
 	steer(agentId: string, message: string, options?: { runId?: string }): Promise<{ ok: boolean; message: string }>;
 	resume(agentId: string, prompt: string, ctx: ExtensionContext): Promise<{ runId: string; text: string }>;
 	cancel(agentId: string, options?: { runId?: string }): Promise<{ acknowledged: boolean; message: string }>;
@@ -65,7 +65,8 @@ export function createBackendController(host: BackendHost) {
 			const { id, runner, record } = await resolve(agentId);
 			const ref = { agentId: id, runId: options.runId ?? record.currentRunId };
 			const snapshot = options.wait ? await runner.wait(ref, options.signal) : await runner.read(ref);
-			return { status: snapshot.phase, phase: snapshot.phase, resultText: snapshot.result ?? snapshot.error ?? "", runId: snapshot.runId, text: formatStatus(record, snapshot, runner.machine) };
+			const runtime = record.currentRunId === snapshot.runId && record.selectedModel ? { selectedModel: record.selectedModel, thinking: record.thinking } : {};
+			return { ...runtime, status: snapshot.phase, phase: snapshot.phase, resultText: snapshot.result ?? snapshot.error ?? "", runId: snapshot.runId, text: formatStatus(record, snapshot, runner.machine) };
 		},
 		async steer(agentId, message, options) {
 			const { id, runner, record } = await resolve(agentId);

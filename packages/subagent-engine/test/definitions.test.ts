@@ -155,11 +155,12 @@ test("built-ins expose immutable-by-call contracts and gated fork", () => {
 	assert.match(definitions[4].prompt, /a broken rule is a finding without a failure scenario/);
 	assert.deepEqual(definitions[4].tools, ["read", "grep", "find", "ls", "bash"]);
 	assert.equal(definitions[4].isolated, true);
-	assert.equal(definitions[4].effort, "high");
+	assert.equal(definitions[4].effort, undefined, "review effort depends on the selected model");
 	assert.equal(definitions[4].runtime, undefined);
 	assert.equal(definitions.some((d) => d.agentType === "adversarial-reviewer"), false);
 	const adversarial = builtInDefinitions({ forkEnabled: false, claudeCode: true }).find((d) => d.agentType === "adversarial-reviewer")!;
-	for (const key of ["prompt", "tools", "disallowedTools", "isolated", "omitClaudeMd", "effort"] as const) assert.deepEqual(adversarial[key], definitions[4][key]);
+	assert.equal(adversarial.effort, "high");
+	for (const key of ["prompt", "tools", "disallowedTools", "isolated", "omitClaudeMd"] as const) assert.deepEqual(adversarial[key], definitions[4][key]);
 	assert.equal(adversarial.runtime, "claude-code");
 	assert.equal(adversarial.model, "opus");
 	assert.equal(definitions[5].maxTurns, 200);

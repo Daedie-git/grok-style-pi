@@ -82,6 +82,35 @@ function fixture() {
 	};
 }
 
+test("a slow remote Pi can report its selection throughout the startup window", async (t) => {
+	const f = fixture();
+	let now = 0;
+	const timers: (() => void)[] = [];
+	const runs = new HerdrRuns(f.host, { now: () => now, schedule(callback, delay) {
+		timers.push(() => { now += delay; callback(); });
+		return { cancel() {} };
+	} });
+	t.after(() => runs.dispose());
+	const adapter = new HerdrBackendAdapter(f.transport);
+	const spawn = adapter.spawn.bind(adapter);
+	adapter.spawn = async (...args) => {
+		const launched = await spawn(...args);
+		launched.meta.herdr!.machine = "laptop";
+		return launched;
+	};
+	const read = adapter.read.bind(adapter);
+	adapter.read = async (...args) => ({ ...await read(...args), selectedModel: now >= 110_000 ? "provider/model" : undefined });
+	runs.rebind(adapter);
+	await runs.spawn(f.meta, f.runId, f.request, f.ctx, { background: true });
+	while (timers.length && now < 125_000) {
+		timers.shift()!();
+		await new Promise<void>((resolve) => setImmediate(resolve));
+	}
+	assert.equal(f.meta.selectedModel, "provider/model");
+	assert.equal(f.meta.model, undefined, "observing a remote default must not change continuation policy");
+	assert.equal(timers.length, 0);
+});
+
 for (const order of ["before", "after"] as const) test(`restore reconstructs a saved live pane ${order} rebind without spawning it again`, async (t) => {
 	const original = fixture();
 	await original.spawn();

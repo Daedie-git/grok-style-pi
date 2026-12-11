@@ -107,7 +107,8 @@ export class SubagentAdapter {
 			this.publish(run.activity, false);
 		} else if (event.type === "run-event" && active(run.activity)) {
 			const change = event.event;
-			if (change.type === "text") this.append(run, change.delta);
+			if (change.type === "runtime") run.activity.model = subagentRuntimeLabel(change);
+			else if (change.type === "text") this.append(run, change.delta);
 			else if (change.type === "tool") {
 				if (change.phase === "start") run.tools.set(change.toolCallId, change.toolName);
 				else run.tools.delete(change.toolCallId);

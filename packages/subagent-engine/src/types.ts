@@ -169,6 +169,8 @@ export interface AgentMeta {
 	workflow?: { taskId: string; runId: string; logicalIndex: number; attempt?: number; label?: string; phase?: string };
 	forkParentTools?: string[];
 	model?: { requested?: string; effective: string };
+	/** Observed remote default for display only, not a launch or continuation constraint. */
+	selectedModel?: string;
 	effort?: { requested?: string; effective: string };
 	definition: AgentDefinition;
 	missingTools?: string[];
@@ -271,6 +273,7 @@ export interface BackendCapabilities {
 
 export type BackendEvent =
 	| { type: "started" }
+	| { type: "runtime"; model: string; effort?: string }
 	/** The run dispatched its first provider request (its prompt reached the model). */
 	/** promptIncluded: whether the run's prompt survived context transforms into the first request (re-review RR03). */
 	| { type: "dispatched"; promptIncluded?: boolean }

@@ -104,6 +104,9 @@ test("numeric, auto, unset and invalid efforts are ignored with a note and lower
 });
 
 test("role defaults match whole role words, high reasoning roles before medium roles", () => {
+	assert.equal(roleDefaultEffort("review", "gpt-6.3-astra"), "medium");
+	assert.equal(roleDefaultEffort("review", "gpt-6.1-sol"), "high");
+	assert.equal(roleDefaultEffort("plan", "gpt-6.3-astra"), "high");
 	for (const role of ["review", "reviewer", "reviewing", "CODE-REVIEWER", "implement-review", "research", "researcher", "researching", "Plan", "planner", "planning", "general-purpose-research", "implement-plan"]) assert.equal(roleDefaultEffort(role), "high");
 	for (const role of ["general-purpose", "plugin:GENERAL-PURPOSE", "explore", "explorer", "exploration", "exploring", "implement", "implementer", "implementation", "implementing", "plugin:EXPLORER"]) assert.equal(roleDefaultEffort(role), "medium");
 	for (const role of ["preview", "reviewable", "general-purposeful", "researchable", "planet", "explorers", ""]) assert.equal(roleDefaultEffort(role), undefined);

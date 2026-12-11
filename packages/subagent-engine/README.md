@@ -62,7 +62,7 @@ Skills whose frontmatter sets `context: fork` run as their own agents. The model
 
 ## Behavior worth knowing
 
-- **Reasoning defaults.** General-purpose, explore and implementer roles default to `medium`; review, research and plan roles default to `high`. Explicit invocation or definition effort overrides these defaults, and `PI_SUBAGENT_EFFORT` overrides all three. Other roles inherit the parent's effort; forks always inherit it.
+- **Reasoning defaults.** General-purpose, explore and implementer roles default to `medium`; review, research and plan roles default to `high`, except `review` on `gpt-6.3-astra`, which defaults to `medium`. Explicit invocation or definition effort overrides these defaults, and `PI_SUBAGENT_EFFORT` overrides all three. Other roles inherit the parent's effort; forks always inherit it.
 - **Delegation policy.** Small, bounded tasks stay inline; delegation must justify its briefing, waiting and checking costs before choosing an agent type. The engine adds this guidance to the system prompt and `Agent` description; `agent-listing` entries record available types and changes. Set `PI_SUBAGENT_AUTONOMY=explicit`, or use the Grok setting, if agents should launch only when you ask.
 - **Limits.**
   - Ordinary launches allow 20 concurrent agents and 3 levels by default. Set `maxSubagentDepth` (positive integer) and `workflowsEnabled` (boolean, default `true`) in `<agent-dir>/subagents.json`. Depth `1` allows children but not grandchildren. Disabling workflows removes both `Workflow` and `RunWorkflow`. Invalid settings fail extension initialization rather than silently relaxing limits.

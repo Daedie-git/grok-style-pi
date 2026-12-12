@@ -143,6 +143,27 @@ test("the next parent request can answer two panes while a third keeps running",
 	assert.equal(harness.requests.parent, 4, "one continuation for both questions and one for the answers' tool results");
 });
 
+test("a question during a failed provider request wakes the parent once after retries", { timeout: 20_000 }, async (t) => {
+	const requests: string[] = [];
+	let release!: () => void;
+	const gate = new Promise<void>((resolve) => { release = resolve; });
+	const { harness, fake } = await setup(t, ({ index, messages }) => {
+		requests.push(JSON.stringify(messages));
+		if (index === 0) return { tools: [{ name: "Agent", args: assignment }] };
+		if (index === 1) return { wait: gate, then: { error: "Provider failed" } };
+		return { text: "Done" };
+	});
+	const prompt = harness.parent.prompt("Launch", { source: "extension" });
+	await until(() => requests.length === 2);
+	fake.notice("pane-1", "needs-answer", "Which failure policy?");
+	await until(() => !firstProxy(harness).active);
+	release();
+	await prompt;
+	assert.equal(requests.length, 3);
+	assert.match(requests[2], /Which failure policy/);
+	assert.equal(rootNotices(harness).length, 1);
+});
+
 test("clearing steering and aborting preserves a pane question and direct message without restarting the parent", { timeout: 20_000 }, async (t) => {
 	const requests: string[] = [];
 	const { harness, fake } = await setup(t, ({ index, messages }) => {

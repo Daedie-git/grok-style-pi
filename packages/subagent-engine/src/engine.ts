@@ -2,7 +2,7 @@
 // SendMessage and TaskStop behaviors shared by the root tools and every child's installer.
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import type { BoundaryResult, BoundaryState, CustomMessageEntryDraft, ExtensionAPI, ExtensionContext, ModelRuntime, ToolInfo } from "@earendil-works/pi-coding-agent";
+import type { AgentBeforeSettleEvent, BoundaryResult, CustomMessageEntryDraft, ExtensionAPI, ExtensionContext, ModelRuntime, ToolInfo, TurnEndEvent } from "@earendil-works/pi-coding-agent";
 import type { Model } from "@earendil-works/pi-ai";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { InProcessBackend, type SessionSpec } from "./backends/in-process.ts";
@@ -1696,13 +1696,15 @@ export class Engine {
 	}
 
 	/** Keep busy-root deliveries in the journal, not Pi's discardable steering queue. A draft isn't a receipt. */
-	rootBoundary(event: BoundaryState): BoundaryResult | undefined {
+	rootBoundary(event: TurnEndEvent | AgentBeforeSettleEvent): BoundaryResult | undefined {
 		this.observeReceipts();
+		// An error ends the low-level loop. Let Pi retry first, then deliver at the next successful turn or before settlement.
+		if (event.type === "turn_end" && event.outcome === "error") return;
 		const batch = this.pendingRoot();
 		if (!batch) return;
 		return {
 			entries: [...event.entries, ...batch.entries],
-			...(batch.wake && event.outcome === "completed" ? { continue: true } : {}),
+			...(batch.wake && event.outcome !== "aborted" ? { continue: true } : {}),
 		};
 	}
 

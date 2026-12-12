@@ -20,12 +20,13 @@ import {
 	NATIVE_COMPACTION_VERSION,
 	replaceCheckpointedMessages,
 	resolveCodexResponsesUrl,
+	serializeCodexBranch,
 	spliceCheckpointHistory,
+	withoutOverflowResponse,
 	stripInputFromPayload,
 	usableNativeCheckpoint,
 	type JsonObject,
 	type NativeCompactionDetails,
-	type ResponseItem,
 } from "./native-compaction.ts";
 
 type CachedPayloadShape = {
@@ -109,6 +110,7 @@ function setFeatureHeader(headers: Record<string, string | null>): void {
 export function registerCodexCompactionExtension(pi: ExtensionAPI, hostVersion = VERSION): void {
 	const payloadShapeBySession = new Map<string, CachedPayloadShape>();
 	const useLegacyFallback = needsLegacyCompactionFallback(hostVersion);
+	const useHostSerializer = !isVersionBefore(hostVersion, "1.1.0");
 	const hasFullContextHook = !isVersionBefore(hostVersion, PI_FULL_CONTEXT_MIN_VERSION);
 	let legacyCompaction: LegacyCompactionState | undefined;
 	let pendingCheckpoint: PendingCheckpoint | undefined;
@@ -146,8 +148,8 @@ export function registerCodexCompactionExtension(pi: ExtensionAPI, hostVersion =
 
 	const createNativeCheckpoint = async (params: {
 		ctx: ExtensionContext;
-		model: Model<any>;
-		input: ResponseItem[];
+		model: Model<"openai-codex-responses">;
+		branch: SessionEntry[];
 		basePayload?: JsonObject;
 		signal?: AbortSignal;
 	}): Promise<{ details: NativeCompactionDetails; usage?: Awaited<ReturnType<typeof callRemoteCompaction>>["usage"] }> => {
@@ -157,14 +159,21 @@ export function registerCodexCompactionExtension(pi: ExtensionAPI, hostVersion =
 		}
 		const sessionId = params.ctx.sessionManager.getSessionId();
 		const allTools = pi.getAllTools();
-		const body = buildCompactionRequestBody({
-			basePayload: params.basePayload,
-			model: params.model,
-			input: params.input,
-			instructions: params.ctx.getSystemPrompt(),
-			tools: buildToolPayload(allTools, pi.getActiveTools()),
-			sessionId,
-		});
+		const activeTools = pi.getActiveTools();
+		const { model, branch, ctx } = params;
+		const { input, payload } = useHostSerializer
+			? await serializeCodexBranch({
+				ctx, model, branch, apiKey: auth.apiKey, tools: allTools.filter(tool => activeTools.includes(tool.name)),
+			})
+			: {
+				input: effectiveInputForBranch({ branch, model, tools: allTools }),
+				payload: {
+					...params.basePayload,
+					instructions: ctx.getSystemPrompt(),
+					tools: buildToolPayload(allTools, activeTools),
+				},
+			};
+		const body = buildCompactionRequestBody({ basePayload: payload, model, input, sessionId });
 		const remote = await callRemoteCompaction({
 			url: resolveCodexResponsesUrl(effectiveBaseUrl(params.model)),
 			headers: buildCodexHeaders({ apiKey: auth.apiKey, headers: auth.headers, sessionId }),
@@ -177,7 +186,7 @@ export function registerCodexCompactionExtension(pi: ExtensionAPI, hostVersion =
 				kind: NATIVE_COMPACTION_KIND,
 				version: NATIVE_COMPACTION_VERSION,
 				modelKey: modelKey(params.model),
-				replacementHistory: buildReplacementHistory(params.input, remote.compactionItem),
+				replacementHistory: buildReplacementHistory(input, remote.compactionItem),
 			},
 			usage: remote.usage,
 		};
@@ -247,15 +256,17 @@ export function registerCodexCompactionExtension(pi: ExtensionAPI, hostVersion =
 			ctx.abort();
 		}
 
-		const basePayload = stripInputFromPayload(event.payload);
-		payloadShapeBySession.set(sessionId, { modelKey: modelKey(model), payload: basePayload });
+		if (!useHostSerializer) {
+			const basePayload = stripInputFromPayload(event.payload);
+			payloadShapeBySession.set(sessionId, { modelKey: modelKey(model), payload: basePayload });
+		}
 
 		const branch = ctx.sessionManager.getBranch() as SessionEntry[];
 
 		try {
 			const checkpoint = usableNativeCheckpoint(branch, model);
 			if (!checkpoint) return undefined;
-			let input: ResponseItem[];
+			let input;
 			if (hasFullContextHook) {
 				const pending = pendingCheckpoint;
 				if (pending?.sessionId !== sessionId || pending.entryId !== checkpoint.entryId) {
@@ -288,17 +299,11 @@ export function registerCodexCompactionExtension(pi: ExtensionAPI, hostVersion =
 		try {
 			const sessionId = ctx.sessionManager.getSessionId();
 			const branch = event.branchEntries as SessionEntry[];
-			const input = effectiveInputForBranch({
-				branch,
-				model,
-				tools: pi.getAllTools(),
-				excludeLastAssistantError: event.reason === "overflow" && event.willRetry,
-			});
 			const cached = payloadShapeBySession.get(sessionId);
 			const native = await withCompactionStatus(ctx, () => createNativeCheckpoint({
 				ctx,
 				model,
-				input,
+				branch: event.reason === "overflow" && event.willRetry ? withoutOverflowResponse(branch) : branch,
 				basePayload: cached?.modelKey === modelKey(model) ? cached.payload : undefined,
 				signal: event.signal,
 			}));

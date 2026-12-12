@@ -4,10 +4,11 @@ import {
 	buildContextEntries,
 	buildSessionContext,
 	convertToLlm,
+	type ExtensionContext,
 	type SessionEntry,
 	type ToolInfo,
 } from "@earendil-works/pi-coding-agent";
-import { calculateCost, type Message, type Model, type Usage } from "@earendil-works/pi-ai";
+import { calculateCost, normalizeContext, type Message, type Model, type Usage } from "@earendil-works/pi-ai";
 
 export const NATIVE_COMPACTION_KIND = "openai-codex-native-compaction";
 export const NATIVE_COMPACTION_VERSION = 1;
@@ -134,6 +135,26 @@ function normalizedItemId(value: string | undefined): string | undefined {
 // sides derive from the same source id.
 function normalizedCallId(value: string): string {
 	return value.length <= 64 ? value : `call_${shortHash(value)}`;
+}
+
+// Pi truncates foreign call IDs and leaves same-model IDs untouched. Shorten the
+// call part before either path, preserving the provider's separate item ID.
+function shortenCompositeId(id: string): string {
+	const [callId] = id.split("|", 1);
+	return normalizedCallId(callId) + id.slice(callId.length);
+}
+
+function shortenToolCallIds(message: Message): Message {
+	if (message.role === "toolResult") {
+		return { ...message, toolCallId: shortenCompositeId(message.toolCallId) };
+	}
+	if (message.role !== "assistant") return message;
+	return {
+		...message,
+		content: message.content.map(block => block.type === "toolCall"
+			? { ...block, id: shortenCompositeId(block.id) }
+			: block),
+	};
 }
 
 function textSignature(value: unknown): { id?: string; phase?: "commentary" | "final_answer" } {
@@ -386,27 +407,71 @@ export function usableNativeCheckpoint(branch: SessionEntry[], model: Model<any>
 	return checkpoint.checkpoint;
 }
 
+export function withoutOverflowResponse(branch: SessionEntry[]): SessionEntry[] {
+	const lastAssistantIndex = branch.findLastIndex(
+		(entry) => entry.type === "message" && entry.message.role === "assistant",
+	);
+	// Keep the node so later context edits can still traverse its parent chain.
+	return branch.map((entry, index) =>
+		index === lastAssistantIndex && entry.type === "message" && entry.message.role === "assistant"
+			? { ...entry, message: { ...entry.message, stopReason: "error" } }
+			: entry,
+	);
+}
+
+/** Let the host encode its own system updates, tool dialect and reasoning transitions. */
+export async function serializeCodexBranch(params: {
+	ctx: ExtensionContext;
+	model: Model<"openai-codex-responses">;
+	branch: SessionEntry[];
+	apiKey: string;
+	tools: ToolInfo[];
+}): Promise<{ payload: JsonObject; input: ResponseItem[] }> {
+	const { ctx, model, branch } = params;
+	const provider = ctx.modelRegistry.getProvider(model.provider);
+	if (!provider) throw new Error("OpenAI Codex provider is unavailable for compaction.");
+	const checkpoint = usableNativeCheckpoint(branch, model);
+	const marker = `OpenAI Codex native compaction history (${crypto.randomUUID()}).`;
+	const tail = checkpoint ? branch.slice(checkpoint.entryIndex + 1) : branch;
+	const messages = convertToLlm(buildSessionContext(tail).messages).map(shortenToolCallIds);
+	if (checkpoint) {
+		const entry = branch[checkpoint.entryIndex]!;
+		messages.unshift({ role: "user", content: marker, timestamp: Date.parse(entry.timestamp) });
+		if (entry.type === "compaction" && entry.systemMessage) messages.unshift(entry.systemMessage);
+	}
+	if (messages[0]?.role !== "system") {
+		// Imported sessions can predate Pi's persisted prompt and tool declarations.
+		messages.unshift({ role: "system", content: ctx.getSystemPrompt(), toolsAdded: params.tools, timestamp: 0 });
+	}
+
+	// Pi has no separate encode API. An already-cancelled SSE stream reaches onPayload
+	// before transport; throw there too so this can never become a second model turn.
+	let payload: unknown;
+	const result = await provider.streamSimple(model, normalizeContext({ messages }), {
+		apiKey: params.apiKey,
+		reasoning: ctx.thinkingLevel === "off" ? undefined : ctx.thinkingLevel,
+		transport: "sse",
+		signal: AbortSignal.abort(),
+		onPayload(body) {
+			payload = body;
+			throw new Error("Captured Codex compaction payload.");
+		},
+	}).result();
+	if (!isJsonObject(payload) || !Array.isArray(payload.input) || !payload.input.every(isResponseItem)) {
+		throw new Error(result.errorMessage || "Pi did not serialize a Codex compaction payload.");
+	}
+	const input = checkpoint
+		? spliceCheckpointHistory(payload.input, marker, checkpoint.details.replacementHistory)
+		: payload.input;
+	return { payload, input };
+}
+
 export function effectiveInputForBranch(params: {
 	branch: SessionEntry[];
 	model: Model<any>;
 	tools: ToolInfo[];
-	excludeLastAssistantError?: boolean;
 }): ResponseItem[] {
-	let branch = params.branch;
-	if (params.excludeLastAssistantError) {
-		const lastAssistantIndex = branch.findLastIndex(
-			(entry) => entry.type === "message" && entry.message.role === "assistant",
-		);
-		if (lastAssistantIndex >= 0) {
-			// Keep the node so later context edits can still traverse its parent chain.
-			branch = branch.map((entry, index) =>
-				index === lastAssistantIndex && entry.type === "message" && entry.message.role === "assistant"
-					? { ...entry, message: { ...entry.message, stopReason: "error" } }
-					: entry,
-			);
-		}
-	}
-
+	const { branch } = params;
 	const checkpoint = usableNativeCheckpoint(branch, params.model);
 	if (checkpoint) {
 		const tail = branch.slice(checkpoint.entryIndex + 1);
@@ -509,14 +574,12 @@ export function buildToolPayload(allTools: ToolInfo[], activeToolNames: string[]
 }
 
 export function buildCompactionRequestBody(params: {
-	basePayload?: JsonObject;
+	basePayload: JsonObject;
 	model: Model<any>;
 	input: ResponseItem[];
-	instructions: string;
-	tools?: unknown[];
 	sessionId: string;
 }): JsonObject {
-	const base = params.basePayload ? cloneItem(params.basePayload) : {};
+	const base = params.basePayload;
 	const previousText = isJsonObject(base.text) ? base.text : undefined;
 	const include = Array.isArray(base.include)
 		? [...new Set([...base.include.filter((value): value is string => typeof value === "string"), "reasoning.encrypted_content"])]
@@ -527,7 +590,6 @@ export function buildCompactionRequestBody(params: {
 		model: params.model.id,
 		store: false,
 		stream: true,
-		instructions: params.instructions,
 		input: [...params.input.map(cloneItem), { type: "compaction_trigger" }],
 		tool_choice: "auto",
 		parallel_tool_calls: true,
@@ -537,8 +599,6 @@ export function buildCompactionRequestBody(params: {
 			? { verbosity: previousText.verbosity }
 			: { verbosity: "low" },
 	};
-	if (params.tools) body.tools = params.tools;
-	else delete body.tools;
 	delete body.messages;
 	delete body.previous_response_id;
 	// The cached turn budget may be below Codex's minimum for a compaction trigger.

@@ -93,6 +93,8 @@ export function createSubagentEngine(options: SubagentEngineOptions = {}) {
 			exploreAvailable: offered.some((agent) => agent.agentType === "explore"),
 			claudeModels: options.claudeModels,
 		});
+		const aliases = env.PI_SUBAGENT_ALIASES === "1";
+		const installChild = options.childInstaller ?? childInstaller(policy, aliases);
 		const create = (): Engine => {
 			const created = new Engine({
 				env, agentDir, limits, homeDir: options.homeDir ?? homedir(), now: options.now, onSessionCreated: options.onSessionCreated, paneDefault: options.paneDefault,
@@ -100,7 +102,7 @@ export function createSubagentEngine(options: SubagentEngineOptions = {}) {
 				modelRuntime: options.modelRuntime ?? (() => ModelRuntime.create({
 					authPath: join(agentDir, "auth.json"), modelsPath: join(agentDir, "models.json"), modelsStorePath: join(agentDir, "models-store.json"),
 				})),
-				childInstaller: options.childInstaller ?? childInstaller(policy),
+				childInstaller: installChild,
 				taskHooks: options.taskHooks ?? ((owner) => taskHooks(owner.hookEnvironment(), () => owner.rootHookContext())),
 			});
 			options.onEngine?.(created);
@@ -108,7 +110,7 @@ export function createSubagentEngine(options: SubagentEngineOptions = {}) {
 		};
 		let engine = create();
 		registerEngineTools(pi, () => engine, ROOT_CALLER, { policy, panes: options.panes, paneDefault: options.paneDefault, paneGuidance: options.paneGuidance });
-		if (env.PI_SUBAGENT_ALIASES !== "0") registerCompatAliases(pi, () => engine, ROOT_CALLER);
+		if (aliases) registerCompatAliases(pi, () => engine, ROOT_CALLER);
 		if (env.PI_SUBAGENT_TASKS !== "0") registerTaskTools(pi, { store: () => engine.taskStore(), caller: {} });
 		if (limits.workflowsEnabled) registerWorkflowTool(pi, () => engine.workflows());
 		installClaudeMemory(pi, { env, home: options.homeDir ?? homedir(), ...(options.claudeMemory === false ? { guardOnly: true } : options.claudeMemory) });
@@ -135,7 +137,7 @@ export function createSubagentEngine(options: SubagentEngineOptions = {}) {
 				Object.assign(adopted.control.limits, { maxDepth: limits.maxDepth, maxConcurrent: limits.maxConcurrent });
 				adopted.rebindRuntime({
 					limits,
-					childInstaller: options.childInstaller ?? childInstaller(policy),
+					childInstaller: installChild,
 					taskHooks: options.taskHooks ?? ((owner) => taskHooks(owner.hookEnvironment(), () => owner.rootHookContext())),
 					paneDefault: options.paneDefault,
 					agentDefaults: options.agentDefaults, claudeModels: options.claudeModels,
@@ -183,7 +185,9 @@ export function createSubagentEngine(options: SubagentEngineOptions = {}) {
 			if (message.role === "assistant") engine.noteRootOutputTokens(message.usage?.output ?? 0);
 			engine.observeReceipts();
 		});
-		pi.on("turn_end", () => engine.observeReceipts());
-		pi.on("agent_settled", () => engine.observeReceipts());
+		// A /reload can adopt a live engine from before boundary delivery was installed.
+		pi.on("turn_end", (event) => engine.rootBoundary ? engine.rootBoundary(event) : engine.observeReceipts());
+		pi.on("agent_before_settle", (event) => engine.rootBoundary?.(event));
+		pi.on("agent_settled", (event) => engine.rootSettled ? engine.rootSettled(event.aborted) : engine.observeReceipts());
 	};
 }

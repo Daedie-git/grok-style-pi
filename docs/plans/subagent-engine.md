@@ -10,7 +10,7 @@ Sources:
 ## Fixed user decisions
 
 - **Architecture:** an in-process engine on Pi's `createAgentSession`, plus interchangeable backends. Herdr panes become the second backend. The engine replaces `@tintinweb/pi-subagents`.
-- **Public tool surface:** Claude Code 2.1.303: `Agent`, `SendMessage`, `TaskStop`, `TaskCreate`, `TaskGet`, `TaskList`, `TaskUpdate`. The aliases `get_subagent_result`, `steer_subagent` and `Agent.resume` remain.
+- **Public tool surface:** Claude Code 2.1.303: `Agent`, `SendMessage`, `TaskStop`, `TaskCreate`, `TaskGet`, `TaskList`, `TaskUpdate`. Resume agents with `SendMessage`. The compatibility tools `get_subagent_result` and `steer_subagent` require `PI_SUBAGENT_ALIASES=1`; the default coordinator cannot block on a background result.
 - **In scope:** fork, worktree isolation, the shared task list, hooks (SubagentStart/Stop, TaskCreated/Completed), live steering, and agent memory.
 - **Autonomous delegation:** the Claude Code positive-delegation profile (A3) is the default. A setting restores explicit-request-only mode.
 - **Clean room:** original code and prose only.
@@ -267,13 +267,13 @@ Deliberate deviations:
 ## 7. Notifications (L6, A10)
 
 - **Durable outbox** in the root session's meta directory (`outbox.jsonl` plus state):
-  - States: `pending → submitted → persisted → acknowledged`.
-  - A stable `noticeId` (derived from runId and kind) and batch membership.
+  - States: `pending → submitted → persisted → acknowledged`. Boundary drafts stay pending until persisted.
+  - A stable notice key and batch membership.
   - **Delivery:**
-    - When the root is idle, submit immediately (`triggerTurn`).
-    - When it is busy, submit with `deliverAs:"steer"`, and let Pi place it at its safe boundary.
-  - **Receipt:** observed when the persisted `custom_message` entry (customType `subagent-notification`, with `details.noticeIds`) appears in the session. Then every member run is acknowledged.
-  - **On reload:** `submitted`-but-not-persisted notices are resubmitted. This gives logical dedup by noticeId; a duplicate submission is possible in the crash window, and the documentation says so.
+    - When the root is idle, submit the batch immediately. Only active notices and direct messages request a turn.
+    - When busy, append `custom_message` drafts at `turn_end` or `agent_before_settle` and request one continuation for active input. Defer errors until Pi finishes retrying. On abort, preserve input without requesting a continuation.
+  - **Receipt:** observed when the persisted `custom_message` entry (customType `subagent-notification`, with `details.noticeKeys`) appears in the session. Then every member run is acknowledged.
+  - **On reload:** `submitted`-but-not-persisted notices are resubmitted. This gives logical dedup by notice key; a duplicate submission is possible in the crash window, and the documentation says so.
 - **Routing:** to `ownerAgentId` if it is running or parked (§4.3); otherwise to the root.
 - **Notice content** (original prose):
   - status and classification
@@ -544,7 +544,7 @@ Sources: `reconstruction-contracts.md` (C§n) and `automatic-delegation.md` with
   - The current ownership generation matches.
 
   The guards are checked again just before submission.
-- **Mid-turn:** steering is placed at Pi's safe boundary.
+- **Mid-turn:** the engine retains pending root input until Pi can append it after the tool batch or before settlement (§7).
 - **Parked owners and stranded deliveries** use their own wake router (§16.1) and do not depend on root idleness.
 - **No durable daemon:** a wake cannot revive an exited Pi process. Pending notices are delivered at the next session start.
 

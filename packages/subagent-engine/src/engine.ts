@@ -2,7 +2,7 @@
 // SendMessage and TaskStop behaviors shared by the root tools and every child's installer.
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import type { ExtensionAPI, ExtensionContext, ModelRuntime, ToolInfo } from "@earendil-works/pi-coding-agent";
+import type { AgentBeforeSettleEvent, BoundaryResult, CustomMessageEntryDraft, ExtensionAPI, ExtensionContext, ModelRuntime, ToolInfo, TurnEndEvent } from "@earendil-works/pi-coding-agent";
 import type { Model } from "@earendil-works/pi-ai";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { InProcessBackend, type SessionSpec } from "./backends/in-process.ts";
@@ -1673,38 +1673,59 @@ export class Engine {
 
 	// ---- Root delivery (plan §7, §16.10) ----
 
-	private delivering = false;
-
-	private async deliverRoot(): Promise<void> {
+	private pendingRoot() {
 		const root = this.root;
-		const outbox = this.outbox;
-		if (!root || !outbox || !root.ready || this.delivering) return;
-		if (root.generation !== this.generation || root.uiPromptOpen > 0) return;
-		const pending = outbox.pending("root").filter((notice) => notice.state === "pending");
-		const mainMessages = this.mainInbox().undelivered().filter((envelope) => envelope.state === "pending");
-		if (pending.length === 0 && mainMessages.length === 0) return;
-		this.delivering = true;
-		try {
-			for (const envelope of mainMessages) {
-				const options = root.ctx.isIdle() ? { triggerTurn: true } : { deliverAs: "steer" as const };
-				const content = `Message from agent ${envelope.from}${envelope.summary ? ` (${envelope.summary})` : ""}:\n\n${envelope.text}`;
-				root.pi.sendMessage({ customType: MAIN_MESSAGE_TYPE, content, display: true, details: { from: envelope.from, envelopeId: envelope.id } }, options);
-				this.mainInbox().setState(envelope.id, "submitted");
-			}
-			const passive = pending.filter((notice) => notice.passive);
-			const active = pending.filter((notice) => !notice.passive);
-			for (const group of [passive, active]) {
-				if (group.length === 0) continue;
-				const idle = root.ctx.isIdle();
-				const isPassive = group === passive;
-				const content = group.map((notice) => noticeText(notice.payload)).join("\n\n");
-				const options = isPassive ? { triggerTurn: false } : idle ? { triggerTurn: true } : { deliverAs: "steer" as const };
-				root.pi.sendMessage({ customType: NOTICE_TYPE, content, display: true, details: { noticeKeys: group.map((notice) => notice.key) } }, options);
-				outbox.mark(group.map((notice) => notice.key), "submitted");
-			}
-		} finally {
-			this.delivering = false;
+		if (!root?.ready || root.generation !== this.generation || root.uiPromptOpen > 0 || !this.outbox) return;
+		const notices = this.outbox.pending("root");
+		const messages = this.mainInbox().undelivered().filter((envelope) => envelope.state === "pending");
+		if (!notices.length && !messages.length) return;
+		const entries: CustomMessageEntryDraft[] = messages.map((envelope) => ({
+			type: "custom_message", customType: MAIN_MESSAGE_TYPE, display: true,
+			content: `Message from agent ${envelope.from}${envelope.summary ? ` (${envelope.summary})` : ""}:\n\n${envelope.text}`,
+			details: { from: envelope.from, envelopeId: envelope.id },
+		}));
+		for (const passive of [true, false]) {
+			const group = notices.filter((notice) => notice.passive === passive);
+			if (group.length) entries.push({
+				type: "custom_message", customType: NOTICE_TYPE, display: true,
+				content: group.map((notice) => noticeText(notice.payload)).join("\n\n"),
+				details: { noticeKeys: group.map((notice) => notice.key) },
+			});
 		}
+		return { entries, messages, notices, wake: messages.length > 0 || notices.some((notice) => !notice.passive) };
+	}
+
+	/** Keep busy-root deliveries in the journal, not Pi's discardable steering queue. A draft isn't a receipt. */
+	rootBoundary(event: TurnEndEvent | AgentBeforeSettleEvent): BoundaryResult | undefined {
+		this.observeReceipts();
+		// An error ends the low-level loop. Let Pi retry first, then deliver at the next successful turn or before settlement.
+		if (event.type === "turn_end" && event.outcome === "error") return;
+		const batch = this.pendingRoot();
+		if (!batch) return;
+		return {
+			entries: [...event.entries, ...batch.entries],
+			...(batch.wake && event.outcome !== "aborted" ? { continue: true } : {}),
+		};
+	}
+
+	rootSettled(aborted: boolean): void {
+		this.observeReceipts();
+		// A notice can arrive after the final boundary, or the abort can skip that boundary entirely.
+		void this.deliverRoot(!aborted);
+	}
+
+	private async deliverRoot(wake = true): Promise<void> {
+		const root = this.root;
+		if (!root?.ctx.isIdle()) return;
+		const batch = this.pendingRoot();
+		if (!batch) return;
+		// Append the whole batch before starting at most one turn, including when Pi defers the wake until settled.
+		for (const entry of batch.entries) {
+			root.pi.sendMessage(entry, { triggerTurn: wake && batch.wake && entry === batch.entries.at(-1) });
+		}
+		for (const message of batch.messages) this.mainInbox().setState(message.id, "submitted");
+		this.outbox!.mark(batch.notices.map((notice) => notice.key), "submitted");
+		this.observeReceipts();
 	}
 
 	private mainMessages?: InboxStore;
@@ -1729,13 +1750,6 @@ export class Engine {
 	/** On (re)binding: main messages submitted but never persisted go back to pending. */
 	private recoverMainInbox(): void {
 		for (const envelope of this.mainInbox().undelivered()) if (envelope.state === "submitted") this.mainInbox().setState(envelope.id, "pending");
-	}
-
-	private async sendToMain(from: AgentId, text: string, summary?: string): Promise<void> {
-		await this.bound;
-		const root = this.requireRoot();
-		const options = root.ctx.isIdle() ? { triggerTurn: true } : { deliverAs: "steer" as const };
-		root.pi.sendMessage({ customType: MAIN_MESSAGE_TYPE, content: `Message from agent ${from}${summary ? ` (${summary})` : ""}:\n\n${text}`, display: true, details: { from } }, options);
 	}
 
 	// ---- Maintenance ----

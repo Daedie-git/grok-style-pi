@@ -23,13 +23,13 @@ Grok users get the engine through `integrations/subagents.ts` instead. Load exac
 | `TaskStop` | Stop an agent. The main conversation can stop any agent; an agent can stop only itself. A stop by the user (Grok activity panel) also stops the agent's descendants, and none of them resume automatically. |
 | `TaskCreate` / `TaskGet` / `TaskList` / `TaskUpdate` | A shared task list. Every agent of the root session sees the same list. `owner` is a plain assignment; completed blockers are hidden in `TaskList`. |
 | `Workflow` (alias `RunWorkflow`) | Run a JavaScript orchestration script in the background (see below). Launched only on explicit request. |
-| `get_subagent_result`, `steer_subagent` | Compatibility aliases for earlier runners. Set `PI_SUBAGENT_ALIASES=0` to disable them. |
+| `get_subagent_result`, `steer_subagent` | Optional compatibility aliases for earlier runners. Set `PI_SUBAGENT_ALIASES=1` to enable them. The legacy `wait: true` option blocks other questions until the selected run finishes. |
 
 Runs end as completed, failed, killed, or `needs-answer`. A `needs-answer` result is not completion or failure: its notice or foreground result leads with the question and directs the caller to reply with `SendMessage`. The activity view shows “needs answer”. Forks and unattended workflow agents cannot ask follow-up questions and lack this tool. A workflow agent reports any out-of-scope decision as a blocker in its final handback.
 
 A queued task never enters a live run. Each starts its own run, in order, once the previous run completes, so every task gets its own report; the notice counts the tasks still queued. Waiting steers go first. After any run that did not complete (failed, `needs-answer`, `TaskStop`, session end) the queue waits until a steer resumes the agent and that run completes; withdraw tasks you no longer want. A user stop drops the queues of the agent and its descendants. A foreground `Agent` call returns when its own work is done; queued tasks report through notices. To combine tasks, replace one and withdraw the rest.
 
-Background agents report through a `subagent-notification` message. If the main conversation is idle, the notification starts a new turn; if it's busy, the notification arrives at the next safe point. A foreground `Agent` call returns the report directly, and the child's token usage counts toward the parent's session totals.
+Background agents report through a `subagent-notification` message. Continue other useful work or end your turn. An idle main conversation wakes for questions and results. A busy one receives them after the current tool batch or before the run settles. Interrupting the parent preserves pending questions for the next turn without restarting the interrupted turn. A foreground `Agent` call returns the report directly, and the child's token usage counts toward the parent's session totals.
 
 ## Agent types
 

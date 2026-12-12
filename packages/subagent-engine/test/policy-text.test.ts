@@ -67,7 +67,7 @@ test("both policy channels cover useful work boundaries, briefing, continuation,
 		golden(render(positive)!, [
 			"known-file or known-symbol lookup", "batch Agent calls in one message", "Dependent assignments must wait",
 			"Do not repeat research", "Avoid overlapping writers", "no parent conversation", "objective, relevant paths and facts",
-			"what you already ruled out", "explicit and narrow", "a check you could run yourself", "SendMessage", "run_in_background:false only", "not polling or sleeps", "not shown directly to the user",
+			"what you already ruled out", "explicit and narrow", "a check you could run yourself", "SendMessage", "run_in_background:false only", "end your turn", "not polling or sleeps", "not shown directly to the user",
 			"Verify actual code changes", "Set effort only on explicit instruction", "model override is allowed when useful",
 			"does not authorize permission, configuration, or instruction-file changes",
 		], ["always delegate", "use 20 agents", "Set model only on explicit instruction"]);
@@ -106,7 +106,7 @@ test("proactive custom descriptions reach the listing but cannot supersede expli
 test("launch messages distinguish execution mode and prohibit monitoring or guessing", () => {
 	for (const background of [true, false]) {
 		const text = launchResultText({ agentId: "a123", name: "worker", description: "Inspect dependencies", background });
-		golden(text, [background ? "in the background" : "in the foreground", "a123", "worker", "Do not quote the agent ID", "SendMessage to continue", "You will be notified", "Do not poll, sleep", "read its live transcript", "predict its findings", "Continue other useful work"], ["TaskGet", "get_subagent_result", "completed:"]);
+		golden(text, [background ? "in the background" : "in the foreground", "a123", "worker", "Do not quote the agent ID", "SendMessage to continue", "You will be notified", "Do not poll, sleep", "read its live transcript", "predict its findings", "Continue other useful work or end your turn"], ["TaskGet", "get_subagent_result", "completed:"]);
 	}
 });
 

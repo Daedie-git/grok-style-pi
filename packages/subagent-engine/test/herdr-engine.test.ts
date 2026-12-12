@@ -143,7 +143,7 @@ test("the next parent request can answer two panes while a third keeps running",
 	assert.equal(harness.requests.parent, 4, "one continuation for both questions and one for the answers' tool results");
 });
 
-test("a question during a failed provider request wakes the parent once after retries", { timeout: 20_000 }, async (t) => {
+test("a question during a nonretryable provider failure wakes the parent once before settlement", { timeout: 20_000 }, async (t) => {
 	const requests: string[] = [];
 	let release!: () => void;
 	const gate = new Promise<void>((resolve) => { release = resolve; });

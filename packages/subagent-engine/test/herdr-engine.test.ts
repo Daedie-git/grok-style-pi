@@ -113,6 +113,63 @@ async function setup(t: TestContext, parent: Script, options: { attach?: boolean
 const assignment = { backend: "pane", description: "Inspect pane code", prompt: "Inspect pane routing", name: "worker" };
 const launchScript: Script = ({ index }) => index === 0 ? { tools: [{ name: "Agent", args: assignment }] } : { text: "Parent useful work" };
 
+test("the next parent request can answer two panes while a third keeps running", { timeout: 20_000 }, async (t) => {
+	const names = ["build", "lane", "mesh"];
+	let release!: () => void;
+	const gate = new Promise<void>((resolve) => { release = resolve; });
+	const { harness, fake } = await setup(t, ({ index, messages }) => {
+		if (index === 0) return { tools: names.map((name) => ({ name: "Agent", args: { ...assignment, name, description: name } })) };
+		if (index === 1) return { wait: gate, then: { text: "No independent work left." } };
+		if (index === 2) return { tools: names.slice(1).filter((name) => JSON.stringify(messages).includes(`Which ${name} option?`))
+			.map((name) => ({ name: "SendMessage", args: { to: name, message: `Use ${name} option B.` } })) };
+		return { text: "Done" };
+	});
+	const prompt = harness.parent.prompt("Launch three panes", { source: "extension" });
+	await until(() => harness.requests.parent === 2);
+	assert.equal(harness.parent.getActiveToolNames().includes("get_subagent_result"), false);
+	const pane = (name: string) => `pane-${fake.spawns.findIndex((request) => request.description === name) + 1}`;
+	for (const name of names.slice(1)) fake.notice(pane(name), "needs-answer", `Which ${name} option?`);
+	await until(() => [...harness.engine.control.conversations.values()].filter((agent) => !agent.active).length === 2);
+	assert.equal(fake.acknowledgements.length, 0);
+	release();
+	await prompt;
+	await until(() => fake.resumes.length === 2 && fake.acknowledgements.length === 2);
+	for (const name of names.slice(1)) {
+		assert.ok(fake.resumes.some((resume) => resume.agentId === pane(name) && resume.prompt.includes(`Use ${name} option B.`)));
+	}
+	assert.equal(fake.agents.get(pane("build"))?.status, "running");
+	assert.ok(fake.acknowledgements.every((ack) => ack.rootHasNotice));
+	assert.deepEqual(fake.cancellations, []);
+	assert.equal(harness.requests.parent, 4, "one continuation for both questions and one for the answers' tool results");
+});
+
+test("clearing steering and aborting preserves a pane question and direct message without restarting the parent", { timeout: 20_000 }, async (t) => {
+	const requests: string[] = [];
+	const { harness, fake } = await setup(t, ({ index, messages }) => {
+		requests.push(JSON.stringify(messages));
+		if (index === 0) return { tools: [{ name: "Agent", args: assignment }] };
+		if (index === 1) return { wait: new Promise<void>(() => {}), then: { text: "Interrupted" } };
+		return { text: "Done" };
+	});
+	const prompt = harness.parent.prompt("Launch", { source: "extension" });
+	await until(() => harness.requests.parent === 2);
+	const worker = firstProxy(harness);
+	await harness.engine.sendMessage({ to: "main", message: "The fixture changed" }, { ...ROOT_CALLER, agentId: worker.meta.agentId, depth: 1 }, "update");
+	const notice = fake.notice("pane-1", "needs-answer", "Which fixture should I use?");
+	await until(() => !worker.active);
+	harness.parent.clearQueue();
+	await harness.parent.abort();
+	await prompt;
+	assert.equal(requests.length, 2, "Escape must not start another request");
+	await harness.parent.prompt("Continue", { source: "extension" });
+	assert.match(requests[2], /Which fixture should I use/);
+	assert.match(requests[2], /The fixture changed/);
+	assert.equal(rootNotices(harness).length, 1);
+	assert.equal(harness.parent.sessionManager.getEntries().filter((entry) => entry.type === "custom_message" && entry.customType === "subagent-message").length, 1);
+	assert.deepEqual(fake.acknowledgements, [{ noticeId: notice.noticeId, rootHasNotice: true }]);
+	assert.deepEqual(fake.cancellations, []);
+});
+
 test("pane needs-answer notice shows the question and SendMessage resumes the same proxy", { timeout: 20_000 }, async (t) => {
 	const { harness, fake } = await setup(t, launchScript);
 	const activities: { status: string }[] = [];

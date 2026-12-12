@@ -76,7 +76,10 @@ test("real Grok integration dispatches Agent in a Pi tool loop and records compl
 	assert.match(h.activity[0].output, /Child report/);
 	assert.match(h.activity[0].model!, /claude-sonnet/);
 	assert.equal(h.activity[0].stop, undefined);
-	for (const name of ["Agent", "SendMessage", "TaskStop", "TaskCreate", "TaskGet", "TaskList", "TaskUpdate", "get_subagent_result", "steer_subagent"]) assert.ok(h.session.getAllTools().some((tool) => tool.name === name));
+	for (const name of ["Agent", "SendMessage", "TaskStop", "TaskCreate", "TaskGet", "TaskList", "TaskUpdate"]) assert.ok(h.session.getAllTools().some((tool) => tool.name === name));
+	for (const session of [h.session, h.children[0]]) {
+		assert.ok(!session.getAllTools().some((tool) => ["get_subagent_result", "steer_subagent"].includes(tool.name)));
+	}
 	assert.equal(h.children[0].getAllTools().some((tool) => tool.name === "show_image"), false, "Grok user extension stays inert in a real engine child");
 });
 

@@ -9,10 +9,10 @@ import { sessionGuidance, type PolicyInput } from "./policy/text.ts";
 import { installListingBridge } from "./listing.ts";
 import { canonicalAgentType } from "./definitions/names.ts";
 
-export function childInstaller(policy: () => PolicyInput) {
+export function childInstaller(policy: () => PolicyInput, aliases = false) {
 	return (engine: Engine, caller: Caller) => (pi: ExtensionAPI) => {
 		registerEngineTools(pi, engine, caller, { policy });
-		registerCompatAliases(pi, engine, caller);
+		if (aliases) registerCompatAliases(pi, engine, caller);
 		registerTaskTools(pi, { store: () => engine.taskStore(), caller: { agentId: caller.agentId } });
 		// Late registrations or loadout changes never widen the compiled policy (plan §2.3).
 		pi.on("turn_end", () => {

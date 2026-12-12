@@ -58,6 +58,24 @@ test("forks inherit parent model and effort despite configured defaults and do n
 	}
 });
 
+test("compatibility aliases are opt-in for the parent and its foreground child", { timeout: 20_000 }, async (t) => {
+	const harness = await createHarness({
+		env: { PI_SUBAGENT_ALIASES: "1" },
+		parent: ({ index }) => {
+			if (index === 0) return { tools: [{ name: "Agent", args: { name: "worker", description: "Check", prompt: "Check", run_in_background: false } }] };
+			if (index === 1) return { tools: [{ name: "get_subagent_result", args: { agent_id: "worker", wait: true } }] };
+			return { text: "Done" };
+		},
+		child: () => () => ({ text: "Retained report" }),
+	});
+	t.after(() => harness.close());
+	await harness.parent.prompt("Check", { source: "extension" });
+	assert.match(toolResultText(harness.parent, "get_subagent_result")[0], /Retained report/);
+	for (const session of [harness.parent, ...harness.children.values()]) {
+		for (const name of ["get_subagent_result", "steer_subagent"]) assert.ok(session.getActiveToolNames().includes(name));
+	}
+});
+
 test("foreground Agent returns the child's report to the parent tool call", { timeout: 20_000 }, async (t) => {
 	t.mock.method(globalThis, "fetch", async () => { throw new Error("Network access forbidden"); });
 	const harness = await createHarness({

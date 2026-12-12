@@ -21,7 +21,7 @@ test("ask starts a Pi sidecar owned by the Claude session and prints its report"
 	assert.equal(body.join("\n"), "## Verdict\nship");
 	assert.match(f.prompts[0], /Review the parser\./);
 	assert.match(f.prompts[0], /your final reply is the report/);
-	assert.deepEqual(f.starts[0].slice(2), ["--model", "openai-codex/gpt-6.2-sol", "--thinking", "high"]);
+	assert.deepEqual(f.starts[0].slice(2), ["--model", "openai-codex/gpt-6.3-astra", "--thinking", "medium"]);
 	const status = await f.run("--slot", "2", "status");
 	assert.match(status.stdout, /^slot 2: adversarial-reviewer · pi · sidecar-2-adversarial-reviewer · completed/m);
 	const report = await f.run("--slot", "2", "report");
@@ -71,6 +71,40 @@ test("only Opus 5.5 and Sonnet 5.5 run as Claude sidecars", async (t) => {
 	assert.equal(f.starts.length, 0);
 });
 
+test("fresh Pi reviewers follow Pi settings and explicit overrides", async (t) => {
+	const astra = "openai-codex/gpt-6.3-astra";
+	for (const [model, thinking, flags] of [
+		["other/model", "high", []],
+		[undefined, undefined, []],
+		[astra, "medium", ["--model", astra]],
+		[astra, "high", ["--model", astra, "--thinking", "high"]],
+	] as const) {
+		const f = fixture(t, () => ({ type: "completed", result: "done" }));
+		const settings = join(f.root, "agent", "settings.json");
+		if (model === "other/model") writeFileSync(settings, JSON.stringify({ defaultProvider: "other", defaultModel: "model" }));
+		else rmSync(settings);
+		const result = await f.run("--agent", "pi", "--role", "adversarial-reviewer", ...flags, "ask", "review");
+		if (!model) {
+			assert.match(result.stderr, /defaultProvider and defaultModel/);
+			assert.equal(f.starts.length, 0);
+		} else {
+			assert.equal(result.code, 0, result.stderr);
+			assert.deepEqual(f.starts[0].slice(2), ["--model", model, "--thinking", thinking]);
+		}
+	}
+});
+
+test("invalid Pi defaults do not start a reviewer or block qualified overrides", async (t) => {
+	const f = fixture(t, () => ({ type: "completed", result: "done" }));
+	const settings = join(f.root, "agent", "settings.json");
+	writeFileSync(settings, "{}");
+	assert.match((await f.run("ask", "review")).stderr, /defaultProvider and defaultModel/);
+	writeFileSync(settings, "{");
+	assert.match((await f.run("ask", "review")).stderr, /invalid Pi settings/);
+	assert.equal(f.starts.length, 0);
+	assert.equal((await f.run("--model", "other/model", "ask", "review")).code, 0);
+});
+
 test("piModel selects the pi model unless overridden by SIDECAR_MODEL or --model", async (t) => {
 	const sol = "openai-codex/gpt-6.2-sol", astra = "openai-codex/gpt-6.2-astra";
 	const roles = { default: sol, "adversarial-reviewer": astra };
@@ -79,7 +113,7 @@ test("piModel selects the pi model unless overridden by SIDECAR_MODEL or --model
 		[roles, astra, {}, []],
 		[roles, sol, {}, ["--role", "implementer"]],
 		[{ default: astra }, astra, {}, []],
-		[{ implementer: sol }, sol, {}, []],
+		[{ implementer: sol }, "openai-codex/gpt-6.3-astra", {}, []],
 		[roles, astra, { SIDECAR_MODEL: "gpt-6.2-astra" }, []],
 		[roles, "provider/env-model", { SIDECAR_MODEL: "provider/env-model" }, []],
 		[roles, "provider/flag-model", { SIDECAR_MODEL: "provider/env-model" }, ["--model", "provider/flag-model"]],
@@ -167,12 +201,12 @@ test("--model and --thinking choose a fresh slot's model; follow-ups refuse anot
 	assert.equal(f.prompts.length, 1);
 });
 
-test("other Pi roles default to Sol; researchers think at high, implementers and explorers at medium", async (t) => {
+test("other Pi roles follow Pi settings; researchers think at high, implementers and explorers at medium", async (t) => {
 	for (const [role, thinking] of [["implementer", "medium"], ["explorer", "medium"], ["researcher", "high"]]) {
 		const f = fixture(t, () => ({ type: "completed", result: "done" }));
 		const run = await f.run("--slot", "5", "--role", role, "ask", "x");
 		assert.equal(run.code, 0, run.stderr);
-		assert.deepEqual(f.starts.at(-1)!.slice(2), ["--model", "openai-codex/gpt-6.2-sol", "--thinking", thinking]);
+		assert.deepEqual(f.starts.at(-1)!.slice(2), ["--model", "openai-codex/gpt-6.3-astra", "--thinking", thinking]);
 	}
 });
 

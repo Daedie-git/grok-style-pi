@@ -8,6 +8,7 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { readGlobalOption, ROLES } from "../hooks/global-options.ts";
 import { HerdrParent, RemoteProtocolError, type ParentOptions } from "../herdr-runner/src/parent.ts";
+import { defaultReviewThinking } from "../herdr-runner/src/agent-file.ts";
 import { MachineSelectionError } from "../herdr-runner/src/client.ts";
 import { qualifiedAgentId, type HerdrRunner, type SpawnRequest } from "../herdr-runner/src/runner.ts";
 import { isTerminal, type RunRef, type RunSnapshot } from "../herdr-runner/src/state.ts";
@@ -145,6 +146,18 @@ function reportQuestion(snapshot: RunSnapshot, backend: Backend): { report: stri
 }
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
+function piDefaultModel(agentDir: string): string {
+	const file = join(agentDir, "settings.json");
+	let settings;
+	try { settings = existsSync(file) ? JSON.parse(readFileSync(file, "utf8").replace(/^\uFEFF/, "")) : undefined; }
+	catch { throw new Error(`invalid Pi settings: ${file}`); }
+	const { defaultProvider, defaultModel } = settings ?? {};
+	if (typeof defaultProvider !== "string" || !defaultProvider.trim() || typeof defaultModel !== "string" || !defaultModel.trim()) {
+		throw new Error(`Set defaultProvider and defaultModel in ${file} or pass --model provider/model`);
+	}
+	return `${defaultProvider.trim()}/${defaultModel.trim()}`;
+}
+
 function modelConfig(env: NodeJS.ProcessEnv, role: Role) {
 	const file = env.SIDECAR_CONFIG_FILE || join(env.HOME || homedir(), ".config", "claude-sidecar", "config.json");
 	let config: { claudeModels?: unknown; piModel?: unknown } = {};
@@ -153,7 +166,7 @@ function modelConfig(env: NodeJS.ProcessEnv, role: Role) {
 	if (!config) throw new Error(`invalid sidecar configuration: ${file}`);
 	const { claudeModels = ["claude-opus-5-5", "claude-sonnet-5-5"], piModel } = config;
 	if (!Array.isArray(claudeModels) || claudeModels.some((model) => typeof model !== "string" || !model.trim())) throw new Error(`claudeModels in ${file} must be a list of model ids`);
-	let selected = "openai-codex/gpt-6.2-sol";
+	let selected: string | undefined;
 	if (piModel !== undefined) {
 		const invalid = `piModel in ${file} must be a model id or a role map of model ids`;
 		if (typeof piModel === "string" && piModel.trim()) selected = piModel.trim();
@@ -166,7 +179,7 @@ function modelConfig(env: NodeJS.ProcessEnv, role: Role) {
 				if (typeof value !== "string" || !value.trim()) throw new Error(invalid);
 				models.set(key, value.trim());
 			}
-			selected = models.get(role) ?? models.get("default") ?? selected;
+			selected = models.get(role) ?? models.get("default");
 		} else throw new Error(invalid);
 	}
 	return { claudeModels: claudeModels.map((model: string) => model.trim()), piModel: selected };
@@ -438,12 +451,17 @@ export class SidecarCli {
 		// Pi finds .pi/skills itself; Claude Code repositories keep theirs in .claude/skills. A profile names its own.
 		const skills = profile ? profileSkills(profile, this.env.HOME || homedir()) : !machine && agent === "pi" ? repoSkills(this.cwd) : [];
 		const { claudeModels: allowed, piModel } = modelConfig(this.env, role);
-		const model = agent === "claude"
-			? globals.model || this.env.SIDECAR_CLAUDE_MODEL || allowed[0]
-			: globals.model || this.env.SIDECAR_MODEL || piModel;
-		if (!model) throw new Error("claudeModels is empty; no Claude model is allowed");
-		const selected = agent === "pi" ? qualifyPiModel(model, piModel) : model;
+		let selected: string;
+		if (agent === "claude") {
+			selected = globals.model || this.env.SIDECAR_CLAUDE_MODEL || allowed[0];
+			if (!selected) throw new Error("claudeModels is empty; no Claude model is allowed");
+		} else {
+			const override = globals.model || this.env.SIDECAR_MODEL;
+			const reference = piModel ?? (override?.includes("/") ? override : piDefaultModel(this.parent.deps.agentDir));
+			selected = qualifyPiModel(override || reference, reference);
+		}
 		const checked = allowedClaudeModel(selected, allowed, agent === "claude");
+		const thinking = reviewer ? defaultReviewThinking(checked) : role === "researcher" ? "high" : "medium";
 		return {
 			runtime: agent === "claude" ? "claude-code" : "pi",
 			prompt,
@@ -451,7 +469,7 @@ export class SidecarCli {
 			name: `sidecar-${globals.slot}-${role}`,
 			subagentType: role,
 			model: checked,
-			thinking: globals.thinking || this.env.SIDECAR_THINKING || (reviewer || role === "researcher" ? "high" : "medium"),
+			thinking: globals.thinking || this.env.SIDECAR_THINKING || thinking,
 			runInBackground: true,
 			keep,
 			cwd,

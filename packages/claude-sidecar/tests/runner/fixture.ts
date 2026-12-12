@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type test from "node:test";
@@ -15,6 +15,8 @@ export const OWNER = { paneId: "w1:p1", session: "0b0c0d0e-0000-4000-8000-000000
 export function fixture(t: test.TestContext, reply: (prompt: string, n: number) => ExecutionEvent | Promise<ExecutionEvent>) {
 	const root = mkdtempSync(join(tmpdir(), "sidecar-runner-"));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
+	mkdirSync(join(root, "agent"));
+	writeFileSync(join(root, "agent", "settings.json"), JSON.stringify({ defaultProvider: "openai-codex", defaultModel: "gpt-6.3-astra" }));
 	const panes = new Map<string, HerdrAgentRef>([[OWNER.paneId, { paneId: OWNER.paneId, session: OWNER.session, focused: false }]]);
 	const named = new Map<string, HerdrAgentRef>();
 	const bindings: Array<{ store: () => HerdrStore; binding: ChildBinding }> = [];

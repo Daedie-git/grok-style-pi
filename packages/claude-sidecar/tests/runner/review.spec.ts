@@ -141,6 +141,7 @@ test("co-op workers read one artifact and both have to re-issue their verdict af
 		assert.equal(result.code, EXIT.report, result.stderr);
 	};
 	await worker("98", first);
+	assert.deepEqual(f.starts[0].slice(2), ["--model", "openai-codex/gpt-6.3-astra", "--thinking", "medium"]);
 	writeFileSync(join(repo, "a.txt"), "fixed\n");
 	await worker("99", first);
 	const prompt = (i: number) => f.prompts[i].split("# Adversarial implementation review\n")[1];

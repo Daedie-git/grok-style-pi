@@ -137,6 +137,26 @@ function normalizedCallId(value: string): string {
 	return value.length <= 64 ? value : `call_${shortHash(value)}`;
 }
 
+// Pi truncates foreign call IDs and leaves same-model IDs untouched. Shorten the
+// call part before either path, preserving the provider's separate item ID.
+function shortenCompositeId(id: string): string {
+	const [callId] = id.split("|", 1);
+	return normalizedCallId(callId) + id.slice(callId.length);
+}
+
+function shortenToolCallIds(message: Message): Message {
+	if (message.role === "toolResult") {
+		return { ...message, toolCallId: shortenCompositeId(message.toolCallId) };
+	}
+	if (message.role !== "assistant") return message;
+	return {
+		...message,
+		content: message.content.map(block => block.type === "toolCall"
+			? { ...block, id: shortenCompositeId(block.id) }
+			: block),
+	};
+}
+
 function textSignature(value: unknown): { id?: string; phase?: "commentary" | "final_answer" } {
 	if (typeof value !== "string" || !value) return {};
 	try {
@@ -413,7 +433,7 @@ export async function serializeCodexBranch(params: {
 	const checkpoint = usableNativeCheckpoint(branch, model);
 	const marker = `OpenAI Codex native compaction history (${crypto.randomUUID()}).`;
 	const tail = checkpoint ? branch.slice(checkpoint.entryIndex + 1) : branch;
-	const messages = convertToLlm(buildSessionContext(tail).messages);
+	const messages = convertToLlm(buildSessionContext(tail).messages).map(shortenToolCallIds);
 	if (checkpoint) {
 		const entry = branch[checkpoint.entryIndex]!;
 		messages.unshift({ role: "user", content: marker, timestamp: Date.parse(entry.timestamp) });

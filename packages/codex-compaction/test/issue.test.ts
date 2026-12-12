@@ -56,7 +56,7 @@ async function compactionSession(t: TestContext) {
 	const { session } = await createAgentSession({ cwd: root, agentDir, modelRuntime: runtime, model, thinkingLevel: "high", settingsManager: settings, sessionManager: manager, resourceLoader: loader });
 	t.after(() => session.dispose());
 	await session.bindExtensions({ mode: "json" });
-	return { session, manager, runtime, root };
+	return { session, manager, runtime, root, assistant };
 }
 
 test("Pi encodes system updates, grammar calls and effort changes for native and repeated compaction", async t => {
@@ -91,6 +91,35 @@ test("Pi encodes system updates, grammar calls and effort changes for native and
 	assert.equal(bodies.length, 2);
 	assert.match(bodies[1]!, /opaque.*Next\..*New guidance.*Last\./);
 	assert.doesNotMatch(bodies[1]!, /native compaction (history|checkpoint)|custom_tool_call/);
+});
+
+test("long call IDs stay distinct and paired before and after a model switch", async t => {
+	const { session, manager, assistant } = await compactionSession(t);
+	for (const model of [assistant.model, "other"]) {
+		const calls = ["a", "b"].map(suffix => ({
+			type: "toolCall" as const, name: "read", arguments: { suffix },
+			id: `${model.repeat(15)}${suffix}|fc_${model}_${suffix}`,
+		}));
+		manager.appendMessage({ ...assistant, model, content: calls });
+		for (const call of calls) {
+			manager.appendMessage({
+				role: "toolResult", toolName: call.name, toolCallId: call.id, isError: false,
+				content: [{ type: "text", text: call.arguments.suffix }], timestamp: Date.now(),
+			});
+		}
+	}
+	let input: { type: string; call_id: string; id?: string }[] = [];
+	t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
+		input = JSON.parse(String(init.body)).input;
+		return new Response(null, { status: 400 });
+	});
+	await assert.rejects(session.compact(), /Compaction cancelled/);
+	const calls = input.filter(item => item.type === "function_call");
+	const ids = calls.map(item => item.call_id);
+	assert.equal(new Set(ids).size, 4);
+	assert.ok(ids.every(id => id.length <= 64));
+	assert.equal(calls[0].id, "fc_gpt-test_a");
+	assert.deepEqual(input.filter(item => item.type === "function_call_output").map(item => item.call_id), ids);
 });
 
 test("a provider that cannot encode the transcript cancels before the remote request", async t => {

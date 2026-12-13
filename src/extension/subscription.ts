@@ -28,7 +28,7 @@ export function parseCodexUsage(value: unknown): QuotaWindow[] {
 	return windows;
 }
 
-export async function fetchCodexUsage(token: string, signal: AbortSignal, request: typeof fetch = fetch): Promise<QuotaWindow[]> {
+async function requestCodexUsage(token: string, signal: AbortSignal, request: typeof fetch): Promise<unknown> {
 	let accountId: unknown;
 	try {
 		const payload = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString("utf8"));
@@ -40,7 +40,25 @@ export async function fetchCodexUsage(token: string, signal: AbortSignal, reques
 		signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]), redirect: "error",
 	});
 	if (!response.ok) throw new Error(response.status === 401 ? "login required" : "unavailable");
-	return parseCodexUsage(await response.json());
+	return response.json();
+}
+
+export async function fetchCodexUsage(token: string, signal: AbortSignal, request: typeof fetch = fetch): Promise<QuotaWindow[]> {
+	return parseCodexUsage(await requestCodexUsage(token, signal, request));
+}
+
+/** Unlike the display, background generation needs a fresh, complete allowance for this account. */
+export async function fetchMemoryQuota(token: string, signal: AbortSignal, request: typeof fetch = fetch): Promise<QuotaWindow[]> {
+	const response = await requestCodexUsage(token, signal, request);
+	const limits = object(object(response)?.rate_limit);
+	if (!limits || object(response)?.rate_limit_reached_type != null || limits.allowed !== true || limits.limit_reached !== false || !limits.primary_window) {
+		throw new Error("Codex allowance unavailable or exhausted");
+	}
+	const windows = parseCodexUsage(response);
+	if (windows.length !== (limits.secondary_window == null ? 1 : 2) || windows.some(w => !w.resetsAt || w.resetsAt * 1000 <= Date.now())) {
+		throw new Error("Incomplete or expired Codex quota");
+	}
+	return windows;
 }
 
 /** Poll off the input/render path, with one request at a time and disposal guards. */

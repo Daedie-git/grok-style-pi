@@ -187,6 +187,9 @@ test("createGrokStyleExtension registers diamond built-ins, footer, and composer
 	statuses.set("claude-memory", "error: /private/memory/path");
 	assert.ok(!footer.render(200).join("").includes("/private/memory/path"));
 	statuses.set("claude-memory", "off");
+	statuses.set("codex-memory", "on");
+	assert.ok(footer.render(200).join("").includes("Memory: on"));
+	statuses.delete("codex-memory");
 	thinkingLevel = "low";
 	assert.ok(footer.render(160).join("").includes("Grok 4.6 low"));
 	assert.ok(footer.render(12).every((line: string) => visibleWidth(line) <= 12));

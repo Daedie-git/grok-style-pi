@@ -55,6 +55,22 @@ test("usage endpoint supports a weekly primary window and sends only scoped auth
 	await assert.rejects(fetchCodexUsage("not-oauth", new AbortController().signal, async () => { throw new Error("should not fetch"); }), /login required/);
 });
 
+test("memory admission requires an allowed account and every reported limit window", async () => {
+	const { fetchMemoryQuota } = await import("../src/extension/subscription.ts");
+	const window = { ...usage.rate_limit.primary_window, reset_at: Date.now() / 1000 + 300 };
+	const check = (patch: Record<string, unknown>) => fetchMemoryQuota(token, new AbortController().signal,
+		async () => Response.json({ rate_limit: { allowed: true, limit_reached: false, primary_window: window, ...patch } }));
+	await assert.rejects(fetchMemoryQuota(token, new AbortController().signal, async () => Response.json({
+		rate_limit_reached_type: { type: "usage_limit_reached" }, rate_limit: { allowed: true, limit_reached: false, primary_window: window },
+	})), /exhausted/);
+	assert.equal((await check({ secondary_window: null })).length, 1);
+	assert.deepEqual((await check({ secondary_window: { ...window, used_percent: 97 } })).map(w => w.usedPercent), [54, 97]);
+	for (const patch of [{ allowed: false }, { limit_reached: true }, { primary_window: null }, { secondary_window: {} },
+		{ primary_window: { ...window, reset_at: 1 } }, { secondary_window: { ...window, reset_at: null } }]) {
+		await assert.rejects(check(patch), /Codex/);
+	}
+});
+
 test("quota polling does not overlap, discards disposed responses and sanitizes failures", async (t) => {
 	const { startCodexUsagePolling } = await import("../src/extension/subscription.ts");
 	let calls = 0, updates = 0;

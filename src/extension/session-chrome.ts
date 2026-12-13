@@ -150,7 +150,7 @@ export function createSessionChrome(pi: ExtensionApiLike, deps: SessionChromeDep
 							branch: branch === undefined ? ctx.branch : branch,
 							provider: ctx.model?.provider,
 							fastMode: /^gpt-/i.test(ctx.model?.id ?? "") ? Boolean(statuses?.get("openai-fast")) : undefined,
-							memoryStatus: memoryFooterStatus(statuses?.get("claude-memory")),
+							memoryStatus: memoryFooterStatus(statuses?.get("codex-memory") ?? statuses?.get("claude-memory")),
 							codexAccounts: codexFooterAccounts(ctx.model?.provider),
 							account,
 							grokWeekly,

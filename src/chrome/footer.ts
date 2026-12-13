@@ -18,7 +18,7 @@ function displaySeparator(...paths: string[]): string {
 
 export type MemoryFooterStatus = "off" | "on" | "recalling" | "error";
 
-/** Only fixed labels the engine's Claude memory recall publishes reach the footer; nothing shows without the engine. */
+/** Only fixed labels from the active memory extension reach the footer. */
 export function memoryFooterStatus(status: string | undefined): MemoryFooterStatus | undefined {
 	switch (status) {
 		case "off": case "on": case "recalling": case "error": return status;

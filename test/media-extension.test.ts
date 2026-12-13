@@ -39,6 +39,20 @@ function harness() {
 	};
 }
 
+test("show_html validates the target before using the standalone launcher", async t => {
+	const cwd = mkdtempSync(join(tmpdir(), "pi-html-"));
+	t.after(() => rmSync(cwd, { recursive: true, force: true }));
+	const h = harness();
+	const opened: OpenTarget[] = [];
+	createMediaExtension(h.pi as any, { openMedia: async target => { opened.push(target); }, hyperlinks: () => false });
+	const execute = (path: string, signal?: AbortSignal) => h.tools.get("show_html").execute("id", { path }, signal, undefined, { cwd });
+	writeFileSync(join(cwd, "page.html"), "<title>Test</title>");
+	await assert.rejects(execute("missing.html"), /ENOENT/);
+	await assert.rejects(execute("page.html", AbortSignal.abort()), { name: "AbortError" });
+	await execute("page.html");
+	assert.deepEqual(opened.map(target => target.path), [join(cwd, "page.html")]);
+});
+
 test("Pi's real resource loader loads the media entrypoint without overriding built-ins", async () => {
 	const { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager } = await import("@earendil-works/pi-coding-agent");
 	const dir = mkdtempSync(join(tmpdir(), "pi-media-loader-"));

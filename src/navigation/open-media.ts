@@ -4,10 +4,15 @@ import { extname } from "node:path";
 import { absPath, type OpenTarget } from "./open-in-vscode.ts";
 
 const MEDIA_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".avif", ".tif", ".tiff",
-	".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".html", ".htm"]);
+	".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi"]);
+
+export function isHtmlPath(path: string): boolean {
+	const extension = extname(path).toLowerCase();
+	return extension === ".html" || extension === ".htm";
+}
 
 export function isMediaPath(path: string): boolean {
-	return MEDIA_EXTENSIONS.has(extname(path).toLowerCase());
+	return isHtmlPath(path) || MEDIA_EXTENSIONS.has(extname(path).toLowerCase());
 }
 
 export function defaultOpenCommand(path: string, platform = process.platform): { command: string; args: string[] } {
@@ -25,14 +30,33 @@ export function defaultOpenCommand(path: string, platform = process.platform): {
 	return { command: "xdg-open", args: [path] };
 }
 
-/** Open a rendered image, video, or HTML reference with the desktop's default application. */
-export async function openMedia(target: OpenTarget, launch = spawn, platform = process.platform): Promise<void> {
+export async function checkedMediaPath(target: OpenTarget & { signal?: AbortSignal }): Promise<string> {
 	const path = absPath(target.path, target.cwd);
 	if (!isMediaPath(path) || !(await stat(path)).isFile()) throw new Error("Media file is no longer available.");
+	target.signal?.throwIfAborted();
+	return path;
+}
+
+/** Open a rendered image, video, or HTML reference with the desktop's default application. */
+export async function openMedia(target: OpenTarget & { signal?: AbortSignal }, launch = spawn, platform = process.platform): Promise<void> {
+	const path = await checkedMediaPath(target);
 	await new Promise<void>((resolve, reject) => {
 		const { command, args } = defaultOpenCommand(path, platform);
-		const child = launch(command, args, { detached: true, stdio: "ignore" });
+		const options = { detached: true, stdio: "ignore" } as const;
+		// Build-shell libraries can be incompatible with any desktop application.
+		const child = launch(command, args, platform === "linux"
+			? { ...options, env: { ...process.env, LD_LIBRARY_PATH: undefined } }
+			: options);
 		child.once("error", reject);
-		child.once("spawn", () => { child.unref(); resolve(); });
+		child.once("spawn", () => {
+			child.unref();
+			// Catch immediate launcher failures, but xdg-open can stay alive for the application's lifetime.
+			const timer = setTimeout(resolve, 2000);
+			child.once("exit", (code, signal) => {
+				clearTimeout(timer);
+				if (code === 0) resolve();
+				else reject(new Error(`${command} failed to open ${path} (${signal ?? `exit ${code}`}).`));
+			});
+		});
 	});
 }

@@ -10,12 +10,11 @@ import { sanitizeToolText } from "./diamond.ts";
 const MIME: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" };
 const MAX_BYTES = 10 * 1024 * 1024;
 
-type ImageDetails = { data: string; mimeType: string; path: string };
+type MediaDetails = { path: string; data?: string; mimeType?: string };
 type ImageState = { open: boolean; expanded: boolean };
 
 /** A text-only tool result keeps Pi from appending an uncollapsible native image. */
-export function createShowImageTool(cwd: string, hooks: { onModifierOpen?: (target: OpenTarget) => void } = {}, title = "Show image") {
-	const openTarget = (path: string) => hooks.onModifierOpen && fileTarget({ path }, 1, cwd, hooks.onModifierOpen);
+export function createShowImageTool(cwd: string, hooks: { onModifierOpen?: (target: OpenTarget) => void } = {}) {
 	return {
 		name: "show_image",
 		label: "Show Image",
@@ -23,7 +22,7 @@ export function createShowImageTool(cwd: string, hooks: { onModifierOpen?: (targ
 		promptSnippet: "Share a local screenshot with the user in a closable image panel",
 		promptGuidelines: ["When referencing a shared image in your reply, use a standalone inline-code file path so the user can open it in their default image viewer."],
 		parameters: Type.Object({ path: Type.String({ description: "Path to the image file to show." }) }),
-		renderShell: "self" as const,
+		...createMediaRow(cwd, hooks, "image"),
 		async execute(_id: string, args: { path: string }, _signal: AbortSignal | undefined, _update: unknown, ctx: { cwd: string }) {
 			const path = absPath(args.path, ctx.cwd ?? cwd);
 			const mimeType = MIME[extname(path).toLowerCase()];
@@ -35,6 +34,14 @@ export function createShowImageTool(cwd: string, hooks: { onModifierOpen?: (targ
 			if (!image) throw new Error("Could not convert the image for terminal display.");
 			return { content: [{ type: "text" as const, text: `Displayed image: ${path}` }], details: { path, ...image } };
 		},
+	};
+}
+
+export function createMediaRow(cwd: string, hooks: { onModifierOpen?: (target: OpenTarget) => void }, kind: "image" | "html") {
+	const title = kind === "image" ? "Show image" : "Show HTML";
+	const openTarget = (path: string) => hooks.onModifierOpen && fileTarget({ path }, 1, cwd, hooks.onModifierOpen);
+	return {
+		renderShell: "self" as const,
 		renderCall(args: { path: string }, theme: { fg: (token: "toolTitle" | "text", text: string) => string }, context?: {
 			state?: { grokImage?: ImageState }; expanded?: boolean; invalidate?: () => void;
 		}) {
@@ -51,7 +58,7 @@ export function createShowImageTool(cwd: string, hooks: { onModifierOpen?: (targ
 				},
 			};
 		},
-		renderResult(result: { content: Array<{ type: string; text?: string }>; details?: ImageDetails }, options: { expanded: boolean; isPartial?: boolean }, theme: { fg: (token: "toolOutput" | "error", text: string) => string }, context?: {
+		renderResult(result: { content: Array<{ type: string; text?: string }>; details?: MediaDetails }, options: { expanded: boolean; isPartial?: boolean }, theme: { fg: (token: "toolOutput" | "error", text: string) => string }, context?: {
 			state?: { grokImage?: ImageState }; invalidate?: () => void; showImages?: boolean; isError?: boolean;
 		}) {
 			const state = context?.state;
@@ -63,7 +70,8 @@ export function createShowImageTool(cwd: string, hooks: { onModifierOpen?: (targ
 				}
 			}
 			const details = result.details;
-			const image = details?.data && details.mimeType && context?.showImages !== false && !context?.isError
+			// Older HTML transcripts may still contain screenshots. Never render them.
+			const image = kind === "image" && details?.data && details.mimeType && context?.showImages !== false && !context?.isError
 				? new Image(details.data, details.mimeType, { fallbackColor: text => theme.fg("toolOutput", text) }, { maxWidthCells: 60 })
 				: undefined;
 			return {
@@ -71,7 +79,7 @@ export function createShowImageTool(cwd: string, hooks: { onModifierOpen?: (targ
 				render(width: number) {
 					if (options.isPartial || state?.grokImage?.open === false) return [];
 					if (image) return image.render(width);
-					return width > 0 ? [truncateToWidth(theme.fg(context?.isError ? "error" : "toolOutput", sanitizeToolText(result.content?.[0]?.text ?? "Image preview unavailable")), width)] : [];
+					return width > 0 ? [truncateToWidth(theme.fg(context?.isError ? "error" : "toolOutput", sanitizeToolText(result.content?.[0]?.text ?? (kind === "image" ? "Image preview unavailable" : "HTML"))), width)] : [];
 				},
 				handleMouse(event: TuiMouseEvent) {
 					return handleDiamondClick(event, "body", {

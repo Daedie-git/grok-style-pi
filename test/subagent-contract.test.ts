@@ -80,7 +80,13 @@ test("Codex work modes compose with the real Pi agent loop without changing its 
 	const run = await start();
 	const ultra = await request();
 	assert.match(JSON.stringify(ultra.input), /Proactive multi-agent delegation is active/);
-	assert.deepEqual(ultra, { ...payload, input: ultra.input, reasoning: { effort: "xhigh", summary: "auto" } });
+	assert.deepEqual(ultra, { ...payload, input: ultra.input });
+	const max = { type: "configuration_update", reasoning: { effort: "max" } };
+	const changed = await request({ ...payload, input: [max] });
+	assert.deepEqual(changed.input, [...ultra.input, max]);
+	assert.deepEqual(changed.reasoning, payload.reasoning);
+	const off = await request({ model: model.id, input: [] });
+	assert.deepEqual(off, { model: model.id, input: ultra.input });
 	// Pi reuses this prompt after a thinking change within the same run.
 	assert.doesNotMatch(JSON.stringify(run), /Proactive multi-agent delegation is active/);
 	await session.extensionRunner.emit({ type: "agent_settled", aborted: false });
@@ -108,18 +114,22 @@ test("Codex work modes compose with the real Pi agent loop without changing its 
 	await start();
 	assert.match(JSON.stringify((await request()).input), /Proactive multi-agent delegation is active/);
 	session.setThinkingLevel(original === "medium" ? "high" : "medium");
+	assert.deepEqual(await request(), ultra);
+	await session.prompt("/codex-mode persistent");
+	session.setThinkingLevel(original);
 	assert.equal(await request(), payload);
 	assert.deepEqual(h.extensionErrors, []);
 });
 
-test("Ultra uses the catalog max fallback and resets after changing models", async t => {
+test("Ultra preserves low effort and resets after changing models", async t => {
 	const { session, extensionErrors } = await fixture(t, () => ({ text: "OK" }), () => ({ text: "unused" }));
 	const model = { ...getModel("openai-codex", "gpt-5.5"), id: "gpt-5.6-sol" };
 	session.agent.state.model = model;
 	const payload = { model: model.id, input: [], reasoning: { effort: "low" } };
 	await session.prompt("/codex-mode ultra");
 	const sent = await session.extensionRunner.emitBeforeProviderRequest(payload) as typeof payload;
-	assert.equal(sent.reasoning.effort, "max");
+	assert.equal(sent.reasoning.effort, "low");
+	assert.match(JSON.stringify(sent.input), /Proactive multi-agent delegation/);
 	assert.ok(!session.getActiveToolNames().includes("clock__sleep"));
 	await session.extensionRunner.emit({ type: "model_select", previousModel: model, model: { ...model, id: "gpt-6.3-astra" }, source: "cycle" });
 	assert.equal(await session.extensionRunner.emitBeforeProviderRequest(payload), payload);

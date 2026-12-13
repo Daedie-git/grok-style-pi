@@ -154,7 +154,7 @@ test("Ultra follows inherited settings, not explicit model, effort or configured
 	assert.equal(h.children.size, launches.length, toolResultText(h.parent, "Agent").join("\n"));
 	await h.parent.prompt("/codex-mode off");
 	const [fresh, restricted, fork, ...overrides] = await Promise.all([...h.children.values()].map(request));
-	for (const child of [fresh, restricted, fork]) assert.equal(child.reasoning.effort, "xhigh");
+	for (const child of [fresh, restricted, fork]) assert.deepEqual(child.reasoning, payload.reasoning);
 	assert.match(JSON.stringify(fresh.input), /Proactive multi-agent delegation/);
 	for (const child of [restricted, fork]) assert.doesNotMatch(JSON.stringify(child.input), /Proactive multi-agent delegation/);
 	for (const child of overrides) assert.equal(child, payload);

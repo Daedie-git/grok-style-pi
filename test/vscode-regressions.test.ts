@@ -124,8 +124,17 @@ test("show_html, HTML links and source clicks hand the original file to the desk
 	const log = join(dir, "opened");
 	const previous = process.env.PATH;
 	cleanups.push(() => { process.env.PATH = previous; rmSync(dir, { recursive: true, force: true }); });
+	const libraries = process.env.LD_LIBRARY_PATH;
+	cleanups.push(() => {
+		if (libraries === undefined) delete process.env.LD_LIBRARY_PATH;
+		else process.env.LD_LIBRARY_PATH = libraries;
+	});
+	process.env.LD_LIBRARY_PATH = dir;
 	writeFileSync(log, "");
-	writeFileSync(join(dir, "xdg-open"), `#!/bin/sh\nprintf '%s\\n' "$@" >> "\${0%/*}/opened"\n`, { mode: 0o755 });
+	writeFileSync(join(dir, "xdg-open"), `#!/bin/sh
+[ -z "$LD_LIBRARY_PATH" ] || exit 5
+printf '%s\\n' "$@" >> "\${0%/*}/opened"
+`, { mode: 0o755 });
 	process.env.PATH = `${dir}:${previous}`;
 	const opened: any[] = [];
 	const h = harness(async target => { opened.push(target); });
@@ -135,7 +144,7 @@ test("show_html, HTML links and source clicks hand the original file to the desk
 	writeFileSync(page, "<h1>Report</h1>");
 	const result = await h.tools.show_html.execute("call", { path: "@my report.HTM" }, undefined, undefined, h.ctx);
 	assert.deepEqual(result.details, { path: page });
-	assert.deepEqual(result.content, [{ type: "text", text: `Sent to default browser: ${page}` }]);
+	assert.deepEqual(result.content, [{ type: "text", text: `Requested browser launch (page visibility not verified): ${page}` }]);
 	writeFileSync(join(dir, "link.html"), "");
 	await h.openLink(h.urlFor("link.html:23"));
 	for (const name of ["read", "edit", "write"]) {
@@ -153,6 +162,11 @@ test("show_html, HTML links and source clicks hand the original file to the desk
 	for (let i = 0; i < 200 && launches().length < 8; i++) await delay(10);
 	assert.deepEqual(launches(), [page, ...["link", "read", "read", "edit", "edit", "write", "write"].map(name => join(dir, `${name}.html`))].sort());
 	assert.deepEqual(opened, []);
+	assert.equal(process.env.LD_LIBRARY_PATH, dir, "Pi retains the build shell environment");
+	writeFileSync(join(dir, "xdg-open"), "#!/bin/sh\nexit 4\n");
+	await assert.rejects(h.tools.show_html.execute("failed", { path: page }, undefined, undefined, h.ctx), /xdg-open.*exit 4/);
+	await assert.rejects(h.openLink(h.urlFor("link.html")), /could not/);
+	assert.match(h.notifications.at(-1)[0], /xdg-open.*exit 4/);
 	h.edit("edit.html", 42);
 	await h.commands.open.handler("", h.ctx);
 	assert.equal(opened[0].line, 42);

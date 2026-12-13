@@ -16,7 +16,7 @@ export function createShowHtmlTool(cwd: string, hooks: { onModifierOpen?: (targe
 			const path = absPath(args.path, ctx.cwd);
 			if (!isHtmlPath(path)) throw new Error("show_html supports HTML and HTM files.");
 			await openMedia({ path, cwd: ctx.cwd, line: 1, signal });
-			return { content: [{ type: "text" as const, text: `Sent to default browser: ${path}` }], details: { path } };
+			return { content: [{ type: "text" as const, text: `Requested browser launch (page visibility not verified): ${path}` }], details: { path } };
 		},
 	};
 }

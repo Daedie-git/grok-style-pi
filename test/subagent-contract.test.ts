@@ -79,35 +79,50 @@ test("Codex work modes compose with the real Pi agent loop without changing its 
 	const start = async () => session.extensionRunner.emitBeforeAgentStart("task", undefined, { cwd: process.cwd(), sections: {} });
 	const run = await start();
 	const ultra = await request();
-	assert.match(JSON.stringify(ultra.input), /Proactively use Agent/);
+	assert.match(JSON.stringify(ultra.input), /Proactive multi-agent delegation is active/);
 	assert.deepEqual(ultra, { ...payload, input: ultra.input, reasoning: { effort: "xhigh", summary: "auto" } });
 	// Pi reuses this prompt after a thinking change within the same run.
-	assert.doesNotMatch(JSON.stringify(run), /Proactively use Agent/);
+	assert.doesNotMatch(JSON.stringify(run), /Proactive multi-agent delegation is active/);
 	await session.prompt("/codex-mode persistent");
 	const clock = t.mock.method(Date, "now", () => Date.UTC(2026, 0, 1));
-	assert.doesNotMatch(JSON.stringify(await start()), /Work through all active requests/);
+	assert.doesNotMatch(JSON.stringify(await start()), /<persistent_mode>/);
 	const persistent = await request();
-	assert.match(JSON.stringify(persistent.input), /Work through all active requests/);
+	assert.match(JSON.stringify(persistent.input), /<persistent_mode>/);
+	assert.match(JSON.stringify(persistent.input), /Do not spawn sub-agents unless/);
 	assert.equal(persistent.reasoning.effort, "disabled");
-	assert.match(JSON.stringify(persistent.input), /deadline is 2026-01-02T00:00/);
-	clock.mock.mockImplementation(() => Date.UTC(2026, 0, 1, 11));
+	assert.match(JSON.stringify(persistent.input), /deadline is 2026-01-02 00:00:00 UTC/);
+	clock.mock.mockImplementation(() => Date.UTC(2026, 0, 1) + 999);
 	assert.deepEqual(await request(), persistent);
 	clock.mock.mockImplementation(() => Date.UTC(2026, 0, 1, 12));
-	assert.match(JSON.stringify((await request()).input), /deadline is 2026-01-02T12:00/);
+	assert.match(JSON.stringify((await request()).input), /deadline is 2026-01-02 12:00:00 UTC. This replaces/);
 	clock.mock.restore();
 	const update = { type: "configuration_update", reasoning: { effort: "high" } };
 	const pinned = await request({ ...payload, input: [update] });
 	assert.equal(pinned.reasoning.effort, "medium");
-	assert.deepEqual(pinned.input.slice(1), [update, { ...update, reasoning: { effort: "disabled" } }]);
+	assert.deepEqual(pinned.input.filter((item: any) => item.type === "configuration_update"), [update, { ...update, reasoning: { effort: "disabled" } }]);
 	assert.equal(session.thinkingLevel, original);
 	await session.prompt("/codex-mode off");
 	assert.equal(await request(), payload);
 	await session.prompt("/codex-mode ultra");
 	await start();
-	assert.match(JSON.stringify((await request()).input), /Proactively use Agent/);
+	assert.match(JSON.stringify((await request()).input), /Proactive multi-agent delegation is active/);
 	session.setThinkingLevel(original === "medium" ? "high" : "medium");
 	assert.equal(await request(), payload);
 	assert.deepEqual(h.extensionErrors, []);
+});
+
+test("Ultra uses the catalog max fallback and resets after changing models", async t => {
+	const { session, extensionErrors } = await fixture(t, () => ({ text: "OK" }), () => ({ text: "unused" }));
+	const model = { ...getModel("openai-codex", "gpt-5.5"), id: "gpt-5.6-sol" };
+	session.agent.state.model = model;
+	const payload = { model: model.id, input: [], reasoning: { effort: "low" } };
+	await session.prompt("/codex-mode ultra");
+	const sent = await session.extensionRunner.emitBeforeProviderRequest(payload) as typeof payload;
+	assert.equal(sent.reasoning.effort, "max");
+	assert.ok(!session.getActiveToolNames().includes("clock__sleep"));
+	await session.extensionRunner.emit({ type: "model_select", previousModel: model, model: { ...model, id: "gpt-6.3-astra" }, source: "cycle" });
+	assert.equal(await session.extensionRunner.emitBeforeProviderRequest(payload), payload);
+	assert.deepEqual(extensionErrors, []);
 });
 
 test("Codex modes reject incompatible models and explicit-only delegation", async t => {

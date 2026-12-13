@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAssistantMessageEventStream, getModel, type AssistantMessage } from "@earendil-works/pi-ai/compat";
-import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, type AgentSession } from "@earendil-works/pi-coding-agent";
+import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, type AgentSession, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { createSubagentEngine, type SubagentEngineOptions } from "../../src/extension.ts";
 import type { AgentDefaults, Engine } from "../../src/engine.ts";
 
@@ -58,7 +58,7 @@ export function scripted(script: Script, counter: (count: number) => void) {
 	};
 }
 
-export async function createHarness(input: { parent: Script; child: (agentId: string, session: AgentSession) => Script; env?: Record<string, string>; agentFiles?: Record<string, string>; now?: () => number; panes?: boolean; paneDefault?: boolean; claudeMemory?: SubagentEngineOptions["claudeMemory"]; agentDefaults?: AgentDefaults; claudeModels?: string[] }): Promise<Harness> {
+export async function createHarness(input: { parent: Script; child: (agentId: string, session: AgentSession) => Script; env?: Record<string, string>; agentFiles?: Record<string, string>; now?: () => number; panes?: boolean; paneDefault?: boolean; claudeMemory?: SubagentEngineOptions["claudeMemory"]; agentDefaults?: AgentDefaults; claudeModels?: string[]; install?: (options: SubagentEngineOptions) => ExtensionFactory }): Promise<Harness> {
 	const root = mkdtempSync(join(tmpdir(), "subagent-engine-"));
 	const agentDir = join(root, "agent");
 	if (input.agentFiles) {
@@ -73,7 +73,7 @@ export async function createHarness(input: { parent: Script; child: (agentId: st
 	const settings = SettingsManager.inMemory({ retry: { enabled: false }, compaction: { enabled: false } });
 	const loader = new DefaultResourceLoader({
 		cwd: root, agentDir, settingsManager: settings, noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
-		extensionFactories: [createSubagentEngine({
+		extensionFactories: [(input.install ?? createSubagentEngine)({
 			env: input.env ?? {}, agentDir, homeDir: root, now: input.now, panes: input.panes, paneDefault: input.paneDefault, claudeMemory: input.claudeMemory, agentDefaults: input.agentDefaults, claudeModels: input.claudeModels, modelRuntime: async () => runtime,
 			onEngine: (created) => { engine = created; },
 			onSessionCreated: (session, agentId) => {

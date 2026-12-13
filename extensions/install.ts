@@ -16,13 +16,13 @@ export type InstallDeps = { loadAgent?: () => Promise<PiObjects>; features?: Fea
 
 /** Each alternative entrypoint installs one core runtime and shares its rendering hooks. */
 export async function installGrokStyle(pi: ExtensionAPI, deps: InstallDeps = {}) {
-	if (inChildContext()) return { runtime: { styleTool: <T>(tool: T): T => tool }, features: { ...defaultFeatures }, activity: undefined };
+	if (inChildContext()) return { runtime: { styleTool: <T>(tool: T): T => tool }, features: { ...defaultFeatures }, activity: undefined, codexMode: undefined, wakeCodexSleep: undefined };
 	const agent = await (deps.loadAgent ?? (() => import("@earendil-works/pi-coding-agent")))();
 	const features = deps.features ?? loadFeatures();
 	useStyleColors(loadStyleColors());
 	installFeatureSettings(pi);
 	installFastMode(pi);
-	installCodexMode(pi, features.autonomy);
+	const modes = installCodexMode(pi, features.autonomy);
 	installToolGuard(pi);
 	installSteeringInbox(pi);
 	const activity = features.activity ? installActivityPanel(pi) : undefined;
@@ -45,5 +45,5 @@ export async function installGrokStyle(pi: ExtensionAPI, deps: InstallDeps = {})
 	// Older Pi releases have no codemode factory. Do not construct it when styling is off.
 	const codemode = (agent as PiObjects).createCodemodeExtension;
 	if (features.toolStyling && codemode) await registerStyledCodemode(pi, codemode(), true, runtime.styleTool);
-	return { runtime, features, activity };
+	return { runtime, features, activity, ...modes };
 }

@@ -146,7 +146,7 @@ Any other model shows this Pi session's context token counts and no subscription
 
 ## Codex work modes
 
-Both full entrypoints expose `/codex-mode` for `openai-codex`, `openai-codex-2` and `codex-auto`. These are opt-in work modes, not new Pi `/thinking` levels.
+Both full entrypoints expose `/codex-mode` for `openai-codex`, `openai-codex-2` and `codex-auto`. These are opt-in work modes, not new Pi `/thinking` levels. Run `/codex-mode` to pick a mode with the arrow keys and Enter (Esc cancels), or press Alt+M to cycle Off → Ultra → Persistent → Off. Both skip unavailable modes. When no mode is available, the slash menu hides the command. Pi still lists Alt+M in `/hotkeys` and reserves the key, but it does not change modes. You can also select a mode directly:
 
 1. `/codex-mode ultra` uses Codex's proactive multi-agent instructions. Delegate independent work when that saves time or improves quality; a worker is not mandatory. It requires an active `Agent` tool and Grok autonomy. Unlike Codex CLI, Ultra keeps Pi’s active thinking level. Changing the level while Ultra is on updates reasoning without turning off delegation.
 2. `/codex-mode persistent` on GPT-6.3 Astra sends the literal effort `disabled`, the full Persistent and budget instructions, and Codex's explicit-request delegation policy. It asks the agent to track outstanding requests, monitor long-running operations, try alternatives and verify completion. The initial deadline is 24 hours from run start. The next inference after 12 hours renews it from the current time. This changes the model's instructions, not runtime limits. A final answer still ends the run; there is no automatic restart or background service.

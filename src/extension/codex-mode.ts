@@ -75,25 +75,70 @@ export function installCodexMode(pi: ExtensionAPI, autonomy: boolean) {
 		if (choice === "ultra" && (!autonomy || !pi.getActiveTools().includes("Agent"))) return "Ultra requires an active Agent tool and Grok autonomy enabled.";
 	}
 	const displayEffort = (choice: Mode) => choice === "ultra" ? pi.getThinkingLevel() : "disabled";
+	function choices(ctx: ExtensionContext) {
+		const options: (Mode | "off")[] = ["off"];
+		for (const choice of ["ultra", "persistent"] as const) {
+			if (!unavailable(choice, ctx)) options.push(choice);
+		}
+		return options;
+	}
+	function select(choice: string, ctx: ExtensionContext) {
+		if (choice !== "status") {
+			if (!ctx.isIdle()) return ctx.ui.notify("Change Codex mode while idle.", "warning");
+			if (choice === "off") reset(ctx);
+			else if (choice === "ultra" || choice === "persistent") {
+				const problem = unavailable(choice, ctx);
+				if (problem) return ctx.ui.notify(problem, "error");
+				// Only the GPT-6 family in the pinned catalog advertises clock support.
+				if (ctx.model?.id.startsWith("gpt-6")) tools.enable(ctx, choice === "persistent");
+				else tools.disable(ctx);
+				mode = choice;
+				ctx.ui.setStatus(CODEX_MODE, `${mode} (${displayEffort(mode)})`);
+			} else return ctx.ui.notify("Usage: /codex-mode ultra|persistent|off|status", "warning");
+		}
+		ctx.ui.notify(mode ? `Codex mode: ${mode} (effort: ${displayEffort(mode)}). May increase usage.` : "Codex mode off. Using Pi's thinking level.", "info");
+	}
+	// Pi registers commands once. Filter only this command in the live slash menu.
+	let session: ExtensionContext | undefined;
+	pi.on("session_start", (_, ctx) => {
+		session = ctx;
+		if (!ctx.hasUI) return;
+		ctx.ui.addAutocompleteProvider(current => ({
+			triggerCharacters: current.triggerCharacters,
+			applyCompletion: current.applyCompletion.bind(current),
+			shouldTriggerFileCompletion: current.shouldTriggerFileCompletion?.bind(current),
+			async getSuggestions(...args) {
+				const result = await current.getSuggestions(...args);
+				if (!result?.prefix.startsWith("/") || !result.items.some(item => item.value === "codex-mode") || choices(ctx).length > 1) return result;
+				const items = result.items.filter(item => item.value !== "codex-mode");
+				return items.length ? { ...result, items } : null;
+			},
+		}));
+	});
+	pi.registerShortcut("alt+m", {
+		description: "Cycle Codex mode",
+		async handler(ctx) {
+			const options = choices(ctx);
+			if (options.length > 1) select(options[(options.indexOf(mode ?? "off") + 1) % options.length], ctx);
+		},
+	});
 	pi.registerCommand("codex-mode", {
-		description: "Codex work mode for this session: ultra, persistent, off or status",
-		getArgumentCompletions: prefix => ["ultra", "persistent", "off", "status"].filter(value => value.startsWith(prefix)).map(value => ({ value, label: value })),
+		description: "Select Codex work mode (Alt+M to cycle)",
+		getArgumentCompletions(prefix) {
+			const options = session && choices(session);
+			if (!options || options.length === 1) return null;
+			return [...options, "status"].filter(value => value.startsWith(prefix)).map(value => ({ value, label: value }));
+		},
 		async handler(args, ctx) {
 			const choice = args.trim().toLowerCase();
-			if (choice && choice !== "status") {
-				if (!ctx.isIdle()) return ctx.ui.notify("Change Codex mode while idle.", "warning");
-				if (choice === "off") reset(ctx);
-				else if (choice === "ultra" || choice === "persistent") {
-					const problem = unavailable(choice, ctx);
-					if (problem) return ctx.ui.notify(problem, "error");
-					// Only the GPT-6 family in the pinned catalog advertises clock support.
-					if (ctx.model?.id.startsWith("gpt-6")) tools.enable(ctx, choice === "persistent");
-					else tools.disable(ctx);
-					mode = choice;
-					ctx.ui.setStatus(CODEX_MODE, `${mode} (${displayEffort(mode)})`);
-				} else return ctx.ui.notify("Usage: /codex-mode ultra|persistent|off|status", "warning");
-			}
-			ctx.ui.notify(mode ? `Codex mode: ${mode} (effort: ${displayEffort(mode)}). May increase usage.` : "Codex mode off. Using Pi's thinking level.", "info");
+			if (choice || !ctx.hasUI) return select(choice || "status", ctx);
+			const options = choices(ctx);
+			if (options.length === 1) return ctx.ui.notify("No Codex modes available for this model and tool set.", "warning");
+			if (!ctx.isIdle()) return ctx.ui.notify("Change Codex mode while idle.", "warning");
+			const names = { off: "Off — normal Pi behavior", ultra: "Ultra — proactive delegation", persistent: "Persistent — long-running tasks" };
+			const labels = options.map(value => names[value] + (value === (mode ?? "off") ? " (current)" : ""));
+			const picked = await ctx.ui.select("Codex mode", labels);
+			if (picked !== undefined) select(options[labels.indexOf(picked)], ctx);
 		},
 	});
 	pi.on("model_select", (_, ctx) => reset(ctx));

@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, type AgentSession, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { CombinedAutocompleteProvider, type AutocompleteProvider } from "@earendil-works/pi-tui";
 import { getModel } from "@earendil-works/pi-ai/compat";
 import subagents, { createGrokSubagents } from "../integrations/subagents.ts";
 import grok from "../extensions/index.ts";
@@ -16,7 +17,7 @@ import type { Activity } from "../src/activity/ui.ts";
 import { scripted, until, type Script } from "../packages/subagent-engine/test/fixtures/harness.ts";
 import { FakeEngine } from "./fixtures/engine-activity.ts";
 
-async function fixture(t: TestContext, parent: Script, child: Script, autonomy = true, options: { subagents?: AgentDefaults; env?: Record<string, string>; delegation?: { maxSubagentDepth: number; workflowsEnabled: boolean } } = {}) {
+async function fixture(t: TestContext, parent: Script, child: Script, autonomy = true, options: { ui?: Partial<import("@earendil-works/pi-coding-agent").ExtensionUIContext>; subagents?: AgentDefaults; env?: Record<string, string>; delegation?: { maxSubagentDepth: number; workflowsEnabled: boolean } } = {}) {
 	t.mock.method(globalThis, "fetch", async () => { throw new Error("Network access forbidden"); });
 	mkdirSync(resolve("captures"), { recursive: true });
 	const root = mkdtempSync(join(resolve("captures"), "grok-engine-"));
@@ -54,7 +55,8 @@ async function fixture(t: TestContext, parent: Script, child: Script, autonomy =
 		return transport(model, context, options);
 	}) as never;
 	const extensionErrors: unknown[] = [];
-	await session.bindExtensions({ mode: "json", onError: (error) => { extensionErrors.push(error); } });
+	const uiContext = options.ui && { ...session.extensionRunner.getUIContext(), ...options.ui };
+	await session.bindExtensions({ mode: "json", uiContext, onError: (error) => { extensionErrors.push(error); } });
 	t.after(async () => {
 		adapter.dispose();
 		await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
@@ -65,6 +67,47 @@ async function fixture(t: TestContext, parent: Script, child: Script, autonomy =
 	return { session, get engine() { return engine; }, get adapter() { return adapter; }, activity, children, features, settingsPath, delegationPath,
 		queryLimits() { let value: unknown; events.emit("grok:runtime-limits:query", { reply: (limits: unknown) => { value = limits; } }); return value; }, extensionErrors, modelInput: () => modelInput };
 }
+
+test("Codex picker, slash suggestions and Alt+M follow the current model", async t => {
+	let provider: AutocompleteProvider = new CombinedAutocompleteProvider([{ name: "codex-mode" }, { name: "model" }], process.cwd());
+	let status: string | undefined, pick: number | undefined;
+	let labels: string[] = [];
+	const { session, extensionErrors } = await fixture(t, () => ({ text: "OK" }), () => ({ text: "unused" }), true, { ui: {
+		addAutocompleteProvider(factory) { provider = factory(provider); },
+		setStatus(key, value) { if (key === "grok-codex-mode") status = value; },
+		async select(_title, options) { labels = options; return pick === undefined ? undefined : options[pick]; },
+	} });
+	const runner = session.extensionRunner;
+	const cycle = () => runner.getShortcuts({}).get("alt+m")!.handler(runner.createContext());
+	const menu = async (prefix = "/") => (await provider.getSuggestions([prefix], 0, prefix.length, { signal: new AbortController().signal }))?.items.map(i => i.value);
+	assert.deepEqual(await menu(), ["model"]);
+	assert.equal(await menu("/codex-mode"), undefined);
+	await cycle();
+	await session.prompt("/codex-mode");
+	assert.deepEqual(labels, []);
+	assert.equal(status, undefined);
+	const model = { ...getModel("openai-codex", "gpt-5.5"), id: "gpt-6.3-astra" };
+	session.agent.state.model = model;
+	assert.deepEqual(await menu("/codex-mode"), ["codex-mode"]);
+	await cycle();
+	assert.equal(status, `ultra (${session.thinkingLevel})`);
+	await session.prompt("/codex-mode");
+	assert.match(labels[1], /Ultra.*current/);
+	assert.equal(status, `ultra (${session.thinkingLevel})`);
+	pick = 2;
+	await session.prompt("/codex-mode");
+	assert.equal(status, "persistent (disabled)");
+	await cycle();
+	assert.equal(status, undefined);
+	session.agent.state.model = { ...model, id: "gpt-5.6-sol" };
+	await cycle();
+	await cycle();
+	assert.equal(status, undefined);
+	pick = undefined;
+	await session.prompt("/codex-mode");
+	assert.equal(labels.length, 2);
+	assert.deepEqual(extensionErrors, []);
+});
 
 test("Codex work modes compose with the real Pi agent loop without changing its thinking preference", async t => {
 	const h = await fixture(t, () => ({ text: "OK" }), () => ({ text: "unused" }));

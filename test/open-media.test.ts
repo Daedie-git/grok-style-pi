@@ -11,23 +11,26 @@ test("image and video links open with the desktop's default application", async 
 	try {
 		writeFileSync(join(dir, "screen shot.PNG"), "image");
 		const calls: unknown[] = [];
-		const launch = ((command: string, args: string[], options: unknown) => {
+		const launch = ((command: string, args: string[], { env, ...options }: import("node:child_process").SpawnOptions) => {
+			assert.ok(env);
+			assert.equal(env.LD_LIBRARY_PATH, undefined);
+			assert.equal(env.PATH, process.env.PATH);
 			calls.push({ command, args, options });
 			const child = new EventEmitter() as EventEmitter & { unref: () => void };
 			child.unref = () => { calls.push("unref"); };
-			queueMicrotask(() => child.emit("spawn"));
+			queueMicrotask(() => { child.emit("spawn"); child.emit("exit", 0, null); });
 			return child;
 		}) as typeof import("node:child_process").spawn;
 		assert.equal(isMediaPath("/repo/screen shot.PNG"), true);
 		assert.equal(isMediaPath("/repo/clip.mp4"), true);
 		assert.equal(isMediaPath("/repo/app.ts"), false);
-		await openMedia({ path: "screen shot.PNG", cwd: dir, line: 1 }, launch);
+		await openMedia({ path: "screen shot.PNG", cwd: dir, line: 1 }, launch, "linux");
 		assert.deepEqual(calls, [
 			{ command: "xdg-open", args: [join(dir, "screen shot.PNG")], options: { detached: true, stdio: "ignore" } },
 			"unref",
 		]);
 		writeFileSync(join(dir, "clip.mp4"), "video");
-		await openMedia({ path: "clip.mp4", cwd: dir, line: 1 }, launch);
+		await openMedia({ path: "clip.mp4", cwd: dir, line: 1 }, launch, "linux");
 		assert.deepEqual(calls.slice(2), [
 			{ command: "xdg-open", args: [join(dir, "clip.mp4")], options: { detached: true, stdio: "ignore" } },
 			"unref",
@@ -46,7 +49,7 @@ test("Windows media launch encodes metacharacters as data for ShellExecute", asy
 		const launch = ((command: string, args: string[]) => {
 			calls.push({ command, args });
 			const child = Object.assign(new EventEmitter(), { unref() {} });
-			queueMicrotask(() => child.emit("spawn"));
+			queueMicrotask(() => { child.emit("spawn"); child.emit("exit", 0, null); });
 			return child;
 		}) as typeof import("node:child_process").spawn;
 		await openMedia({ path: name, cwd: dir, line: 1 }, launch, "win32");

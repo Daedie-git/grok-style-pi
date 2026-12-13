@@ -119,7 +119,7 @@ test("picker retains selected target while newer edits arrive; reads do not repl
 	assert.equal(opened.at(-1).path, "/repo/b");
 });
 
-test("show_html, HTML links and source clicks hand the original file to the desktop", { skip: process.platform !== "linux" }, async () => {
+test("media links, show_html and HTML source clicks launch outside the build shell", { skip: process.platform !== "linux" }, async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pi-html-"));
 	const log = join(dir, "opened");
 	const previous = process.env.PATH;
@@ -147,6 +147,9 @@ printf '%s\\n' "$@" >> "\${0%/*}/opened"
 	assert.deepEqual(result.content, [{ type: "text", text: `Requested browser launch (page visibility not verified): ${page}` }]);
 	writeFileSync(join(dir, "link.html"), "");
 	await h.openLink(h.urlFor("link.html:23"));
+	const screenshot = join(dir, "screenshot-2026-12-13_13-10-27.png");
+	writeFileSync(screenshot, "");
+	await h.openLink(h.urlFor(screenshot));
 	for (const name of ["read", "edit", "write"]) {
 		const args = { path: `${name}.html`, offset: 23 };
 		writeFileSync(join(dir, args.path), "");
@@ -159,13 +162,13 @@ printf '%s\\n' "$@" >> "\${0%/*}/opened"
 		body.handleMouse(click);
 	}
 	const launches = () => readFileSync(log, "utf8").trim().split("\n").sort();
-	for (let i = 0; i < 200 && launches().length < 8; i++) await delay(10);
-	assert.deepEqual(launches(), [page, ...["link", "read", "read", "edit", "edit", "write", "write"].map(name => join(dir, `${name}.html`))].sort());
+	for (let i = 0; i < 200 && launches().length < 9; i++) await delay(10);
+	assert.deepEqual(launches(), [page, screenshot, ...["link", "read", "read", "edit", "edit", "write", "write"].map(name => join(dir, `${name}.html`))].sort());
 	assert.deepEqual(opened, []);
 	assert.equal(process.env.LD_LIBRARY_PATH, dir, "Pi retains the build shell environment");
 	writeFileSync(join(dir, "xdg-open"), "#!/bin/sh\nexit 4\n");
 	await assert.rejects(h.tools.show_html.execute("failed", { path: page }, undefined, undefined, h.ctx), /xdg-open.*exit 4/);
-	await assert.rejects(h.openLink(h.urlFor("link.html")), /could not/);
+	await assert.rejects(h.openLink(h.urlFor(screenshot)), /could not/);
 	assert.match(h.notifications.at(-1)[0], /xdg-open.*exit 4/);
 	h.edit("edit.html", 42);
 	await h.commands.open.handler("", h.ctx);

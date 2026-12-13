@@ -37,22 +37,20 @@ export async function openMedia(target: OpenTarget & { signal?: AbortSignal }, l
 	target.signal?.throwIfAborted();
 	await new Promise<void>((resolve, reject) => {
 		const { command, args } = defaultOpenCommand(path, platform);
-		const html = isHtmlPath(path);
 		const options = { detached: true, stdio: "ignore" } as const;
-		// A Nix build shell can inject libraries incompatible with the desktop browser.
-		const child = launch(command, args, html && platform === "linux"
+		// Build-shell libraries can be incompatible with any desktop application.
+		const child = launch(command, args, platform === "linux"
 			? { ...options, env: { ...process.env, LD_LIBRARY_PATH: undefined } }
 			: options);
 		child.once("error", reject);
 		child.once("spawn", () => {
 			child.unref();
-			if (!html) return resolve();
-			// Catch immediate launcher failures, but xdg-open can stay alive for the browser's lifetime.
+			// Catch immediate launcher failures, but xdg-open can stay alive for the application's lifetime.
 			const timer = setTimeout(resolve, 2000);
 			child.once("exit", (code, signal) => {
 				clearTimeout(timer);
 				if (code === 0) resolve();
-				else reject(new Error(`${command} failed to open HTML (${signal ?? `exit ${code}`}).`));
+				else reject(new Error(`${command} failed to open ${path} (${signal ?? `exit ${code}`}).`));
 			});
 		});
 	});

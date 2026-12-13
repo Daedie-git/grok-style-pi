@@ -65,17 +65,9 @@ You will be given a deadline to complete your task. Make sure to be as thorough 
 
 The task deadline is `;
 
-// Resolved from the same release catalog using protocol/src/openai_models/reasoning_effort.rs.
-export const ultraEffort = new Map<string, "xhigh" | "max">([
-	["gpt-6.3-astra", "xhigh"],
-	["gpt-6.2-sol", "xhigh"],
-	["gpt-6.2-astra", "xhigh"],
-	["gpt-6-astra", "xhigh"],
-	["gpt-6.1-sol", "xhigh"],
-	["gpt-6.1-terra", "xhigh"],
-	["gpt-6-sol", "max"],
-	["gpt-5.6-sol", "max"],
-	["gpt-5.6-terra", "max"],
-	["gpt-daybreak-blue-latest", "max"],
-	["gpt-daybreak-red-latest", "max"],
+// Models advertising Ultra in the same release catalog.
+export const ultraModels = new Set([
+	"gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-astra",
+	"gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-5.6-sol", "gpt-5.6-terra",
+	"gpt-daybreak-blue-latest", "gpt-daybreak-red-latest",
 ]);

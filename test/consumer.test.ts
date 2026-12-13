@@ -92,6 +92,7 @@ test("default export factory registers real create*Tool diamond overrides", asyn
 			const index = registered.findIndex((entry) => entry.name === tool.name); if (index >= 0) registered[index] = tool; else registered.push(tool);
 		},
 		registerCommand(name: string) { commands.push(name); },
+		registerShortcut() {},
 	} as any);
 
 	assert.equal(commands.filter(name => name === "fast").length, 1);

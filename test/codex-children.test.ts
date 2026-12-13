@@ -111,6 +111,66 @@ test("a deferred follow-up does not interrupt monitoring waits", async t => {
 	assert.match(JSON.stringify(h.parent.messages), /After monitoring/);
 });
 
+test("Persistent appends budgets across runs and renewals without invalidating the previous prefix", async t => {
+	const { parent } = await setup(t, () => ({ text: "Done" }));
+	let now = Date.UTC(2026, 0, 1);
+	t.mock.method(Date, "now", () => now);
+	await parent.prompt("/codex-mode persistent");
+	const input: unknown[] = [{ type: "configuration_update", reasoning: { effort: "high" } }, { role: "user", content: "First" }];
+	const send = async () => (await parent.extensionRunner.emitBeforeProviderRequest({ ...payload, input }) as { input: unknown[] }).input;
+	await parent.prompt("First");
+	const first = await send();
+	assert.deepEqual(await send(), first);
+	now += 3600_000;
+	await parent.prompt("Second");
+	input.push({ role: "assistant", content: "Done" }, { role: "user", content: "Second" });
+	const second = await send();
+	assert.deepEqual(second.slice(0, first.length), first);
+	assert.match(JSON.stringify(second.at(-3)), /deadline is 2026-01-02 01:00/);
+	assert.deepEqual(second.at(-2), input.at(-1));
+	assert.equal(JSON.stringify(second).match(/"disabled"/g)?.length, 1);
+	assert.equal(JSON.stringify(second).match(/<persistent_mode>/g)?.length, 1);
+	now += 12 * 3600_000;
+	input.push({ type: "function_call" }, { type: "function_call_output" });
+	const renewed = await send();
+	assert.deepEqual(renewed.slice(0, second.length), second);
+	assert.deepEqual(renewed.slice(second.length, second.length + 2), input.slice(-2));
+	assert.match(JSON.stringify(renewed.at(-1)), /deadline is 2026-01-02 13:00:00 UTC. This replaces/);
+	// Same-length replacement is not a continuation, even without a tree event.
+	input[1] = { role: "user", content: "Replacement" };
+	const replaced = JSON.stringify(await send());
+	assert.doesNotMatch(replaced, /2026-01-02 0[01]:00|This replaces/);
+	assert.match(replaced, /deadline is 2026-01-02 13:00/);
+	await parent.prompt("/codex-mode off");
+	assert.deepEqual(await send(), input);
+});
+
+test("Persistent discards clock history on navigation, compaction and mode changes even if the input still matches", async t => {
+	const { parent } = await setup(t, () => ({ text: "Done" }));
+	const runner = parent.extensionRunner;
+	let now = Date.UTC(2026, 0, 1);
+	t.mock.method(Date, "now", () => now);
+	const input: unknown[] = [];
+	await parent.prompt("/codex-mode persistent");
+	for (const reset of ["tree", "compact", "ultra", "off"]) {
+		await parent.prompt("Monitor");
+		input.push({ role: "user", content: reset });
+		const send = async () => JSON.stringify(await runner.emitBeforeProviderRequest({ ...payload, input }));
+		assert.match(await send(), /<current_time_reminder>/);
+		if (reset === "tree") await runner.emit({ type: "session_tree", newLeafId: "new", oldLeafId: "old" });
+		else if (reset === "compact") await runner.emit({ type: "session_compact", fromExtension: false, reason: "manual", willRetry: false,
+			compactionEntry: { type: "compaction", id: "compact", parentId: null, timestamp: new Date(now).toISOString(), summary: "Summary", firstKeptEntryId: "first", tokensBefore: 100 } });
+		else {
+			await parent.prompt(`/codex-mode ${reset}`);
+			assert.doesNotMatch(await send(), /<current_time_reminder>/);
+			await parent.prompt("/codex-mode persistent");
+		}
+		now += 3600_000;
+		input.push({ role: "assistant", content: "Done" });
+		assert.equal((await send()).match(/<current_time_reminder>/g)?.length, 1, reset);
+	}
+});
+
 test("an idle custom wake starts a fresh budget and pinned effort keeps clock messages outside tool pairs", async t => {
 	const h = await setup(t, () => ({ text: "Done" }));
 	let now = Date.UTC(2026, 0, 1);
@@ -154,7 +214,7 @@ test("Ultra follows inherited settings, not explicit model, effort or configured
 	assert.equal(h.children.size, launches.length, toolResultText(h.parent, "Agent").join("\n"));
 	await h.parent.prompt("/codex-mode off");
 	const [fresh, restricted, fork, ...overrides] = await Promise.all([...h.children.values()].map(request));
-	for (const child of [fresh, restricted, fork]) assert.equal(child.reasoning.effort, "xhigh");
+	for (const child of [fresh, restricted, fork]) assert.deepEqual(child.reasoning, payload.reasoning);
 	assert.match(JSON.stringify(fresh.input), /Proactive multi-agent delegation/);
 	for (const child of [restricted, fork]) assert.doesNotMatch(JSON.stringify(child.input), /Proactive multi-agent delegation/);
 	for (const child of overrides) assert.equal(child, payload);

@@ -333,7 +333,7 @@ test("real Grok Workflow tool events populate one panel entry and its viewer; St
 	const { session } = await createAgentSession({ cwd: root, agentDir: join(root, "agent"), modelRuntime: runtime, model: getModel("anthropic", "claude-sonnet-4-5"), settingsManager: settings, sessionManager: SessionManager.inMemory(root), resourceLoader: loader });
 	const errors: unknown[] = [];
 	const tui = { terminal: { rows: 100 }, requestRender() {} };
-	const ui = { theme, setWidget(_key: string, factory: any) { if (factory) panel = factory(tui, theme); }, setStatus() {}, notify() {},
+	const ui = { theme, addAutocompleteProvider() {}, setWidget(_key: string, factory: any) { if (factory) panel = factory(tui, theme); }, setStatus() {}, notify() {},
 		select: async (_title: string, labels: string[]) => labels[0],
 		custom(factory: any) { return new Promise<void>((resolve) => { closeViewer = resolve; viewer = factory(tui, theme, {}, resolve); }); } };
 	session.agent.streamFunction = scripted(({ index }) => index === 0 ? { tools: [{ name: "Workflow", args: { script } }] } : { text: "Parent continues" }, () => {}) as never;

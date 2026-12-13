@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import { Type } from "typebox";
+import { budget } from "./messages.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 const HOUR = 3_600_000;
@@ -6,42 +8,64 @@ const MAX_SLEEP = 12 * HOUR;
 const utc = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace("T", " ") + " UTC";
 const reminder = (ms: number) => `<current_time_reminder>It is ${utc(ms)}.</current_time_reminder>`;
 
+// Check the previous boundary in one pass without retaining conversation text or attachments.
+function fingerprint(items: unknown[], boundary?: number) {
+	const hash = createHash("sha256");
+	let prefix: string | undefined;
+	for (const [index, item] of items.entries()) {
+		hash.update(JSON.stringify(item)).update("\n");
+		if (index + 1 === boundary) prefix = hash.copy().digest("hex");
+	}
+	return { prefix, digest: hash.digest("hex") };
+}
+
 // Codex core/src/session/time_reminder.rs: renew from the actual reading, not the
 // previous deadline. The reminder interval and the budget are independent.
 export class PersistentClock {
 	private start = Date.now();
 	private lastReminder?: number;
-	private events: { offset: number; text: string }[] = [];
+	private events: { offset: number; item: unknown }[] = [];
+	private previous?: { length: number; digest: string };
+	private needsBudget = true;
 	get deadline() { return utc(this.start + 24 * HOUR); }
-	initialDeadline = this.deadline;
 	begin() {
 		this.start = Date.now();
-		this.initialDeadline = this.deadline;
-		this.events = [];
+		this.needsBudget = true;
 	}
 	newWindow() {
-		this.initialDeadline = this.deadline;
+		this.previous = undefined;
+		this.needsBudget = true;
 		this.events = [];
 		this.lastReminder = undefined;
 	}
-	// Pi supplies a fresh full input on each sampling step. Replay clock items at
-	// their original boundaries, never into the user's persisted conversation.
-	project(input: unknown[], developer: (text: string) => unknown) {
+	// Pi rebuilds the input on every request. Offsets refer to its original items,
+	// never to injected messages. Only replay across an unchanged history prefix.
+	project(input: unknown[], developer: (text: string) => unknown, effortIndex: number, override?: unknown) {
 		const now = Date.now();
-		if ((this.events.at(-1)?.offset ?? 0) > input.length) this.newWindow();
 		const offset = input.length;
+		const prev = this.previous;
+		const { prefix, digest } = fingerprint(input, prev?.length);
+		if (prev && (prefix !== prev.digest || (this.needsBudget && offset === prev.length))) this.newWindow();
+		const boundary = this.previous?.length ?? 0;
+		if (this.needsBudget) {
+			const user = input.findLastIndex(item => typeof item === "object" && item !== null && "role" in item && item.role === "user");
+			this.events.push({ offset: user >= boundary ? user : offset, item: developer(`${budget}${this.deadline}.`) });
+			this.needsBudget = false;
+		}
 		if (this.lastReminder === undefined || now - this.lastReminder >= 1000) {
 			this.lastReminder = now;
-			this.events.push({ offset, text: reminder(now) });
-		} else if (!this.events.length) this.events.push({ offset, text: reminder(this.lastReminder) });
+			this.events.push({ offset, item: developer(reminder(now)) });
+		}
 		if (now - this.start >= 12 * HOUR) {
 			this.start = now;
-			this.events.push({ offset, text: `<developer_instructions>The task deadline is ${this.deadline}. This replaces the previous task deadline.</developer_instructions>` });
+			this.events.push({ offset, item: developer(`<developer_instructions>The task deadline is ${this.deadline}. This replaces the previous task deadline.</developer_instructions>`) });
 		}
+		if (override && effortIndex >= boundary) this.events.push({ offset, item: override });
+		this.previous = { length: offset, digest };
 		const projected: unknown[] = [];
 		let cursor = 0;
 		for (const event of this.events) {
-			projected.push(...input.slice(cursor, event.offset), developer(event.text));
+			projected.push(...input.slice(cursor, event.offset), event.item);
 			cursor = event.offset;
 		}
 		return projected.concat(input.slice(cursor));

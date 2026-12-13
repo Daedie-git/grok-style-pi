@@ -12,7 +12,7 @@ const payload = { model: model.id, input: [], reasoning: { effort: "medium" } };
 const request = (session: AgentSession) => session.extensionRunner.emitBeforeProviderRequest(payload) as Promise<typeof payload>;
 const agent = (overrides = {}) => ({ name: "Agent", args: { description: "Test", prompt: "Check", run_in_background: false, ...overrides } });
 
-async function setup(t: TestContext, parent: Script, child: Parameters<typeof createHarness>[0]["child"] = () => () => ({ text: "Done" })) {
+async function setup(t: TestContext, parent: Script, child: Parameters<typeof createHarness>[0]["child"] = () => () => ({ text: "Done" }), afterBoundary?: () => void) {
 	t.mock.method(globalThis, "fetch", async () => { throw new Error("Network access forbidden"); });
 	const old = process.env.GROK_STEER_DIR;
 	const features = { ...defaultFeatures, activity: false, toolStyling: false, claudeMemory: false };
@@ -22,6 +22,7 @@ async function setup(t: TestContext, parent: Script, child: Parameters<typeof cr
 			process.env.GROK_STEER_DIR = join(engine.agentDir!, "steer");
 			pi.registerProvider(model.provider, { apiKey: "offline-test", baseUrl: "https://offline.invalid", models: [model] });
 			await createGrokSubagents({ engine, env: {}, style: { features } })(pi);
+			if (afterBoundary) pi.on("turn_end", afterBoundary);
 		},
 	});
 	t.after(async () => {
@@ -57,7 +58,10 @@ for (const cancel of [true, false]) test(`clock sleep handles ${cancel ? "abort 
 	let interrupt!: Promise<void>;
 	h.parent.subscribe(event => {
 		if (event.type === "tool_execution_start" && event.toolName === "clock__sleep") {
-			interrupt = new Promise<void>(resolve => setImmediate(resolve)).then(() => cancel ? h.parent.abort() : h.parent.steer("wake up"));
+			interrupt = new Promise<void>(resolve => setImmediate(resolve)).then(async () => {
+				if (cancel) await h.parent.abort();
+				else await h.parent.steer("wake up");
+			});
 		}
 	});
 	await h.parent.prompt("Wait");
@@ -71,6 +75,56 @@ for (const cancel of [true, false]) test(`clock sleep handles ${cancel ? "abort 
 		assert.match(toolResultText(h.parent, "clock__sleep")[0], /Sleep interrupted by new input/);
 		assert.match(JSON.stringify(h.parent.messages), /wake up/);
 	}
+});
+
+test("a deferred follow-up does not interrupt monitoring waits", async t => {
+	const h = await setup(t, ({ index }) => index < 2 ? { tools: [{ name: "clock__sleep", args: { duration_ms: 20 } }] } : { text: "Done" });
+	await h.parent.prompt("/codex-mode persistent");
+	let queued = false;
+	h.parent.subscribe(event => {
+		if (!queued && event.type === "tool_execution_start") {
+			queued = true;
+			setImmediate(() => void h.parent.followUp("After monitoring"));
+		}
+	});
+	await h.parent.prompt("Monitor");
+	assert.equal(toolResultText(h.parent, "clock__sleep").filter(text => text.includes("Sleep completed")).length, 2);
+	assert.match(JSON.stringify(h.parent.messages), /After monitoring/);
+});
+
+test("an idle custom wake starts a fresh budget and pinned effort keeps clock messages outside tool pairs", async t => {
+	const h = await setup(t, () => ({ text: "Done" }));
+	let now = Date.UTC(2026, 0, 1);
+	t.mock.method(Date, "now", () => now);
+	await h.parent.prompt("/codex-mode persistent");
+	await h.parent.prompt("Monitor");
+	const input: { type: string; reasoning?: { effort: string } }[] = [{ type: "configuration_update", reasoning: { effort: "high" } }];
+	const send = () => h.parent.extensionRunner.emitBeforeProviderRequest({ ...payload, input }) as Promise<{ input: { type?: string }[] }>;
+	assert.match(JSON.stringify(await send()), /deadline is 2026-01-02 00:00/);
+	input.push({ type: "function_call" }, { type: "function_call_output" });
+	const projected = (await send()).input;
+	assert.equal(projected[projected.findIndex(item => item.type === "function_call") + 1].type, "function_call_output");
+	now += 3_600_000;
+	await h.parent.sendCustomMessage({ customType: "report", content: "Result", display: true }, { triggerTurn: true });
+	const next = JSON.stringify(await send());
+	assert.match(next, /deadline is 2026-01-02 01:00/);
+	assert.doesNotMatch(next, /2026-01-01 00:00/);
+});
+
+test("a report arriving after the engine's turn boundary interrupts the next sleep only", async t => {
+	let posted = false;
+	const h = await setup(t, ({ index }) => index === 0 ? { tools: [{ name: "clock__curr_time", args: {} }] }
+		: index < 3 ? { tools: [{ name: "clock__sleep", args: { duration_ms: 50 } }] } : { text: "Done" }, undefined, () => {
+		if (posted) return;
+		posted = true;
+		h.engine.recordWorkflowCompletion({ taskId: "task", runId: "run", name: "probe", status: "completed", result: { status: "completed", result: "REPORT", agentCount: 1, failures: [], logs: [], durationMs: 1 }, journalFile: "test" });
+	});
+	await h.parent.prompt("/codex-mode persistent");
+	await h.parent.prompt("Monitor");
+	const [first, second] = toolResultText(h.parent, "clock__sleep");
+	assert.match(first, /interrupted/);
+	assert.match(second, /Sleep completed/);
+	assert.match(JSON.stringify(h.parent.messages), /REPORT/);
 });
 
 test("Ultra follows inherited settings, not explicit model, effort or configured role effort", async t => {
@@ -112,6 +166,7 @@ test("persistent forks inherit only their immediate parent's existing budget; fr
 	await h.parent.prompt("Delegate");
 	assert.equal(h.children.size, 3, toolResultText(h.parent, "Agent").join("\n"));
 	const children = [...h.children.values()];
+	assert.ok(h.engine.agentSnapshots().every(snapshot => snapshot.effort === "persistent"));
 	for (const child of children) assert.ok(!child.getActiveToolNames().some(name => name.startsWith("clock__")));
 	const [fork, fresh, nestedFork] = await Promise.all(children.map(request));
 	for (const child of [fork, fresh, nestedFork]) assert.equal(child.reasoning.effort, "disabled");

@@ -70,11 +70,13 @@ export function codexTools(pi: ExtensionAPI) {
 	function requireMode(name: string) {
 		if (!activeNames.includes(name)) throw new Error(`${name} requires an active Codex mode with this tool.`);
 	}
-	pi.on("input", () => { wake(); });
+	// Follow-ups are not delivered until the model stops calling tools. They
+	// count as pending in Pi, but must never short-circuit a monitoring loop.
+	pi.on("input", event => { if (event.streamingBehavior === "steer") wake(); });
 	pi.on("agent_settled", (_, ctx) => { wake(); clear(ctx); });
 	function register() {
 		const conflict = pi.getAllTools().find(tool => names.includes(tool.name));
-		if (conflict) throw new Error(`Persistent cannot replace an existing ${conflict.name} tool.`);
+		if (conflict) throw new Error(`Codex mode cannot replace an existing ${conflict.name} tool.`);
 		const common = { defaultActive: false, exposure: "model-only" as const };
 		pi.registerTool({
 			...common, exposure: "direct", name: "clock__curr_time", label: "Current time", description: "Return the current time in UTC.",
@@ -105,7 +107,7 @@ export function codexTools(pi: ExtensionAPI) {
 					const timer = setTimeout(() => finish(false), duration_ms);
 					sleepers.add(interrupt);
 					signal?.addEventListener("abort", interrupt, { once: true });
-					if (signal?.aborted || pending || ctx.hasPendingMessages()) interrupt();
+					if (signal?.aborted || pending) interrupt();
 				});
 				clear(ctx);
 				signal?.throwIfAborted();

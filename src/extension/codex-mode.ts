@@ -30,9 +30,12 @@ function request(payload: unknown, model: string, level: string, messages: strin
 	input.splice(first < 0 ? input.length : first, 0, ...messages.map(developer));
 	// Pi may pin the initial effort and send changes in the transcript. Do not edit history.
 	const last = input.findLast(item => item?.type === "configuration_update" && item.reasoning?.effort);
-	if (last && last.reasoning.effort !== level) input.push({ type: "configuration_update", reasoning: { effort: level } });
+	// The temporary effort override is not part of the next input. Counting it
+	// in clock offsets can put reminders between a function call and its result.
+	const projected = clock ? clock.project(input, developer) : input;
+	if (last && last.reasoning.effort !== level) projected.push({ type: "configuration_update", reasoning: { effort: level } });
 	return {
-		...payload, input: clock ? clock.project(input, developer) : input,
+		...payload, input: projected,
 		reasoning: last ? payload.reasoning : { ...payload.reasoning, effort: level },
 	};
 }
@@ -94,7 +97,16 @@ export function installCodexMode(pi: ExtensionAPI, autonomy: boolean) {
 	pi.on("thinking_level_select", (_, ctx) => reset(ctx));
 	pi.on("session_shutdown", (_, ctx) => reset(ctx));
 	pi.on("session_compact", () => clock.newWindow());
-	pi.on("before_agent_start", () => clock.begin());
+	// Older Pi skips before_agent_start for custom messages that wake an idle
+	// session. An internal retry also emits agent_start, but not agent_settled.
+	let running = false;
+	function begin() {
+		if (!running) clock.begin();
+		running = true;
+	}
+	pi.on("before_agent_start", begin);
+	pi.on("agent_start", begin);
+	pi.on("agent_settled", () => { running = false; });
 	pi.on("before_provider_request", ({ payload }, ctx) => {
 		if (!mode) return;
 		const problem = unavailable(mode, ctx);

@@ -83,6 +83,7 @@ test("Codex work modes compose with the real Pi agent loop without changing its 
 	assert.deepEqual(ultra, { ...payload, input: ultra.input, reasoning: { effort: "xhigh", summary: "auto" } });
 	// Pi reuses this prompt after a thinking change within the same run.
 	assert.doesNotMatch(JSON.stringify(run), /Proactive multi-agent delegation is active/);
+	await session.extensionRunner.emit({ type: "agent_settled", aborted: false });
 	await session.prompt("/codex-mode persistent");
 	const clock = t.mock.method(Date, "now", () => Date.UTC(2026, 0, 1));
 	assert.doesNotMatch(JSON.stringify(await start()), /<persistent_mode>/);

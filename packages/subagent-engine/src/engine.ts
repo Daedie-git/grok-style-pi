@@ -96,7 +96,10 @@ function piUsage(totals: import("./types.ts").UsageTotals): PiUsage {
 /** Host-configured model and reasoning defaults, keyed by canonical agent type. */
 export type AgentDefaults = Readonly<Record<string, { model?: string; effort?: ThinkingLevel }>>;
 
-type ChildRequest = (child: { isFork: boolean; nested: boolean; canDelegate: boolean }, payload: unknown, ctx: ExtensionContext) => unknown;
+type ChildRequest = {
+	effortLabel: string;
+	apply(child: { isFork: boolean; nested: boolean; canDelegate: boolean }, payload: unknown, ctx: ExtensionContext): unknown;
+};
 
 export interface EngineDeps {
 	/** Capture the root's request policy for children inheriting its model and effort. */
@@ -594,7 +597,7 @@ export class Engine {
 			if (meta.worktree) await cleanupWorktree({ ...meta.worktree, repoRoot: meta.originCwd ?? invocation.ctx.cwd }).catch(() => undefined);
 			return error(`Could not start the agent: ${(launchError as Error).message}`);
 		}
-		this.emit({ type: "spawned", agentId, runId: reserved.runId, meta });
+		this.emit({ type: "spawned", agentId, runId: reserved.runId, meta, effortLabel: request?.effortLabel });
 		if (background) {
 			return { text: launchResultText({ agentId, name, description: meta.description, background: true }), details: { agentId, runId: reserved.runId, status: "running", background: true } };
 		}
@@ -835,7 +838,7 @@ export class Engine {
 				agentId: meta.agentId, agentType: meta.agentType, description: meta.description, backend: meta.backend,
 				disposition: conversation.disposition, running: Boolean(conversation.active), runId: conversation.active?.runId ?? run?.runId,
 				status: run?.status, startedAt: conversation.active?.startedAt ?? run?.startedAt, endedAt: run?.endedAt,
-				model: meta.model?.effective ?? meta.selectedModel, effort: meta.effort?.effective, depth: meta.spawnDepth,
+				model: meta.model?.effective ?? meta.selectedModel, effort: this.childRequests.get(meta)?.effortLabel ?? meta.effort?.effective, depth: meta.spawnDepth,
 			};
 			if (meta.name) snapshot.name = meta.name;
 			if (meta.ownerAgentId) snapshot.ownerAgentId = meta.ownerAgentId;
@@ -1227,7 +1230,7 @@ export class Engine {
 		const request = this.childRequests.get(meta);
 		const installers: SessionSpec["installers"] = [this.deps.childInstaller(this, caller)];
 		if (request) installers.push(pi => {
-			pi.on("before_provider_request", ({ payload }, ctx) => request({
+			pi.on("before_provider_request", ({ payload }, ctx) => request.apply({
 				isFork: caller.isFork, nested: !!meta.parentAgentId, canDelegate: !caller.isFork && pi.getActiveTools().includes("Agent"),
 			}, payload, ctx));
 		});
@@ -1718,6 +1721,12 @@ export class Engine {
 		return { entries, messages, notices, wake: messages.length > 0 || notices.some((notice) => !notice.passive) };
 	}
 
+	/** Recheck the journal before waiting: a wake may have arrived after the last turn's delivery batch. */
+	hasPendingRootInput(): boolean {
+		this.observeReceipts();
+		return this.pendingRoot()?.wake === true;
+	}
+
 	/** Keep busy-root deliveries in the journal, not Pi's discardable steering queue. A draft isn't a receipt. */
 	rootBoundary(event: TurnEndEvent | AgentBeforeSettleEvent): BoundaryResult | undefined {
 		this.observeReceipts();
@@ -1858,7 +1867,7 @@ export interface AgentSnapshot {
 export type EngineEvent =
 	/** A message or non-passive report is ready for the root's next turn boundary. */
 	| { type: "root-message"; agentId: AgentId; runId?: RunId }
-	| { type: "spawned"; agentId: AgentId; runId: RunId; meta: AgentMeta }
+	| { type: "spawned"; agentId: AgentId; runId: RunId; meta: AgentMeta; effortLabel?: string }
 	| { type: "run-event"; agentId: AgentId; runId: RunId; event: import("./types.ts").BackendEvent }
 	| { type: "settled"; agentId: AgentId; runId: RunId; outcome: RunOutcome; queuedTask?: boolean }
 	| { type: "diagnostics"; agentId: AgentId; messages: string[] }

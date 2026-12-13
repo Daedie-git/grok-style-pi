@@ -53,6 +53,9 @@ export function createGrokSubagents(options: {
 		// headless mode also keeps this Pi working as a pane child (child lifecycle, tool scope) for parents that launch it.
 		let current: Engine | undefined;
 		let unsubscribe: (() => void) | undefined;
+		pi.on("tool_call", event => {
+			if (event.toolName === "clock__sleep" && codexMode?.() && current?.hasPendingRootInput()) wakeCodexSleep?.();
+		});
 		pi.on("session_shutdown", () => { unsubscribe?.(); unsubscribe = undefined; });
 		let handle: HerdrBackendHandle | undefined;
 		let detach: (() => void) | undefined;
@@ -71,9 +74,12 @@ export function createGrokSubagents(options: {
 			snapshotChildRequest() {
 				const snapshot = codexMode?.();
 				if (!snapshot) return options.engine?.snapshotChildRequest?.();
-				// Fresh conversations have no root budget to pass on to their own forks.
-				return ({ isFork, nested, canDelegate }, payload, ctx) =>
-					childCodexRequest(nested ? { mode: snapshot.mode } : snapshot, isFork, payload, ctx, canDelegate);
+				return {
+					effortLabel: snapshot.mode,
+					// Fresh conversations have no root budget to pass on to their own forks.
+					apply: ({ isFork, nested, canDelegate }, payload, ctx) =>
+						childCodexRequest(nested ? { mode: snapshot.mode } : snapshot, isFork, payload, ctx, canDelegate),
+				};
 			},
 			agentDefaults: options.engine?.agentDefaults ?? loadSubagentSettings(settingsPath),
 			claudeModels: options.engine?.claudeModels ?? loadClaudeModels(settingsPath),

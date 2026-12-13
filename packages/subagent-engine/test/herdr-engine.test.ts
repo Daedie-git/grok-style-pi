@@ -581,7 +581,7 @@ test("an inherited request policy takes precedence only over implicit pane routi
 		? { tools: [{ name: "Agent", args: { description: `Task ${index}`, prompt: "Check", run_in_background: false, ...launches[index] } }] }
 		: { text: "Done" }, {
 		paneDefault: true, agentDefaults: { plan: { effort: "high" } },
-		install: options => createSubagentEngine({ ...options, snapshotChildRequest: () => () => ({ inherited: true }) }),
+		install: options => createSubagentEngine({ ...options, snapshotChildRequest: () => ({ effortLabel: "custom", apply: () => ({ inherited: true }) }) }),
 	});
 	await harness.parent.prompt("Delegate", { source: "extension" });
 	assert.equal(harness.children.size, 1);

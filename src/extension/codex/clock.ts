@@ -58,6 +58,7 @@ export function codexTools(pi: ExtensionAPI) {
 	let upNext = false;
 	const sleepers = new Set<() => void>();
 	let pending = false;
+	let steering = 0;
 	function wake() {
 		pending = true;
 		for (const finish of sleepers) finish();
@@ -72,8 +73,17 @@ export function codexTools(pi: ExtensionAPI) {
 	}
 	// Follow-ups are not delivered until the model stops calling tools. They
 	// count as pending in Pi, but must never short-circuit a monitoring loop.
-	pi.on("input", event => { if (event.streamingBehavior === "steer") wake(); });
-	pi.on("agent_settled", (_, ctx) => { wake(); clear(ctx); });
+	pi.on("input", event => {
+		if (event.streamingBehavior !== "steer") return;
+		steering++;
+		wake();
+	});
+	// Pi can deliver one steer per inference or the entire batch. Count user
+	// messages as Pi delivers them rather than clearing all on turn_start.
+	pi.on("message_start", ({ message }, ctx) => {
+		if (message.role === "user" && steering) steering = ctx.hasPendingMessages() ? steering - 1 : 0;
+	});
+	pi.on("agent_settled", (_, ctx) => { steering = 0; wake(); clear(ctx); });
 	function register() {
 		const conflict = pi.getAllTools().find(tool => names.includes(tool.name));
 		if (conflict) throw new Error(`Codex mode cannot replace an existing ${conflict.name} tool.`);
@@ -107,7 +117,7 @@ export function codexTools(pi: ExtensionAPI) {
 					const timer = setTimeout(() => finish(false), duration_ms);
 					sleepers.add(interrupt);
 					signal?.addEventListener("abort", interrupt, { once: true });
-					if (signal?.aborted || pending) interrupt();
+					if (signal?.aborted || pending || (steering > 0 && ctx.hasPendingMessages())) interrupt();
 				});
 				clear(ctx);
 				signal?.throwIfAborted();

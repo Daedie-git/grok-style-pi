@@ -77,6 +77,22 @@ for (const cancel of [true, false]) test(`clock sleep handles ${cancel ? "abort 
 	}
 });
 
+test("each pending steer wakes a wait, but a follow-up behind them does not", async t => {
+	const h = await setup(t, async ({ index }) => {
+		if (index === 0) {
+			await h.parent.steer("first");
+			await h.parent.steer("second");
+			await h.parent.followUp("later");
+		}
+		return index < 3 ? { tools: [{ name: "clock__sleep", args: { duration_ms: 30 } }] } : { text: "Done" };
+	});
+	await h.parent.prompt("/codex-mode persistent");
+	await h.parent.prompt("Monitor");
+	const waits = toolResultText(h.parent, "clock__sleep");
+	assert.deepEqual(waits.map(text => text.includes("interrupted")), [true, true, false]);
+	assert.match(waits[2], /Sleep completed/);
+});
+
 test("a deferred follow-up does not interrupt monitoring waits", async t => {
 	const h = await setup(t, ({ index }) => index < 2 ? { tools: [{ name: "clock__sleep", args: { duration_ms: 20 } }] } : { text: "Done" });
 	await h.parent.prompt("/codex-mode persistent");

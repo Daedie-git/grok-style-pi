@@ -31,7 +31,7 @@ export function createMediaExtension(pi: MediaExtensionApi, deps: MediaExtension
 		enabled: true, open, hyperlinks: deps.hyperlinks, accepts: isMediaPath,
 		fallbackUrl: reference => pathToFileURL(reference.path).href,
 	});
-	installMediaTools(pi, { onModifierOpen(target) { void open(target); } });
+	installMediaTools(pi, { openMedia: deps.openMedia, onModifierOpen(target) { void open(target); } });
 	pi.on("session_start", (_event, ctx) => {
 		generation++;
 		active = true;

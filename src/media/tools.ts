@@ -7,7 +7,7 @@ import { createShowVideoTool } from "../tools/show-video.ts";
 type MediaToolsApi = Pick<ExtensionAPI, "on" | "registerTool">;
 
 /** Registers media before transcript restoration and owns every playback lifetime. */
-export function installMediaTools(pi: MediaToolsApi, hooks: { onModifierOpen: (target: OpenTarget) => void }) {
+export function installMediaTools(pi: MediaToolsApi, hooks: { onModifierOpen: (target: OpenTarget) => void; openMedia?: (target: OpenTarget) => Promise<void> }) {
 	const image = createShowImageTool(process.cwd(), hooks);
 	const html = createShowHtmlTool(process.cwd(), hooks);
 	const video = createShowVideoTool(process.cwd(), hooks);

@@ -1,9 +1,9 @@
 import { Type } from "typebox";
-import { isHtmlPath, openMedia } from "../navigation/open-media.ts";
+import { checkedMediaPath, isHtmlPath, openMedia } from "../navigation/open-media.ts";
 import { absPath, type OpenTarget } from "../navigation/open-in-vscode.ts";
 import { createMediaRow } from "./show-image.ts";
 
-export function createShowHtmlTool(cwd: string, hooks: { onModifierOpen?: (target: OpenTarget) => void } = {}) {
+export function createShowHtmlTool(cwd: string, hooks: { onModifierOpen?: (target: OpenTarget) => void; openMedia?: (target: OpenTarget) => Promise<void> } = {}) {
 	return {
 		...createMediaRow(cwd, hooks, "html"),
 		name: "show_html",
@@ -15,7 +15,9 @@ export function createShowHtmlTool(cwd: string, hooks: { onModifierOpen?: (targe
 		async execute(_id: string, args: { path: string }, signal: AbortSignal | undefined, _update: unknown, ctx: { cwd: string }) {
 			const path = absPath(args.path, ctx.cwd);
 			if (!isHtmlPath(path)) throw new Error("show_html supports HTML and HTM files.");
-			await openMedia({ path, cwd: ctx.cwd, line: 1, signal });
+			const target = { path, cwd: ctx.cwd, line: 1, signal };
+			if (hooks.openMedia) await checkedMediaPath(target);
+			await (hooks.openMedia ?? openMedia)(target);
 			return { content: [{ type: "text" as const, text: `Requested browser launch (page visibility not verified): ${path}` }], details: { path } };
 		},
 	};

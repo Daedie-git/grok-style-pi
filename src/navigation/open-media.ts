@@ -30,11 +30,16 @@ export function defaultOpenCommand(path: string, platform = process.platform): {
 	return { command: "xdg-open", args: [path] };
 }
 
-/** Open a rendered image, video, or HTML reference with the desktop's default application. */
-export async function openMedia(target: OpenTarget & { signal?: AbortSignal }, launch = spawn, platform = process.platform): Promise<void> {
+export async function checkedMediaPath(target: OpenTarget & { signal?: AbortSignal }): Promise<string> {
 	const path = absPath(target.path, target.cwd);
 	if (!isMediaPath(path) || !(await stat(path)).isFile()) throw new Error("Media file is no longer available.");
 	target.signal?.throwIfAborted();
+	return path;
+}
+
+/** Open a rendered image, video, or HTML reference with the desktop's default application. */
+export async function openMedia(target: OpenTarget & { signal?: AbortSignal }, launch = spawn, platform = process.platform): Promise<void> {
+	const path = await checkedMediaPath(target);
 	await new Promise<void>((resolve, reject) => {
 		const { command, args } = defaultOpenCommand(path, platform);
 		const options = { detached: true, stdio: "ignore" } as const;

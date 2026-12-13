@@ -102,7 +102,7 @@ export function createSubagentEngine(options: SubagentEngineOptions = {}) {
 				modelRuntime: options.modelRuntime ?? (() => ModelRuntime.create({
 					authPath: join(agentDir, "auth.json"), modelsPath: join(agentDir, "models.json"), modelsStorePath: join(agentDir, "models-store.json"),
 				})),
-				childInstaller: installChild,
+				childInstaller: installChild, snapshotChildRequest: options.snapshotChildRequest,
 				taskHooks: options.taskHooks ?? ((owner) => taskHooks(owner.hookEnvironment(), () => owner.rootHookContext())),
 			});
 			options.onEngine?.(created);
@@ -137,7 +137,7 @@ export function createSubagentEngine(options: SubagentEngineOptions = {}) {
 				Object.assign(adopted.control.limits, { maxDepth: limits.maxDepth, maxConcurrent: limits.maxConcurrent });
 				adopted.rebindRuntime({
 					limits,
-					childInstaller: installChild,
+					childInstaller: installChild, snapshotChildRequest: options.snapshotChildRequest,
 					taskHooks: options.taskHooks ?? ((owner) => taskHooks(owner.hookEnvironment(), () => owner.rootHookContext())),
 					paneDefault: options.paneDefault,
 					agentDefaults: options.agentDefaults, claudeModels: options.claudeModels,

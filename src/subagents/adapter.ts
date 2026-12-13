@@ -71,7 +71,7 @@ export class SubagentAdapter {
 		if (event.type === "spawned") {
 			const meta = event.meta;
 			this.begin(event.agentId, event.runId, {
-				agentType: meta.agentType, description: meta.description, model: meta.model?.effective, effort: meta.effort?.effective,
+				agentType: meta.agentType, description: meta.description, model: meta.model?.effective, effort: event.effortLabel ?? meta.effort?.effective,
 				startedAt: meta.runs.find((run) => run.runId === event.runId)?.startedAt,
 			});
 			return;

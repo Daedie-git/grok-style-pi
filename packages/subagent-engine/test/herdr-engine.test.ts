@@ -3,6 +3,7 @@ import { test, type TestContext } from "node:test";
 import type { HerdrBackendHandle, HerdrBackendNotice, HerdrBackendRequest } from "herdr-runner/backend.ts";
 import { HerdrBackendAdapter } from "../src/backends/herdr.ts";
 import { createHarness, toolResultText, until, type Harness, type Script } from "./fixtures/harness.ts";
+import { createSubagentEngine } from "../src/extension.ts";
 import { ROOT_CALLER, type AgentDefaults } from "../src/engine.ts";
 import { runWorkflowAgent } from "../src/workflow-host.ts";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -96,9 +97,9 @@ function firstProxy(harness: Harness) {
 	assert(proxy, "Agent must create an engine proxy");
 	return proxy;
 }
-async function setup(t: TestContext, parent: Script, options: { attach?: boolean; env?: Record<string, string>; paneDefault?: boolean; paneChild?: boolean; agentFiles?: Record<string, string>; agentDefaults?: AgentDefaults; claudeModels?: string[] } = {}) {
+async function setup(t: TestContext, parent: Script, options: { attach?: boolean; env?: Record<string, string>; paneDefault?: boolean; paneChild?: boolean; agentFiles?: Record<string, string>; agentDefaults?: AgentDefaults; claudeModels?: string[]; install?: Parameters<typeof createHarness>[0]["install"] } = {}) {
 	t.mock.method(globalThis, "fetch", async () => { throw new Error("Network access forbidden"); });
-	const harness = await createHarness({ parent, panes: true, paneDefault: options.paneDefault, agentFiles: options.agentFiles, env: options.env, agentDefaults: options.agentDefaults, claudeModels: options.claudeModels, child: () => () => ({ text: "Unexpected in-process child" }) });
+	const harness = await createHarness({ parent, install: options.install, panes: true, paneDefault: options.paneDefault, agentFiles: options.agentFiles, env: options.env, agentDefaults: options.agentDefaults, claudeModels: options.claudeModels, child: () => () => ({ text: "Unexpected in-process child" }) });
 	const fake = new FakeHerdr();
 	fake.child = options.paneChild === true;
 	fake.rootHasNotice = () => rootNotices(harness).length > 0;
@@ -572,6 +573,21 @@ test("paneDefault runs a general-purpose Agent in a pane with the resolved model
 	assert.equal(fake.spawns[0].subagentType, "general-purpose");
 	assert.match(fake.spawns[0].resolved?.instructions ?? "", /Complete the assigned scope yourself/);
 	assert.equal(fake.spawns[0].resolved?.allowedTools, undefined, "an unrestricted definition keeps every pane tool");
+});
+
+test("an inherited request policy takes precedence only over implicit pane routing", { timeout: 20_000 }, async (t) => {
+	const launches = [{}, { backend: "pane" }, { machine: "laptop" }, { runtime: "claude-code" }, { effort: "low" }, { subagent_type: "plan" }];
+	const { harness, fake } = await setup(t, ({ index }) => index < launches.length
+		? { tools: [{ name: "Agent", args: { description: `Task ${index}`, prompt: "Check", run_in_background: false, ...launches[index] } }] }
+		: { text: "Done" }, {
+		paneDefault: true, agentDefaults: { plan: { effort: "high" } },
+		install: options => createSubagentEngine({ ...options, snapshotChildRequest: () => ({ effortLabel: "custom", apply: () => ({ inherited: true }) }) }),
+	});
+	await harness.parent.prompt("Delegate", { source: "extension" });
+	assert.equal(harness.children.size, 1);
+	assert.deepEqual(fake.spawns.map(request => request.description), ["Task 1", "Task 2", "Task 3", "Task 4", "Task 5"]);
+	assert.equal(fake.spawns[1].machine, "laptop");
+	assert.equal(fake.spawns[2].runtime, "claude-code");
 });
 
 test("a last-depth pane gets an allowlist without any delegation tool", { timeout: 20_000 }, async (t) => {

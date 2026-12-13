@@ -196,6 +196,9 @@ test("createGrokStyleExtension registers diamond built-ins, footer, and composer
 	assert.ok(!footer.render(160).join("").includes("Fast: on"));
 	ctx.model = { name: "GPT-6", id: "gpt-6", provider: "openai-codex" };
 	assert.ok(footer.render(160).join("").includes("Fast: on<muted> │ <muted>Memory: off"));
+	statuses.set("grok-codex-mode", "ultra (xhigh)");
+	assert.ok(footer.render(160).join("").includes("GPT-6 ultra (xhigh)"));
+	statuses.delete("grok-codex-mode");
 	ctx.model.provider = "openai";
 	assert.ok(footer.render(160).join("").includes("Fast: on"));
 	statuses.delete("openai-fast");

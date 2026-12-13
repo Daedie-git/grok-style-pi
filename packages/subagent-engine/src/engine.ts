@@ -96,7 +96,14 @@ function piUsage(totals: import("./types.ts").UsageTotals): PiUsage {
 /** Host-configured model and reasoning defaults, keyed by canonical agent type. */
 export type AgentDefaults = Readonly<Record<string, { model?: string; effort?: ThinkingLevel }>>;
 
+type ChildRequest = {
+	effortLabel: string;
+	apply(child: { isFork: boolean; nested: boolean; canDelegate: boolean }, payload: unknown, ctx: ExtensionContext): unknown;
+};
+
 export interface EngineDeps {
+	/** Capture the root's request policy for children inheriting its model and effort. */
+	snapshotChildRequest?: () => ChildRequest | undefined;
 	env: Record<string, string | undefined>;
 	limits?: DelegationLimits;
 	agentDir: string;
@@ -171,13 +178,15 @@ export class Engine {
 	private sweepTimer?: ReturnType<typeof setInterval>;
 	private readonly listeners = new Set<(event: EngineEvent) => void>();
 
+	// Live conversation state, including resumes after session eviction; never serialize host callbacks.
+	private readonly childRequests = new WeakMap<AgentMeta, ChildRequest>();
 	private deps: EngineDeps;
 
 	/**
 	 * Rebind runtime-scoped dependencies after a reload handover: children created from now on must use the new runtime's
 	 * policy (autonomy) and installers, not closures captured by the runtime that created this engine.
 	 */
-	rebindRuntime(deps: Pick<EngineDeps, "childInstaller"> & Partial<Pick<EngineDeps, "limits" | "taskHooks" | "paneDefault" | "agentDefaults" | "claudeModels">>): void {
+	rebindRuntime(deps: Pick<EngineDeps, "childInstaller"> & Partial<Pick<EngineDeps, "limits" | "taskHooks" | "paneDefault" | "agentDefaults" | "claudeModels" | "snapshotChildRequest">>): void {
 		this.deps = { ...this.deps, ...deps };
 		this.tasks = undefined;
 	}
@@ -389,6 +398,8 @@ export class Engine {
 
 	async spawn(params: AgentParams, caller: Caller, invocation: { toolCallId: string; signal?: AbortSignal; ctx: ExtensionContext; origin?: "user" | "model"; internal?: InternalSpawn }): Promise<ToolText> {
 		const root = this.requireRoot();
+		const owner = caller.agentId ? this.control.get(caller.agentId) : undefined;
+		const inherited = caller.agentId ? owner && this.childRequests.get(owner.meta) : this.deps.snapshotChildRequest?.();
 		const skillRequest = params.subagent_type?.trim().startsWith("skill:") ?? false;
 		if (!params.description?.trim() || (!params.prompt?.trim() && !skillRequest)) return error("Agent needs a description and a prompt.");
 		const set = await this.definitions();
@@ -465,8 +476,6 @@ export class Engine {
 		if (explicitPane && (isFork || isolate || invocation.internal || skill)) return error("Forks, worktree isolation, workflow agents and skill agents run in-process; omit backend/machine/runtime.");
 		const unenforceable = paneUnenforceable(definition);
 		if (explicitPane && unenforceable) return error(`A Herdr pane cannot apply ${definition.agentType}'s ${unenforceable}; omit backend/machine/runtime.`);
-		const pane = explicitPane || (params.backend === undefined && this.deps.paneDefault === true && !caller.agentId
-			&& !isFork && !unenforceable && !isolate && !invocation.internal && !skill && this.paneRuns.defaultsHere());
 		const name = params.name?.trim();
 		if (name && !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(name)) return error("Agent names use letters, digits, underscores and hyphens, starting with a letter.");
 		if (name === "main") return error(`"main" is reserved for the main conversation.`);
@@ -480,7 +489,7 @@ export class Engine {
 			parent: liteModel(parentModel), available: available.map(liteModel),
 		});
 		// A machine's Pi or Claude Code resolves its own model; locally, an explicit request runs that model or nothing.
-		if (!(pane && (params.machine?.trim() || params.runtime === "claude-code"))) {
+		if (!(params.machine?.trim() || params.runtime === "claude-code")) {
 			if (modelChoice.note && (modelChoice.source === "invocation" || modelChoice.source === "force")) {
 				const asked = modelChoice.requested ?? "";
 				const claude = /claude|opus|sonnet|haiku|fable/i.test(asked);
@@ -501,6 +510,12 @@ export class Engine {
 			roleDefault: roleDefaultEffort(definition.agentType, externalReview ? params.model ?? definition.model : model.id),
 			parent: parentThinking, env: externalReview ? {} : this.deps.env, isFork,
 		});
+
+		const inheritsModel = !modelChoice.requested || modelChoice.requested.toLowerCase() === "inherit";
+		const inheritsEffort = effortChoice.source === "parent" || effortChoice.source === "role";
+		const request = isFork || (inheritsModel && inheritsEffort) ? inherited : undefined;
+		const pane = explicitPane || (!request && params.backend === undefined && this.deps.paneDefault === true && !caller.agentId
+			&& !isFork && !unenforceable && !isolate && !invocation.internal && !skill && this.paneRuns.defaultsHere());
 
 		const agentId = newAgentId();
 		const files = agentFiles(this.deps.agentDir, root.sessionId, agentId);
@@ -527,6 +542,7 @@ export class Engine {
 		const reserved = this.control.reserveSpawn({ meta, background, uncapped: Boolean(invocation.internal) });
 		if ("error" in reserved) return error(reserved.error);
 		if (pane) return this.spawnHerdr(meta, reserved.runId, params, definition, background, invocation);
+		if (request) this.childRequests.set(meta, request);
 
 		let handle: RunHandle;
 		// An abort while the child session initializes is recorded on the reservation and forwarded once a handle exists.
@@ -581,7 +597,7 @@ export class Engine {
 			if (meta.worktree) await cleanupWorktree({ ...meta.worktree, repoRoot: meta.originCwd ?? invocation.ctx.cwd }).catch(() => undefined);
 			return error(`Could not start the agent: ${(launchError as Error).message}`);
 		}
-		this.emit({ type: "spawned", agentId, runId: reserved.runId, meta });
+		this.emit({ type: "spawned", agentId, runId: reserved.runId, meta, effortLabel: request?.effortLabel });
 		if (background) {
 			return { text: launchResultText({ agentId, name, description: meta.description, background: true }), details: { agentId, runId: reserved.runId, status: "running", background: true } };
 		}
@@ -643,6 +659,7 @@ export class Engine {
 			// Durable, deduplicated acceptance; delivery goes through the guarded root drain like notices (review R08).
 			const accepted = this.mainInbox().accept({ acceptanceKey: `main:${caller.agentId}:${toolCallId}`, from: caller.agentId, to: "main", text, summary });
 			if ("conflict" in accepted) return { success: false, message: "This tool call was already used for a different message." };
+			if (!accepted.duplicate) this.emit({ type: "root-message", agentId: caller.agentId, runId: callerConversation?.active?.runId });
 			void this.deliverRoot();
 			return { success: true, delivery: "main", envelopeId: accepted.envelope.id, message: accepted.duplicate ? "Already queued for the main conversation." : "Queued for the main conversation." };
 		}
@@ -794,6 +811,7 @@ export class Engine {
 				workflow: { name: input.name, runId: input.runId, taskId: input.taskId, agentCount: input.result.agentCount, failures: input.result.failures.length },
 			},
 		});
+		this.emit({ type: "root-message", agentId: input.taskId, runId: input.runId });
 		void this.deliverRoot();
 	}
 
@@ -820,7 +838,7 @@ export class Engine {
 				agentId: meta.agentId, agentType: meta.agentType, description: meta.description, backend: meta.backend,
 				disposition: conversation.disposition, running: Boolean(conversation.active), runId: conversation.active?.runId ?? run?.runId,
 				status: run?.status, startedAt: conversation.active?.startedAt ?? run?.startedAt, endedAt: run?.endedAt,
-				model: meta.model?.effective ?? meta.selectedModel, effort: meta.effort?.effective, depth: meta.spawnDepth,
+				model: meta.model?.effective ?? meta.selectedModel, effort: this.childRequests.get(meta)?.effortLabel ?? meta.effort?.effective, depth: meta.spawnDepth,
 			};
 			if (meta.name) snapshot.name = meta.name;
 			if (meta.ownerAgentId) snapshot.ownerAgentId = meta.ownerAgentId;
@@ -1209,6 +1227,13 @@ export class Engine {
 		const forkPrompt = meta.isFork ? meta.forkSystemPrompt : undefined;
 		const caller: Caller = { agentId: meta.agentId, depth: meta.spawnDepth, background, isFork: Boolean(meta.isFork) };
 		const policy = contextFilePolicy(definition);
+		const request = this.childRequests.get(meta);
+		const installers: SessionSpec["installers"] = [this.deps.childInstaller(this, caller)];
+		if (request) installers.push(pi => {
+			pi.on("before_provider_request", ({ payload }, ctx) => request.apply({
+				isFork: caller.isFork, nested: !!meta.parentAgentId, canDelegate: !caller.isFork && pi.getActiveTools().includes("Agent"),
+			}, payload, ctx));
+		});
 		return {
 			agentId: meta.agentId, cwd: meta.cwd, agentDir: this.deps.agentDir, sessionFile: meta.sessionFile, model, thinkingLevel: thinking,
 			projectTrusted: this.projectTrusted, depth: meta.spawnDepth,
@@ -1216,7 +1241,7 @@ export class Engine {
 				? { mode: "exact", text: forkPrompt }
 				: { mode: "preamble", text: childSystemPrompt({ definition, cwd: meta.cwd, isBackground: background, isWorkflow: Boolean(meta.workflow) }) },
 			noContextFiles: policy === "none",
-			installers: [this.deps.childInstaller(this, caller)],
+			installers,
 			selectTools: (tools: ToolInfo[]) => {
 				const surface = compileToolSurface({
 					definition, available: tools.map(toolLite), depth: meta.spawnDepth, maxDepth: this.control.limits.maxDepth,
@@ -1393,6 +1418,7 @@ export class Engine {
 		}
 		if (edge) this.control.releaseEdge(edge);
 		outbox.create({ rootSessionId: sessionId, agentId: conversation.meta.agentId, runId, kind, destination: "root", passive, payload });
+		if (!passive) this.emit({ type: "root-message", agentId: conversation.meta.agentId, runId });
 		void this.deliverRoot();
 	}
 
@@ -1695,6 +1721,12 @@ export class Engine {
 		return { entries, messages, notices, wake: messages.length > 0 || notices.some((notice) => !notice.passive) };
 	}
 
+	/** Recheck the journal before waiting: a wake may have arrived after the last turn's delivery batch. */
+	hasPendingRootInput(): boolean {
+		this.observeReceipts();
+		return this.pendingRoot()?.wake === true;
+	}
+
 	/** Keep busy-root deliveries in the journal, not Pi's discardable steering queue. A draft isn't a receipt. */
 	rootBoundary(event: TurnEndEvent | AgentBeforeSettleEvent): BoundaryResult | undefined {
 		this.observeReceipts();
@@ -1833,7 +1865,9 @@ export interface AgentSnapshot {
 }
 
 export type EngineEvent =
-	| { type: "spawned"; agentId: AgentId; runId: RunId; meta: AgentMeta }
+	/** A message or non-passive report is ready for the root's next turn boundary. */
+	| { type: "root-message"; agentId: AgentId; runId?: RunId }
+	| { type: "spawned"; agentId: AgentId; runId: RunId; meta: AgentMeta; effortLabel?: string }
 	| { type: "run-event"; agentId: AgentId; runId: RunId; event: import("./types.ts").BackendEvent }
 	| { type: "settled"; agentId: AgentId; runId: RunId; outcome: RunOutcome; queuedTask?: boolean }
 	| { type: "diagnostics"; agentId: AgentId; messages: string[] }

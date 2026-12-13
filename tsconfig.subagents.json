@@ -4,6 +4,7 @@
     "src/subagents/adapter.ts",
     "src/activity/panel.ts",
     "test/subagent-contract.test.ts",
+    "test/codex-children.test.ts",
     "test/herdr-integration.test.ts"
   ]
 }

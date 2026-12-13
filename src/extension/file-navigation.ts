@@ -1,6 +1,8 @@
+import { stat } from "node:fs/promises";
+import { pathToFileURL } from "node:url";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createSessionLinks } from "../navigation/session-links.ts";
-import { isMediaPath, openMedia } from "../navigation/open-media.ts";
+import { isHtmlPath, isMediaPath, openMedia } from "../navigation/open-media.ts";
 import { createOpenHistory, absPath, type OpenTarget } from "../navigation/open-in-vscode.ts";
 import { createVSCodeWorkspaceOpener, type VSCodeOpenContext } from "../navigation/vscode-workspace.ts";
 import type { ExtensionApiLike, GrokStyleDeps } from "./types.ts";
@@ -17,11 +19,17 @@ export function createFileNavigation(pi: ExtensionApiLike, deps: FileNavigationD
 	let sessionGeneration = 0;
 	const links = createSessionLinks(pi, {
 		enabled: deps.communication, hyperlinks: deps.hyperlinks, open: openLinkedTarget,
+		fallbackUrl: reference => isHtmlPath(reference.path) ? pathToFileURL(reference.path).href : undefined,
 	});
 	async function openLinkedTarget(target: OpenTarget): Promise<boolean> {
 		if (!isMediaPath(target.path)) return openTarget(target);
 		const generation = sessionGeneration;
 		try {
+			if (isHtmlPath(target.path)) {
+				const info = await stat(absPath(target.path, target.cwd));
+				if (generation !== sessionGeneration) return false;
+				if (info.isDirectory()) return openTarget(target);
+			}
 			await openMedia(target);
 			return generation === sessionGeneration;
 		} catch (error) {
@@ -95,5 +103,8 @@ export function createFileNavigation(pi: ExtensionApiLike, deps: FileNavigationD
 		sessionGeneration++;
 	}
 
-	return { openTarget, openLinkedTarget, startSession, dispose };
+	function openSourceTarget(target: OpenTarget) {
+		return isHtmlPath(target.path) ? openLinkedTarget(target) : openTarget(target);
+	}
+	return { openSourceTarget, openLinkedTarget, startSession, dispose };
 }

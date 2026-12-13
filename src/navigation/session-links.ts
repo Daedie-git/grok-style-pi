@@ -10,7 +10,7 @@ type SessionLinksDeps = {
 	open: (target: OpenTarget) => Promise<boolean>;
 	hyperlinks?: () => boolean;
 	accepts?: (path: string) => boolean;
-	fallbackUrl?: (reference: FileReference) => string;
+	fallbackUrl?: (reference: FileReference) => string | undefined;
 };
 
 /** Owns reply-link rendering and the session's private desktop-opening transport. */

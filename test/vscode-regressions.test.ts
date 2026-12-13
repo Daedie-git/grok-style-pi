@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test, { afterEach } from "node:test";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
 import { join } from "node:path";
 import * as agent from "@earendil-works/pi-coding-agent";
 import { absPath, createOpenHistory, openInVSCode } from "../src/navigation/open-in-vscode.ts";
@@ -117,12 +119,28 @@ test("picker retains selected target while newer edits arrive; reads do not repl
 	assert.equal(opened.at(-1).path, "/repo/b");
 });
 
-test("HTML read, edit, and write diamonds keep VS Code source-line navigation", async () => {
+test("show_html, HTML links and source clicks hand the original file to the desktop", { skip: process.platform !== "linux" }, async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-html-"));
+	const log = join(dir, "opened");
+	const previous = process.env.PATH;
+	cleanups.push(() => { process.env.PATH = previous; rmSync(dir, { recursive: true, force: true }); });
+	writeFileSync(log, "");
+	writeFileSync(join(dir, "xdg-open"), `#!/bin/sh\nprintf '%s\\n' "$@" >> "\${0%/*}/opened"\n`, { mode: 0o755 });
+	process.env.PATH = `${dir}:${previous}`;
 	const opened: any[] = [];
 	const h = harness(async target => { opened.push(target); });
+	h.ctx.cwd = dir;
 	h.handlers.session_start({}, h.ctx);
+	const page = join(dir, "my report.HTM");
+	writeFileSync(page, "<h1>Report</h1>");
+	const result = await h.tools.show_html.execute("call", { path: "@my report.HTM" }, undefined, undefined, h.ctx);
+	assert.deepEqual(result.details, { path: page });
+	assert.deepEqual(result.content, [{ type: "text", text: `Sent to default browser: ${page}` }]);
+	writeFileSync(join(dir, "link.html"), "");
+	await h.openLink(h.urlFor("link.html:23"));
 	for (const name of ["read", "edit", "write"]) {
 		const args = { path: `${name}.html`, offset: 23 };
+		writeFileSync(join(dir, args.path), "");
 		const context = { cwd: h.ctx.cwd, state: {}, args, expanded: true, invalidate() {} };
 		const header = h.tools[name].renderCall(args, theme, context);
 		const result = { content: [{ type: "text", text: "<h1>Hello</h1>" }], details: name === "edit" ? { diff: "- 42 old\n+ 42 new", firstChangedLine: 42 } : undefined };
@@ -131,10 +149,19 @@ test("HTML read, edit, and write diamonds keep VS Code source-line navigation", 
 		header.handleMouse(click);
 		body.handleMouse(click);
 	}
-	await new Promise(resolve => setTimeout(resolve, 100));
-	assert.deepEqual(opened.map(target => [target.path, target.line]), [
-		["read.html", 23], ["read.html", 23], ["edit.html", 42], ["edit.html", 42], ["write.html", 1], ["write.html", 1],
-	]);
+	const launches = () => readFileSync(log, "utf8").trim().split("\n").sort();
+	for (let i = 0; i < 200 && launches().length < 8; i++) await delay(10);
+	assert.deepEqual(launches(), [page, ...["link", "read", "read", "edit", "edit", "write", "write"].map(name => join(dir, `${name}.html`))].sort());
+	assert.deepEqual(opened, []);
+	h.edit("edit.html", 42);
+	await h.commands.open.handler("", h.ctx);
+	assert.equal(opened[0].line, 42);
+	mkdirSync(join(dir, "docs.html"));
+	for (const name of ["ls", "find", "grep"]) {
+		h.tools[name].renderCall({ path: "docs.html" }, theme, { cwd: dir }).handleMouse(click);
+	}
+	for (let i = 0; i < 200 && opened.length < 4; i++) await delay(10);
+	assert.deepEqual(opened.slice(1).map(target => target.path), ["docs.html", "docs.html", "docs.html"]);
 });
 
 test("cached factory instances reset on every session start and shutdown and isolate instances", async () => {

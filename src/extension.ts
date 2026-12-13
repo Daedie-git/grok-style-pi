@@ -39,7 +39,7 @@ export function createGrokStyleExtension(pi: ExtensionApiLike, deps: GrokStyleDe
 	});
 	const diamondHooks = {
 		preparation,
-		onModifierOpen(target: OpenTarget) { void navigation.openTarget(target); },
+		onModifierOpen(target: OpenTarget) { void navigation.openSourceTarget(target); },
 		hasActiveSelection: () => chrome.hasActiveSelection(),
 		onCodeLocation(path: string, line: number, endLine?: number) {
 			const ui = activeContext?.ui;

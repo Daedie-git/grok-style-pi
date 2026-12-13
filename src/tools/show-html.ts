@@ -1,30 +1,22 @@
-import { stat } from "node:fs/promises";
-import { extname } from "node:path";
 import { Type } from "typebox";
-import { captureHtmlPreview } from "../media/html-preview.ts";
+import { isHtmlPath, openMedia } from "../navigation/open-media.ts";
 import { absPath, type OpenTarget } from "../navigation/open-in-vscode.ts";
-import { createShowImageTool } from "./show-image.ts";
+import { createMediaRow } from "./show-image.ts";
 
-/** HTML shares the image diamond and gesture contract; its target remains the original page. */
-export function createShowHtmlTool(cwd: string, hooks: { onModifierOpen?: (target: OpenTarget) => void } = {}, capture = captureHtmlPreview) {
-	const image = createShowImageTool(cwd, hooks, "Show HTML");
+export function createShowHtmlTool(cwd: string, hooks: { onModifierOpen?: (target: OpenTarget) => void } = {}) {
 	return {
-		...image,
+		...createMediaRow(cwd, hooks, "html"),
 		name: "show_html",
 		label: "Show HTML",
-		description: "Show a local HTML file to the user as a static screenshot in an expanded, closable diamond. Ctrl+click opens the original file in the default browser for interaction. Requires Chromium or Chrome. Only use trusted HTML: previewing runs its scripts and may load network resources. The preview is not sent to the model.",
-		promptSnippet: "Share a local HTML page with a static preview and browser opening",
-		promptGuidelines: ["After sharing HTML, include its path as a standalone inline-code reference so the user can open the interactive page in their browser."],
+		description: "Open a trusted local HTML file in the user's default browser. Scripts run in the user's browser and may load network resources.",
+		promptSnippet: "Open a local HTML page in the user's default browser",
+		promptGuidelines: ["Use show_html to present trusted interactive HTML reports, visualizations, mockups and dashboards. Include the path as a standalone inline-code reference in your reply so the user can reopen it."],
 		parameters: Type.Object({ path: Type.String({ description: "Path to an existing local .html or .htm file." }) }),
 		async execute(_id: string, args: { path: string }, signal: AbortSignal | undefined, _update: unknown, ctx: { cwd: string }) {
-			const path = absPath(args.path, ctx.cwd ?? cwd);
-			if (![".html", ".htm"].includes(extname(path).toLowerCase())) throw new Error("show_html supports HTML and HTM files.");
-			const info = await stat(path);
-			if (!info.isFile() || info.size > 10 * 1024 * 1024) throw new Error("HTML must be a file of at most 10 MB.");
-			signal?.throwIfAborted();
-			const data = await capture(path, signal);
-			return { content: [{ type: "text" as const, text: `Displayed HTML: ${path}` }], details: { path, data, mimeType: "image/png" } };
+			const path = absPath(args.path, ctx.cwd);
+			if (!isHtmlPath(path)) throw new Error("show_html supports HTML and HTM files.");
+			await openMedia({ path, cwd: ctx.cwd, line: 1, signal });
+			return { content: [{ type: "text" as const, text: `Sent to default browser: ${path}` }], details: { path } };
 		},
-		startSession(nextCwd = cwd) { cwd = nextCwd; image.startSession(nextCwd); },
 	};
 }

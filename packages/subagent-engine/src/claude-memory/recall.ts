@@ -229,7 +229,7 @@ export function installClaudeMemory(pi: ExtensionAPI, options: ClaudeMemoryOptio
 			const selector = selectorModels(config.sonnet, ctx.modelRegistry.getAll().filter((model) => model.provider === "anthropic")
 				.map((model) => ({ id: model.id, price: model.cost ? model.cost.input + model.cost.output : undefined })), config.noModelFallback);
 			ctx.ui.notify([
-				`Claude memory recall ${enabledNow ? "on" : "off"}. Pi never writes memory; Claude Code does.`,
+				`Claude memory recall ${enabledNow ? "on" : "off"}. Only Claude Code writes Claude memory.`,
 				`Directory: ${directory}${selecting ? ` (${files} notes)` : ""}`,
 				...(enabledNow && !selecting ? [`Mode: startup index (${join(directory, "MEMORY.md")}); no retrieval model.`] : []),
 				...(selecting ? [`Mode: topic selector (headless Claude Code), models ${selector.join(" → ")}`,

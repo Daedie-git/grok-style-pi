@@ -105,13 +105,19 @@ test("Codex work modes compose with the real Pi agent loop without changing its 
 });
 
 test("Codex modes reject incompatible models and explicit-only delegation", async t => {
-	const { session } = await fixture(t, () => ({ text: "OK" }), () => ({ text: "unused" }), false);
-	const payload = { model: "gpt-6.3-astra", input: [], reasoning: { effort: "high" } };
-	await session.prompt("/codex-mode persistent");
-	assert.equal(await session.extensionRunner.emitBeforeProviderRequest(payload), payload);
-	session.agent.state.model = { ...getModel("openai-codex", "gpt-5.5"), id: payload.model };
-	await session.prompt("/codex-mode ultra");
-	assert.equal(await session.extensionRunner.emitBeforeProviderRequest(payload), payload);
+	const { session, extensionErrors } = await fixture(t, () => ({ text: "OK" }), () => ({ text: "unused" }), false);
+	const codex = getModel("openai-codex", "gpt-5.5");
+	for (const [model, mode] of [
+		[{ ...codex, provider: "openai", id: "gpt-6.3-astra" }, "persistent"],
+		[{ ...codex, id: "gpt-6.2-sol" }, "persistent"],
+		[{ ...codex, id: "gpt-6.3-astra" }, "ultra"],
+	] as const) {
+		session.agent.state.model = model;
+		const payload = { model: model.id, input: [], reasoning: { effort: "high" } };
+		await session.prompt(`/codex-mode ${mode}`);
+		assert.equal(await session.extensionRunner.emitBeforeProviderRequest(payload), payload);
+	}
+	assert.deepEqual(extensionErrors, []);
 });
 
 test("real Grok integration dispatches Agent in a Pi tool loop and records completion", { timeout: 15000 }, async (t) => {

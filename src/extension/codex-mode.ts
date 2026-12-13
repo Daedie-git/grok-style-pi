@@ -32,11 +32,11 @@ function request(payload: unknown, model: string, mode: Mode, messages: string[]
 	if (!record(payload.reasoning)) throw new Error("Unexpected Codex request shape.");
 	const level = "disabled";
 	// Pi may pin the initial effort and send changes in the transcript. Do not edit history.
-	const last = input.findLast(item => item?.type === "configuration_update" && item.reasoning?.effort);
-	// The temporary effort override is not part of the next input. Counting it
-	// in clock offsets can put reminders between a function call and its result.
-	const projected = clock ? clock.project(input, developer) : input;
-	if (last && last.reasoning.effort !== level) projected.push({ type: "configuration_update", reasoning: { effort: level } });
+	const effortIndex = input.findLastIndex(item => item?.type === "configuration_update" && item.reasoning?.effort);
+	const last = input[effortIndex];
+	const override = last && last.reasoning.effort !== level ? { type: "configuration_update", reasoning: { effort: level } } : undefined;
+	const projected = clock ? clock.project(input, developer, effortIndex, override) : input;
+	if (!clock && override) projected.push(override);
 	return {
 		...payload, input: projected,
 		reasoning: last ? payload.reasoning : { ...payload.reasoning, effort: level },
@@ -92,6 +92,7 @@ export function installCodexMode(pi: ExtensionAPI, autonomy: boolean) {
 				// Only the GPT-6 family in the pinned catalog advertises clock support.
 				if (ctx.model?.id.startsWith("gpt-6")) tools.enable(ctx, choice === "persistent");
 				else tools.disable(ctx);
+				if (mode !== choice) clock.newWindow();
 				mode = choice;
 				ctx.ui.setStatus(CODEX_MODE, `${mode} (${displayEffort(mode)})`);
 			} else return ctx.ui.notify("Usage: /codex-mode ultra|persistent|off|status", "warning");
@@ -148,6 +149,7 @@ export function installCodexMode(pi: ExtensionAPI, autonomy: boolean) {
 	});
 	pi.on("session_shutdown", (_, ctx) => reset(ctx));
 	pi.on("session_compact", () => clock.newWindow());
+	pi.on("session_tree", () => clock.newWindow());
 	// Older Pi skips before_agent_start for custom messages that wake an idle
 	// session. An internal retry also emits agent_start, but not agent_settled.
 	let running = false;
@@ -168,7 +170,6 @@ export function installCodexMode(pi: ExtensionAPI, autonomy: boolean) {
 		const messages = mode === "ultra" ? [initiative, proactive] : [
 			persistent, explicitOnly,
 			"In Pi, clock.curr_time and clock.sleep are clock__curr_time and clock__sleep. Use only active tools. Existing user, permission and delegation restrictions still apply.",
-			`${budget}${clock.initialDeadline}.`,
 		];
 		try {
 			return request(payload, ctx.model!.id, mode, messages, mode === "persistent" ? clock : undefined);

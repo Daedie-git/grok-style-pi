@@ -7,7 +7,7 @@ OpenAI Codex native remote compaction integrated into Pi's existing compaction l
 
 Forked from Can Celik's [`@ogulcancelik/pi-codex-compaction` 0.1.7](https://github.com/ogulcancelik/pi-extensions/tree/23ca487b82eca8503396e7acc7b051557587a255/packages/pi-codex-compaction) at commit `23ca487b82eca8503396e7acc7b051557587a255`. The original MIT license is in `LICENSE`.
 
-Pi 0.84.4 or later is recommended. Older releases use a compatibility fallback for safe mid-run compaction.
+Pi 1.1.0 or later is recommended so compaction uses the installed Codex provider’s own message and tool formats. Versions before 0.84.4 also need a compatibility fallback for safe mid-run compaction.
 
 ## Why native compaction
 
@@ -19,7 +19,7 @@ On Pi 0.84.4 and later, Pi owns compaction timing and continuation. It triggers 
 
 On older Pi releases, the extension enables its legacy 90% guard. It stops before the next provider request, invokes Pi's compaction lifecycle after the run settles, and resumes only when needed. The fallback turns off automatically after Pi is upgraded.
 
-When the active model uses `openai-codex/openai-codex-responses`, the extension handles Pi's `session_before_compact` event. It sends the finalized Responses history to the Codex endpoint with a trailing `compaction_trigger`, stores the returned opaque `compaction` item in Pi's compaction entry, and lets Pi continue the same run with the rebuilt context.
+When the active model uses `openai-codex/openai-codex-responses`, the extension handles Pi's `session_before_compact` event. It sends the active branch’s Responses history to the Codex endpoint with a trailing `compaction_trigger`, stores the returned opaque `compaction` item in Pi's compaction entry, and lets Pi continue the same run with the rebuilt context.
 
 Pi requires compaction events to store a summary string, so each entry receives a short local checkpoint marker. The marker is filtered from provider context and is never sent to OpenAI.
 
@@ -72,4 +72,6 @@ For compatibility with Pi's provider header overrides, the compaction request om
 
 Native checkpoints are model-specific. Switch back to the model that created the checkpoint before continuing. Provider switching is not a portability path because no textual summary is generated.
 
-Pi does not expose a finalized provider payload during `session_before_compact`. The extension mirrors Pi's Codex message conversion and combines it with the latest observed request shape to construct the compaction request. Extensions loaded later that independently rewrite provider payloads can therefore create order-dependent behavior.
+Pi does not expose a finalized provider payload during `session_before_compact`. On Pi 1.1.0 and later the extension asks the configured Codex provider to serialize the persisted transcript, including system updates, tool declarations and reasoning changes supported by that provider. It captures the payload from an already-cancelled stream before transport. Only the native compaction request goes over the network. If the provider cannot produce the payload, compaction is cancelled.
+
+One-request changes made by other extensions outside the persisted transcript are not replayed. Older Pi versions use the legacy converter and the latest observed request shape, which can miss newer message and tool formats.

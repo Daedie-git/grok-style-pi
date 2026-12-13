@@ -20,7 +20,6 @@ test("native trigger does not reuse a 16,000-token turn budget", () => {
 		basePayload,
 		model,
 		input: [prompt],
-		instructions: "test instructions",
 		sessionId: "test-session",
 	});
 	assert.deepEqual(body.input, [prompt, { type: "compaction_trigger" }]);

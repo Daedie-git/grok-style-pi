@@ -77,19 +77,22 @@ for (const cancel of [true, false]) test(`clock sleep handles ${cancel ? "abort 
 	}
 });
 
-test("each pending steer wakes a wait, but a follow-up behind them does not", async t => {
+for (const delivery of ["one-at-a-time", "all", "withdrawn"] as const) test(`steering wakes only the intended waits: ${delivery}`, async t => {
 	const h = await setup(t, async ({ index }) => {
 		if (index === 0) {
 			await h.parent.steer("first");
-			await h.parent.steer("second");
+			if (delivery === "withdrawn") assert.deepEqual(h.parent.clearQueue().steering, ["first"]);
+			else await h.parent.steer("second");
 			await h.parent.followUp("later");
 		}
 		return index < 3 ? { tools: [{ name: "clock__sleep", args: { duration_ms: 30 } }] } : { text: "Done" };
 	});
+	if (delivery !== "withdrawn") h.parent.setSteeringMode(delivery);
 	await h.parent.prompt("/codex-mode persistent");
 	await h.parent.prompt("Monitor");
 	const waits = toolResultText(h.parent, "clock__sleep");
-	assert.deepEqual(waits.map(text => text.includes("interrupted")), [true, true, false]);
+	assert.deepEqual(waits.map(text => text.includes("interrupted")), [true, delivery === "one-at-a-time", false]);
+	assert.match(JSON.stringify(h.parent.messages), /later/);
 	assert.match(waits[2], /Sleep completed/);
 });
 

@@ -58,12 +58,17 @@ export function codexTools(pi: ExtensionAPI) {
 	let upNext = false;
 	const sleepers = new Set<() => void>();
 	let pending = false;
-	let steering = 0;
+	let wakeTurns = 0;
 	function wake() {
 		pending = true;
 		for (const finish of sleepers) finish();
 	}
-	pi.on("turn_start", () => { pending = false; });
+	// Each steering batch can interrupt at most one turn. Expire its wake even
+	// if the user withdrew the message: Pi owns the queue, not this extension.
+	pi.on("turn_start", (_, ctx) => {
+		wakeTurns = ctx.hasPendingMessages() ? Math.max(0, wakeTurns - 1) : 0;
+		pending = wakeTurns > 0;
+	});
 	function clear(ctx: ExtensionContext) {
 		if (upNext) ctx.ui.setWorkingMessage();
 		upNext = false;
@@ -74,16 +79,11 @@ export function codexTools(pi: ExtensionAPI) {
 	// Follow-ups are not delivered until the model stops calling tools. They
 	// count as pending in Pi, but must never short-circuit a monitoring loop.
 	pi.on("input", event => {
-		if (event.streamingBehavior !== "steer") return;
-		steering++;
+		if (!activeNames.length || event.streamingBehavior !== "steer") return;
+		wakeTurns = pi.getSettings().steeringMode === "all" ? 1 : wakeTurns + 1;
 		wake();
 	});
-	// Pi can deliver one steer per inference or the entire batch. Count user
-	// messages as Pi delivers them rather than clearing all on turn_start.
-	pi.on("message_start", ({ message }, ctx) => {
-		if (message.role === "user" && steering) steering = ctx.hasPendingMessages() ? steering - 1 : 0;
-	});
-	pi.on("agent_settled", (_, ctx) => { steering = 0; wake(); clear(ctx); });
+	pi.on("agent_settled", (_, ctx) => { wakeTurns = 0; wake(); clear(ctx); });
 	function register() {
 		const conflict = pi.getAllTools().find(tool => names.includes(tool.name));
 		if (conflict) throw new Error(`Codex mode cannot replace an existing ${conflict.name} tool.`);
@@ -117,7 +117,7 @@ export function codexTools(pi: ExtensionAPI) {
 					const timer = setTimeout(() => finish(false), duration_ms);
 					sleepers.add(interrupt);
 					signal?.addEventListener("abort", interrupt, { once: true });
-					if (signal?.aborted || pending || (steering > 0 && ctx.hasPendingMessages())) interrupt();
+					if (signal?.aborted || pending) interrupt();
 				});
 				clear(ctx);
 				signal?.throwIfAborted();

@@ -51,31 +51,29 @@ export function installCodexMode(pi: ExtensionAPI, autonomy: boolean) {
 	pi.on("model_select", (_, ctx) => reset(ctx));
 	pi.on("thinking_level_select", (_, ctx) => reset(ctx));
 	pi.on("session_shutdown", (_, ctx) => reset(ctx));
-	pi.on("before_agent_start", (event, ctx) => {
+	pi.on("before_agent_start", () => { windowStart = Date.now(); });
+	pi.on("before_provider_request", ({ payload }, ctx) => {
 		if (!mode) return;
 		const problem = unavailable(mode, ctx);
 		if (problem) {
 			reset(ctx);
 			return ctx.ui.notify(`Codex mode off. ${problem}`, "warning");
 		}
-		windowStart = Date.now();
-		event.systemPromptOptions.sections.grok_codex_mode = guidance[mode];
-	});
-	pi.on("before_provider_request", ({ payload }, ctx) => {
-		if (!mode) return;
 		if (!record(payload) || payload.model !== ctx.model?.id || !record(payload.reasoning) || !Array.isArray(payload.input)) {
 			reset(ctx);
 			throw new Error("Codex mode disabled: unexpected Codex request shape.");
 		}
-		let input = payload.input;
+		// Pi reuses the run's system prompt across tool calls. Keep the guidance
+		// request-local so a mid-run model or thinking change clears it with the effort.
+		let text = guidance[mode];
 		if (mode === "persistent") {
 			// Keep the clock stable between renewals so tool calls can reuse the prefix.
 			const now = Date.now();
 			const hour = 3_600_000;
 			if (now - windowStart >= 12 * hour) windowStart = now;
-			const text = `Persistent work window starts at ${new Date(windowStart).toISOString()}. The task deadline is ${new Date(windowStart + 24 * hour).toISOString()}. This guidance renews after 12 hours of active work; it is not a runtime guarantee or a minimum duration. Check system time as needed.`;
-			input = [{ role: "developer", content: [{ type: "input_text", text }] }, ...input];
+			text += `\nPersistent work window starts at ${new Date(windowStart).toISOString()}. The task deadline is ${new Date(windowStart + 24 * hour).toISOString()}. This guidance renews after 12 hours of active work; it is not a runtime guarantee or a minimum duration. Check system time as needed.`;
 		}
+		let input = [{ role: "developer", content: [{ type: "input_text", text }] }, ...payload.input];
 		const reasoning = { effort: effort[mode] };
 		// Newer Pi can pin the initial effort and send changes in the transcript.
 		// Leave historical updates alone and override only the current request.

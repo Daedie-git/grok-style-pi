@@ -76,13 +76,18 @@ test("Codex work modes compose with the real Pi agent loop without changing its 
 	const payload = { model: model.id, reasoning: { effort: "medium", summary: "auto" }, input: [], service_tier: "priority" };
 	const request = (body: unknown = payload) => session.extensionRunner.emitBeforeProviderRequest(body) as Promise<typeof payload>;
 	await session.prompt("/codex-mode ultra");
-	const instructions = async () => (await session.extensionRunner.emitBeforeAgentStart("task", undefined, { cwd: process.cwd(), sections: {} })).systemPromptOptions.sections.grok_codex_mode;
-	assert.match(await instructions(), /Proactively use Agent/);
-	assert.deepEqual(await request(), { ...payload, reasoning: { effort: "xhigh", summary: "auto" } });
+	const start = async () => session.extensionRunner.emitBeforeAgentStart("task", undefined, { cwd: process.cwd(), sections: {} });
+	const run = await start();
+	const ultra = await request();
+	assert.match(JSON.stringify(ultra.input), /Proactively use Agent/);
+	assert.deepEqual(ultra, { ...payload, input: ultra.input, reasoning: { effort: "xhigh", summary: "auto" } });
+	// Pi reuses this prompt after a thinking change within the same run.
+	assert.doesNotMatch(JSON.stringify(run), /Proactively use Agent/);
 	await session.prompt("/codex-mode persistent");
 	const clock = t.mock.method(Date, "now", () => Date.UTC(2026, 0, 1));
-	assert.match(await instructions(), /Work through all active requests/);
+	assert.doesNotMatch(JSON.stringify(await start()), /Work through all active requests/);
 	const persistent = await request();
+	assert.match(JSON.stringify(persistent.input), /Work through all active requests/);
 	assert.equal(persistent.reasoning.effort, "disabled");
 	assert.match(JSON.stringify(persistent.input), /deadline is 2026-01-02T00:00/);
 	clock.mock.mockImplementation(() => Date.UTC(2026, 0, 1, 11));
@@ -96,9 +101,10 @@ test("Codex work modes compose with the real Pi agent loop without changing its 
 	assert.deepEqual(pinned.input.slice(1), [update, { ...update, reasoning: { effort: "disabled" } }]);
 	assert.equal(session.thinkingLevel, original);
 	await session.prompt("/codex-mode off");
-	assert.equal(await instructions(), undefined);
 	assert.equal(await request(), payload);
 	await session.prompt("/codex-mode ultra");
+	await start();
+	assert.match(JSON.stringify((await request()).input), /Proactively use Agent/);
 	session.setThinkingLevel(original === "medium" ? "high" : "medium");
 	assert.equal(await request(), payload);
 	assert.deepEqual(h.extensionErrors, []);

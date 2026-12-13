@@ -1,6 +1,7 @@
 import type { CustomEditor, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
 import { applyComposerBorderColor, frameEditorLines } from "../chrome/composer.ts";
+import { CODEX_MODE } from "./codex-mode.ts";
 import { CODEX_ACCOUNT_PROVIDERS, memoryFooterStatus, modelDisplayName, renderFooter, usageSource } from "../chrome/footer.ts";
 import { startGrokFooterPolling } from "./grok-usage.ts";
 import { startAccountPolling } from "./account.ts";
@@ -146,7 +147,7 @@ export function createSessionChrome(pi: ExtensionApiLike, deps: SessionChromeDep
 							model: modelDisplayName(ctx.model),
 							tokens: context?.tokens,
 							contextWindow: context?.contextWindow ?? ctx.model?.contextWindow,
-							thinkingLevel: pi.getThinkingLevel?.() ?? ctx.thinkingLevel,
+							thinkingLevel: statuses?.get(CODEX_MODE) ?? pi.getThinkingLevel?.() ?? ctx.thinkingLevel,
 							branch: branch === undefined ? ctx.branch : branch,
 							provider: ctx.model?.provider,
 							fastMode: /^gpt-/i.test(ctx.model?.id ?? "") ? Boolean(statuses?.get("openai-fast")) : undefined,

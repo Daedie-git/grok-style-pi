@@ -7,6 +7,7 @@ import { loadToolOptions } from "../src/tools/settings.ts";
 import { installActivityPanel } from "../src/activity/panel.ts";
 import { registerStyledCodemode } from "../src/tools/codemode.ts";
 import { installSteeringInbox } from "../src/steering/inbox.ts";
+import { installCodexMode } from "../src/extension/codex-mode.ts";
 import { installFastMode } from "../src/extension/fast-mode.ts";
 import { installToolGuard } from "../src/extension/tool-guard.ts";
 
@@ -21,6 +22,7 @@ export async function installGrokStyle(pi: ExtensionAPI, deps: InstallDeps = {})
 	useStyleColors(loadStyleColors());
 	installFeatureSettings(pi);
 	installFastMode(pi);
+	installCodexMode(pi, features.autonomy);
 	installToolGuard(pi);
 	installSteeringInbox(pi);
 	const activity = features.activity ? installActivityPanel(pi) : undefined;

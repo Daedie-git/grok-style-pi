@@ -142,6 +142,14 @@ Account identities come from each Pi login token without extra account endpoint 
 
 Any other model shows this Pi session's context token counts and no subscription line.
 
+## Codex work modes
+
+Both full entrypoints expose `/codex-mode` for `openai-codex`, `openai-codex-2` and `codex-auto`. These are opt-in work modes, not new Pi `/thinking` levels. They follow [Codex 0.177.4's effort mapping](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/protocol/src/openai_models/reasoning_effort.rs) for the supported models.
+
+1. `/codex-mode ultra` requests `xhigh` and encourages proactive parallel delegation when it saves time or improves quality. It requires an active `Agent` tool and Grok autonomy. It does not force workers or change child settings. Supported models: GPT-6.3 Astra, 6.2 Astra/Sol, 6.1 Sol/Terra and 6 Astra.
+2. `/codex-mode persistent` on GPT-6.3 Astra sends the literal effort `disabled` with instructions to follow long tasks through, retry alternatives and verify outcomes. A model-visible 24-hour work window starts each run and renews on the first request after 12 hours. This is guidance, not a timer, background service or promise of continuous execution. Pi uses its existing tools, not Codex's clock and sleep tools.
+3. `/codex-mode status` reports the current mode. `/codex-mode off` restores normal requests. Change modes while idle. The footer shows the mode and requested effort. Switching models or thinking levels, reloading or replacing the session clears the mode. Pi's saved thinking level and defaults are unchanged. Both modes can increase usage.
+
 ## Fast mode
 
 Both full entrypoints (`extensions/index.ts` and `integrations/subagents.ts`) include the same `/fast` command on Windows, Linux, and macOS. No separate extension is needed. Disable any previous standalone `/fast` extension or package to avoid duplicate command registrations; media-only and standalone Herdr installations do not include this command.

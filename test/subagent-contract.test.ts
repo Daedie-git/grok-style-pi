@@ -66,6 +66,54 @@ async function fixture(t: TestContext, parent: Script, child: Script, autonomy =
 		queryLimits() { let value: unknown; events.emit("grok:runtime-limits:query", { reply: (limits: unknown) => { value = limits; } }); return value; }, extensionErrors, modelInput: () => modelInput };
 }
 
+test("Codex work modes compose with the real Pi agent loop without changing its thinking preference", async t => {
+	const h = await fixture(t, () => ({ text: "OK" }), () => ({ text: "unused" }));
+	const { session } = h;
+	const model = { ...getModel("openai-codex", "gpt-5.5"), id: "gpt-6.3-astra" };
+	// The pinned offline catalog predates Astra. No live Codex login in tests.
+	session.agent.state.model = model;
+	const original = session.thinkingLevel;
+	const payload = { model: model.id, reasoning: { effort: "medium", summary: "auto" }, input: [], service_tier: "priority" };
+	const request = (body: unknown = payload) => session.extensionRunner.emitBeforeProviderRequest(body) as Promise<typeof payload>;
+	await session.prompt("/codex-mode ultra");
+	const instructions = async () => (await session.extensionRunner.emitBeforeAgentStart("task", undefined, { cwd: process.cwd(), sections: {} })).systemPromptOptions.sections.grok_codex_mode;
+	assert.match(await instructions(), /Proactively use Agent/);
+	assert.deepEqual(await request(), { ...payload, reasoning: { effort: "xhigh", summary: "auto" } });
+	await session.prompt("/codex-mode persistent");
+	const clock = t.mock.method(Date, "now", () => Date.UTC(2026, 0, 1));
+	assert.match(await instructions(), /Work through all active requests/);
+	const persistent = await request();
+	assert.equal(persistent.reasoning.effort, "disabled");
+	assert.match(JSON.stringify(persistent.input), /deadline is 2026-01-02T00:00/);
+	clock.mock.mockImplementation(() => Date.UTC(2026, 0, 1, 11));
+	assert.deepEqual(await request(), persistent);
+	clock.mock.mockImplementation(() => Date.UTC(2026, 0, 1, 12));
+	assert.match(JSON.stringify((await request()).input), /deadline is 2026-01-02T12:00/);
+	clock.mock.restore();
+	const update = { type: "configuration_update", reasoning: { effort: "high" } };
+	const pinned = await request({ ...payload, input: [update] });
+	assert.equal(pinned.reasoning.effort, "medium");
+	assert.deepEqual(pinned.input.slice(1), [update, { ...update, reasoning: { effort: "disabled" } }]);
+	assert.equal(session.thinkingLevel, original);
+	await session.prompt("/codex-mode off");
+	assert.equal(await instructions(), undefined);
+	assert.equal(await request(), payload);
+	await session.prompt("/codex-mode ultra");
+	session.setThinkingLevel(original === "medium" ? "high" : "medium");
+	assert.equal(await request(), payload);
+	assert.deepEqual(h.extensionErrors, []);
+});
+
+test("Codex modes reject incompatible models and explicit-only delegation", async t => {
+	const { session } = await fixture(t, () => ({ text: "OK" }), () => ({ text: "unused" }), false);
+	const payload = { model: "gpt-6.3-astra", input: [], reasoning: { effort: "high" } };
+	await session.prompt("/codex-mode persistent");
+	assert.equal(await session.extensionRunner.emitBeforeProviderRequest(payload), payload);
+	session.agent.state.model = { ...getModel("openai-codex", "gpt-5.5"), id: payload.model };
+	await session.prompt("/codex-mode ultra");
+	assert.equal(await session.extensionRunner.emitBeforeProviderRequest(payload), payload);
+});
+
 test("real Grok integration dispatches Agent in a Pi tool loop and records completion", { timeout: 15000 }, async (t) => {
 	const h = await fixture(t, ({ index }) => index === 0 ? { tools: [{ name: "Agent", args: { subagent_type: "general-purpose", description: "contract work", prompt: "finish this assignment", run_in_background: false } }] } : { text: "Parent handback" }, () => ({ text: "Child report" }));
 	await h.session.prompt("Perform the contract assignment");

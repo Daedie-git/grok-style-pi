@@ -371,6 +371,19 @@ test("Claude Code panes accept versioned spellings of allowed models, and the Ag
 	assert.deepEqual(fake.spawns.map((spawn) => spawn.model).sort(), ["claude-opus-5-5", "claude-opus-5-5", "claude-sonnet-5-5", "claude-sonnet-5-5"]);
 });
 
+test("a Claude model Pi cannot run launches Claude Code without runtime; one Pi can run stays on Pi", { timeout: 20_000 }, async (t) => {
+	const { harness, fake } = await setup(t, ({ index }) => index === 0
+		? { tools: [
+			{ name: "Agent", args: { ...assignment, backend: undefined, name: "unlisted", model: "opus" } },
+			{ name: "Agent", args: { ...assignment, backend: undefined, name: "listed", model: "claude-sonnet-5-5" } },
+			{ name: "Agent", args: { ...assignment, backend: "in-process", name: "inproc", model: "opus" } },
+		] } : { text: "Parent useful work" }, { claudeModels: ["claude-opus-9", "claude-sonnet-5-5"] });
+	await harness.parent.prompt("Run Opus researchers", { source: "extension" });
+	// Only the Claude model Pi lacks reaches a pane; Sonnet 5.5 stays an in-process Pi child, and in-process opus is refused.
+	assert.deepEqual(fake.spawns.map((spawn) => [spawn.runtime, spawn.model]), [["claude-code", "claude-opus-9"]]);
+	assert.ok(toolResultText(harness.parent, "Agent").some((text) => /Model claude-opus-9 is not available here/.test(text)));
+});
+
 test("Claude Code panes refuse other Claude models and default to Opus 5.5", { timeout: 20_000 }, async (t) => {
 	const { harness, fake } = await setup(t, ({ index }) => index === 0
 		? { tools: [

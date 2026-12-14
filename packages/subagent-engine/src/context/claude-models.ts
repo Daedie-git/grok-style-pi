@@ -2,7 +2,7 @@
 export const DEFAULT_CLAUDE_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5"];
 const FAMILIES = ["opus", "sonnet", "haiku", "fable"];
 
-const isClaude = (name: string) => /claude|opus|sonnet|haiku|fable|^anthropic\//i.test(name);
+export const isClaude = (name: string) => /claude|opus|sonnet|haiku|fable|^anthropic\//i.test(name);
 /** The native id Claude Code takes: Pi's `anthropic/` provider prefix removed, lowercased. */
 export const bare = (name: string) => name.replace(/^anthropic\//i, "").toLowerCase();
 /** `Claude Opus 5.5`, `opus-5.5` and `claude-opus-5-5` all compare as `opus-5-5`. */

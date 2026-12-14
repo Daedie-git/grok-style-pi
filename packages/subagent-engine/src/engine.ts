@@ -11,7 +11,7 @@ import { delegationLimits, type DelegationLimits } from "./delegation-limits.ts"
 import { compileToolSurface, type ToolLite } from "./context/capabilities.ts";
 import { resolveEffort, resolveModel, roleDefaultEffort, type ModelLite } from "./context/model.ts";
 import { childSystemPrompt, contextFilePolicy, taskMessage } from "./context/prompt.ts";
-import { allowedListing, allowedModel, bare, DEFAULT_CLAUDE_MODELS, notAllowed } from "./context/claude-models.ts";
+import { allowedListing, allowedModel, bare, DEFAULT_CLAUDE_MODELS, isClaude, notAllowed } from "./context/claude-models.ts";
 import { claudeMemoryGuard } from "./claude-memory/recall.ts";
 import { canonicalAgentType, discoverDefinitions, selectDefinition, type DefinitionSet } from "./definitions/discovery.ts";
 import { launchResultText, noticeText } from "./policy/text.ts";
@@ -424,6 +424,15 @@ export class Engine {
 			params = { ...params, runtime: definition.runtime };
 		}
 		const claudeModels = this.deps.claudeModels ?? DEFAULT_CLAUDE_MODELS;
+		// A Claude model that Pi cannot run means Claude Code: route a top-level pane launch there instead of refusing it.
+		const requestedModel = params.model?.trim() || definition.model?.trim();
+		if (requestedModel && isClaude(requestedModel) && params.runtime === undefined && !params.machine?.trim() && params.backend !== "in-process"
+			&& !this.deps.env.PI_SUBAGENT_MODEL_FORCE?.trim() && definition.builtIn !== "fork" && !caller.agentId && !invocation.internal && !skill
+			&& params.isolation !== "worktree" && definition.isolation !== "worktree" && !definition.maxTurns && !paneUnenforceable(definition)
+			&& this.paneRuns.available() && this.paneRuns.defaultsHere()) {
+			const native = allowedModel(requestedModel, claudeModels, true).model;
+			if (native && !invocation.ctx.modelRegistry.getAvailable().some((model) => bare(model.id) === native)) params = { ...params, runtime: "claude-code" };
+		}
 		// Only the model that wins precedence is checked and alias-normalized. Remote and Claude Code panes take no local
 		// environment overrides; Claude Code runs the first allowed model unless one is named, never its own default.
 		let modelEnv = this.deps.env;

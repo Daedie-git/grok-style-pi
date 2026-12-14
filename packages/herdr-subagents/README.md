@@ -18,7 +18,7 @@ Requirements: Herdr, Pi **1.1.0+** with model credentials, and Node **22.18+ on 
 
 ### With Grok styling
 
-Grok's `integrations/subagents.ts` always installs the bundled subagent engine, with in-process Pi sessions by default. Inside Herdr it embeds this runner in **headless backend mode**, without registering a second set of tools. The engine's `Agent` selects panes only for `backend: "pane"`, a saved `machine`, or `runtime: "claude-code"`. The combined setup uses the engine's tool schema and `/grok-style autonomy` guidance; it does not use the standalone runner's tool policy.
+Grok's `integrations/subagents.ts` always installs the bundled subagent engine, with in-process Pi sessions by default. Inside Herdr it embeds this runner in **headless backend mode**, without registering a second set of tools. The engine's `Agent` selects panes only for `backend: "pane"`, a saved `machine`, or `runtime: "claude-code"`; a top-level Claude model that Pi cannot run selects `runtime: "claude-code"` itself. The combined setup uses the engine's tool schema and `/grok-style autonomy` guidance; it does not use the standalone runner's tool policy.
 
 Load exactly one top-level subagent entrypoint. Do not also enable this package's standalone extension while the Grok integration is enabled. If keeping this package installed alongside the integration, disable its automatic extension with `{"source":"/path/to/herdr-subagents","extensions":[]}`. Alternatively, use this plugin with Grok's direct `extensions/index.ts` entrypoint for Grok chrome but native subagent tool rendering.
 

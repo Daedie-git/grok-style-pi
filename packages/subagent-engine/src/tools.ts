@@ -38,7 +38,7 @@ export function registerEngineTools(pi: ExtensionAPI, engine: Engine | (() => En
 			description: Type.String({ description: "A short (3-5 word) description of the task." }),
 			prompt: Type.String({ description: "The task for the agent to perform." }),
 			subagent_type: Type.Optional(Type.String({ description: "The type of specialized agent to use. Omit for general-purpose." })),
-			model: Type.Optional(Type.String({ description: `Optional model override, such as sonnet or provider/model-id. An unavailable model refuses the launch. ${caller.agentId
+			model: Type.Optional(Type.String({ description: `Optional model override, such as sonnet or provider/model-id. An unavailable model refuses the launch, except that inside Herdr a Claude model Pi cannot run launches Claude Code. ${caller.agentId
 				// Children can outlive a /reload that changes the allowlist, so only the root, re-registered by it, names ids.
 				? "Only allowed Claude models run."
 				: allowedModelsHint(options.policy().claudeModels ?? DEFAULT_CLAUDE_MODELS)}` })),
@@ -51,7 +51,7 @@ export function registerEngineTools(pi: ExtensionAPI, engine: Engine | (() => En
 				backend: Type.Optional(Type.Union([Type.Literal("in-process"), Type.Literal("pane")], { description: options.paneDefault
 					? "In a top-level Herdr session, agents default to a pane; forks, worktree, nested agents and definitions with skills, hooks or MCP servers run in-process. Use in-process only when the user asks to keep the agent out of a pane."
 					: "Default in-process. Use pane only when the user asks for a visible Herdr pane." })),
-				runtime: Type.Optional(Type.Union([Type.Literal("pi"), Type.Literal("claude-code")], { description: "Use claude-code only when the user asks for Claude Code; runs in a pane." })),
+				runtime: Type.Optional(Type.Union([Type.Literal("pi"), Type.Literal("claude-code")], { description: "Use claude-code when the user asks for Claude Code; runs in a pane. A Claude model (opus, sonnet, haiku) that Pi cannot run selects it automatically." })),
 				machine: Type.Optional(Type.String({ description: "A saved Herdr SSH machine to run on, only when the user asks; runs in a pane there." })),
 				machine_cwd: Type.Optional(Type.String({ description: "Absolute working directory on that machine." })),
 			} : {}),

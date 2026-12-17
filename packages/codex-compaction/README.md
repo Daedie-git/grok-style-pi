@@ -19,7 +19,7 @@ On Pi 0.84.4 and later, Pi owns compaction timing and continuation. It triggers 
 
 On older Pi releases, the extension enables its legacy 90% guard. It stops before the next provider request, invokes Pi's compaction lifecycle after the run settles, and resumes only when needed. The fallback turns off automatically after Pi is upgraded.
 
-When the active model uses `openai-codex/openai-codex-responses`, the extension handles Pi's `session_before_compact` event. It sends the active branch’s Responses history to the Codex endpoint with a trailing `compaction_trigger`, stores the returned opaque `compaction` item in Pi's compaction entry, and lets Pi continue the same run with the rebuilt context.
+When the active model uses a supported Codex account, the extension handles Pi's `session_before_compact` event. It sends the active branch’s Responses history to the Codex endpoint with a trailing `compaction_trigger`, stores the returned opaque `compaction` item in Pi's compaction entry, and lets Pi continue the same run with the rebuilt context.
 
 Pi requires compaction events to store a summary string, so each entry receives a short local checkpoint marker. The marker is filtered from provider context and is never sent to OpenAI.
 
@@ -38,7 +38,9 @@ Use the actual installed version in the `pi remove` command. For managed Pi sett
 
 ## Behavior
 
-Native compaction activates only for `openai-codex`. Other providers never receive the opaque checkpoint or the local marker; after a provider switch they can see only Pi messages that remain outside the native checkpoint. The extension performs no text-summary model call.
+Native compaction supports `openai-codex`, `openai-codex-2` and `codex-auto`. For automatic routing, install the matching [account extension](../codex-accounts/README.md) and reload Pi. The router identifies the physical provider; a checkpoint cannot be replayed on another provider or model, including after a quota switch. Switch back to the original provider to continue with that checkpoint. The extension performs no text-summary model call.
+
+When Grok work modes are loaded, compaction uses the active mode instructions and effort. The local 64,000-token estimate for verbatim user history excludes already sampled worker reports. Pending reports remain eligible until a successful response. Older checkpoints are cleaned on the next compaction only where the original branch proves the message source. User text quoting a report is still user text.
 
 Native checkpoints are persisted in `CompactionEntry.details`. Resume, forks, tree navigation, and repeated compaction derive state from the newest checkpoint on the active branch. The request advertises Codex's `remote_compaction_v2` feature on compaction and follow-up calls.
 

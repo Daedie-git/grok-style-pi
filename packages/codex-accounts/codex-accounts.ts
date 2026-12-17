@@ -21,7 +21,7 @@
 import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { VIRTUAL_MODEL_STATE_ENTRY, type ExtensionAPI, type ExtensionContext, type VirtualModelStateData } from "@earendil-works/pi-coding-agent";
 import type { Api, AssistantMessage, Model, Provider } from "@earendil-works/pi-ai";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
@@ -187,6 +187,34 @@ export function accountPool(pi: ExtensionAPI, options: AccountPoolOptions): (mod
 		return choice.model;
 	};
 
+	// The event bus is session-local but the registered router can belong to a sibling.
+	pi.events.on("codex-accounts:branch-compaction", (data) => {
+		const request = data as {
+			model: Model<Api>;
+			resolve?: (ctx: Pick<ExtensionContext, "modelRegistry" | "sessionManager">, operation: "compact" | "replay") => Model<Api> | undefined;
+		};
+		if (request?.model?.provider !== options.virtualProvider) return;
+		request.resolve = ({ modelRegistry, sessionManager }, operation) => {
+			const { provider, id } = request.model;
+			if (modelRegistry.find(provider, id)?.api !== "pi-virtual") return undefined;
+			// Match Pi's getVirtualModelState: only the newest entry for this selection counts.
+			const branch = sessionManager.getBranch();
+			let previous: string | undefined;
+			for (let i = branch.length - 1; i >= 0; i--) {
+				const entry = branch[i]!;
+				if (entry.type === "custom" && entry.customType === VIRTUAL_MODEL_STATE_ENTRY) {
+					const route = entry.data as VirtualModelStateData | undefined;
+					if (route?.provider !== provider || route.modelId !== id) continue;
+					if (typeof route.state !== "string" || !options.accounts.includes(route.state)) return undefined;
+					return modelRegistry.find(route.state, id);
+				}
+				if (!previous && entry.type === "message" && entry.message.role === "assistant"
+					&& entry.message.stopReason !== "error" && entry.message.stopReason !== "aborted") previous = entry.message.provider;
+			}
+			return operation === "compact" ? pick(modelRegistry, id, previous) : undefined;
+		};
+	});
+
 	const registerVirtual = (source: Model<Api>) => {
 		pi.registerVirtualModel({
 			provider: options.virtualProvider,
@@ -199,14 +227,19 @@ export function accountPool(pi: ExtensionAPI, options: AccountPoolOptions): (mod
 			route(request, ctx) {
 				const modelId = request.model.id;
 				const thinkingLevel = request.thinkingLevel;
+				let model: Model<Api>;
 				if (request.reason === "retry" && request.failed) {
 					const failed = request.failed.model.provider;
 					// Only a limit moves accounts; other failures retry where they were.
 					const moved = request.failed.message.errorMessage?.includes(SWITCH_MARK);
-					return { model: moved ? pick(ctx.modelRegistry, modelId, undefined, failed) : pick(ctx.modelRegistry, modelId, failed), thinkingLevel };
+					model = moved ? pick(ctx.modelRegistry, modelId, undefined, failed) : pick(ctx.modelRegistry, modelId, failed);
+				} else {
+					// Stay on the account that answered last, so its prompt cache stays warm.
+					const previous = request.previous?.model.provider ?? (typeof request.state === "string" ? request.state : undefined);
+					model = pick(ctx.modelRegistry, modelId, previous);
 				}
-				// Stay on the account that answered last, so its prompt cache stays warm.
-				return { model: pick(ctx.modelRegistry, modelId, request.previous?.model.provider), thinkingLevel };
+				// Pi persists agent routes on the requesting branch before streaming and ignores direct state.
+				return { model, thinkingLevel, state: model.provider };
 			},
 		});
 	};

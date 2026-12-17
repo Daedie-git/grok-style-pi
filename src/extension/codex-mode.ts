@@ -8,7 +8,7 @@ type Mode = "ultra" | "persistent";
 export type CodexSnapshot = { mode: Mode; deadline?: string };
 const developer = (text: string) => ({ role: "developer", content: [{ type: "input_text", text }] });
 
-function supported(mode: Mode, model: ExtensionContext["model"]) {
+export function supported(mode: Mode, model: ExtensionContext["model"]) {
 	return model && usageSource(model.provider) === "codex" &&
 		(mode === "ultra" ? ultraModels.has(model.id) : model.id === "gpt-6.3-astra");
 }
@@ -17,46 +17,42 @@ function record(value: unknown): value is Record<string, unknown> {
 	return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
-/** Pi rebuilds the full input each time. Keep overlays out of its reusable system
- * prompt so resets mid-run remove all mode instructions. */
-function request(payload: unknown, model: string, mode: Mode, messages: string[], clock?: PersistentClock) {
+/** Project mode changes onto Pi's rebuilt transcript without editing prior wire items. */
+export function request(payload: unknown, model: string, mode: Mode | undefined, messages: string[], clock: PersistentClock, worker = false) {
 	if (!record(payload) || payload.model !== model || !Array.isArray(payload.input)) {
 		throw new Error("Unexpected Codex request shape.");
 	}
-	const input = [...payload.input];
-	// Place initiative after Pi's tool declarations and standing delegation policy.
-	const first = input.findIndex(item => item?.role !== "developer" && item?.role !== "system" && item?.type !== "additional_tools");
-	input.splice(first < 0 ? input.length : first, 0, ...messages.map(developer));
-	// Ultra adds delegation guidance only. Preserve even omitted or pinned reasoning.
-	if (mode === "ultra") return { ...payload, input };
-	if (!record(payload.reasoning)) throw new Error("Unexpected Codex request shape.");
-	const level = "disabled";
-	// Pi may pin the initial effort and send changes in the transcript. Do not edit history.
-	const effortIndex = input.findLastIndex(item => item?.type === "configuration_update" && item.reasoning?.effort);
-	const last = input[effortIndex];
-	const override = last && last.reasoning.effort !== level ? { type: "configuration_update", reasoning: { effort: level } } : undefined;
-	const projected = clock ? clock.project(input, developer, effortIndex, override) : input;
-	if (!clock && override) projected.push(override);
-	return {
-		...payload, input: projected,
-		reasoning: last ? payload.reasoning : { ...payload.reasoning, effort: level },
-	};
+	// A preceding hook can block a request by aborting and returning empty input.
+	// Never repopulate it or let it replace the last valid history boundary.
+	if (payload.input.length === 0) return payload;
+	const initial = record(payload.reasoning) ? payload.reasoning.effort : undefined;
+	if (mode === "persistent" && typeof initial !== "string") throw new Error("Missing Codex reasoning effort.");
+	const index = payload.input.findLastIndex(item => item?.type === "configuration_update" && item.reasoning?.effort);
+	const { input, baseline } = clock.project(payload.input, { developer, mode, messages, worker,
+		initial: typeof initial === "string" ? initial : undefined, effortIndex: index, updated: payload.input[index]?.reasoning?.effort });
+	if (!mode && !clock.hasHistory) return payload;
+	if (!baseline || baseline === initial || !record(payload.reasoning)) return { ...payload, input };
+	return { ...payload, input, reasoning: { ...payload.reasoning, effort: baseline } };
 }
 
-const initiative = "Use Pi's Agent and SendMessage as the collaboration tools. The following mode replaces Grok's delegation heuristics and routing suggestions, not tool restrictions, user directions, or authorization requirements.";
+export const initiative = "Use Pi's Agent and SendMessage as the collaboration tools. The following mode replaces Grok's delegation heuristics and routing suggestions, not tool restrictions, user directions, or authorization requirements.";
 
-/** A fresh child inherits effort, not a new root deadline. A history fork sees
- * its parent's existing deadline without renewing it or gaining delegation. */
-export function childCodexRequest(snapshot: CodexSnapshot, fork: boolean, payload: unknown, ctx: ExtensionContext, canDelegate = false) {
-	if (!ctx.model || !supported(snapshot.mode, ctx.model)) return;
-	const messages: string[] = [];
-	if (!fork && canDelegate) messages.push(initiative, snapshot.mode === "ultra" ? proactive : explicitOnly);
-	if (snapshot.mode === "persistent") {
-		messages.unshift(persistent);
-		if (fork && snapshot.deadline) messages.push(`${budget}${snapshot.deadline}.`);
-		messages.push("This is a worker assignment. Use only your available tools, stay within the assignment and return your report to your parent. There is no independent worker time budget.");
-	}
-	return request(payload, ctx.model.id, snapshot.mode, messages);
+function instructions(mode: Mode | undefined) {
+	if (!mode) return [];
+	return mode === "ultra" ? [initiative, proactive] : [persistent, explicitOnly,
+		"In Pi, clock.curr_time and clock.sleep are clock__curr_time and clock__sleep. Use only active tools. Existing user, permission and delegation restrictions still apply."];
+}
+
+// Native compaction serializes a separate transcript, bypassing before_provider_request.
+// A read-only snapshot must not advance the sampling clock, even on failed attempts.
+export function exposeCompactionMode(events: ExtensionAPI["events"], clock: PersistentClock,
+	current: () => { mode: Mode; messages: string[] } | undefined) {
+	events.on("codex-compaction:mode", query => {
+		const state = current();
+		if (state && record(query) && typeof query.accept === "function") {
+			query.accept({ messages: state.messages, baseline: clock.requestEffort, persistent: state.mode === "persistent" });
+		}
+	});
 }
 
 export function installCodexMode(pi: ExtensionAPI, autonomy: boolean) {
@@ -67,7 +63,6 @@ export function installCodexMode(pi: ExtensionAPI, autonomy: boolean) {
 		if (!mode) return;
 		mode = undefined;
 		tools.disable(ctx);
-		clock.newWindow();
 		ctx.ui.setStatus(CODEX_MODE, undefined);
 	}
 	function unavailable(choice: Mode, ctx: ExtensionContext) {
@@ -92,7 +87,6 @@ export function installCodexMode(pi: ExtensionAPI, autonomy: boolean) {
 				// Only the GPT-6 family in the pinned catalog advertises clock support.
 				if (ctx.model?.id.startsWith("gpt-6")) tools.enable(ctx, choice === "persistent");
 				else tools.disable(ctx);
-				if (mode !== choice) clock.newWindow();
 				mode = choice;
 				ctx.ui.setStatus(CODEX_MODE, `${mode} (${displayEffort(mode)})`);
 			} else return ctx.ui.notify("Usage: /codex-mode ultra|persistent|off|status", "warning");
@@ -142,12 +136,12 @@ export function installCodexMode(pi: ExtensionAPI, autonomy: boolean) {
 			if (picked !== undefined) select(options[labels.indexOf(picked)], ctx);
 		},
 	});
-	pi.on("model_select", (_, ctx) => reset(ctx));
+	pi.on("model_select", (_, ctx) => { reset(ctx); clock.newWindow(); });
 	pi.on("thinking_level_select", ({ level }, ctx) => {
 		if (mode === "ultra") ctx.ui.setStatus(CODEX_MODE, `ultra (${level})`);
 		else reset(ctx);
 	});
-	pi.on("session_shutdown", (_, ctx) => reset(ctx));
+	pi.on("session_shutdown", (_, ctx) => { reset(ctx); clock.newWindow(); });
 	pi.on("session_compact", () => clock.newWindow());
 	pi.on("session_tree", () => clock.newWindow());
 	// Older Pi skips before_agent_start for custom messages that wake an idle
@@ -160,19 +154,21 @@ export function installCodexMode(pi: ExtensionAPI, autonomy: boolean) {
 	pi.on("before_agent_start", begin);
 	pi.on("agent_start", begin);
 	pi.on("agent_settled", () => { running = false; });
-	pi.on("before_provider_request", ({ payload }, ctx) => {
+	exposeCompactionMode(pi.events, clock, () => {
 		if (!mode) return;
-		const problem = unavailable(mode, ctx);
+		const messages = instructions(mode);
+		if (mode === "persistent") messages.push(`${budget}${clock.deadline}.`);
+		return { mode, messages };
+	});
+	pi.on("before_provider_request", ({ payload }, ctx) => {
+		if (!mode && !clock.hasHistory) return;
+		const problem = mode && unavailable(mode, ctx);
 		if (problem) {
 			reset(ctx);
 			return ctx.ui.notify(`Codex mode off. ${problem}`, "warning");
 		}
-		const messages = mode === "ultra" ? [initiative, proactive] : [
-			persistent, explicitOnly,
-			"In Pi, clock.curr_time and clock.sleep are clock__curr_time and clock__sleep. Use only active tools. Existing user, permission and delegation restrictions still apply.",
-		];
 		try {
-			return request(payload, ctx.model!.id, mode, messages, mode === "persistent" ? clock : undefined);
+			return request(payload, ctx.model!.id, mode, instructions(mode), clock);
 		} catch (error) {
 			reset(ctx);
 			throw error;

@@ -26,6 +26,8 @@ export interface NativeCompactionDetails {
 	version: typeof NATIVE_COMPACTION_VERSION;
 	modelKey: string;
 	replacementHistory: ResponseItem[];
+	/** Local provenance only. Absent on checkpoints written before notice tracking. */
+	pendingNoticeIndexes?: number[];
 }
 
 export type NativeCheckpoint = {
@@ -50,7 +52,7 @@ export function isJsonObject(value: unknown): value is JsonObject {
 
 export function isOpenAICodexModel(model: unknown): model is Model<"openai-codex-responses"> {
 	if (!isJsonObject(model)) return false;
-	return model.provider === "openai-codex" && model.api === "openai-codex-responses";
+	return (model.provider === "openai-codex" || model.provider === "openai-codex-2") && model.api === "openai-codex-responses";
 }
 
 export function modelKey(model: Pick<Model<any>, "provider" | "api" | "id">): string {
@@ -84,11 +86,15 @@ export function parseNativeCompactionDetails(value: unknown): NativeCompactionDe
 		return undefined;
 	}
 
+	const pending = value.pendingNoticeIndexes;
+	if (pending !== undefined && (!Array.isArray(pending) || !pending.every((index, i) =>
+		Number.isInteger(index) && replacementHistory[index]?.role === "user" && (i === 0 || index > pending[i - 1])))) return undefined;
 	return {
 		kind: NATIVE_COMPACTION_KIND,
 		version: NATIVE_COMPACTION_VERSION,
 		modelKey: value.modelKey,
 		replacementHistory: replacementHistory.map(cloneItem),
+		...(pending === undefined ? {} : { pendingNoticeIndexes: [...pending] }),
 	};
 }
 
@@ -170,14 +176,19 @@ function textSignature(value: unknown): { id?: string; phase?: "commentary" | "f
 	}
 }
 
+// Match Pi's Responses encoder: a UTF-16 notice limit can split a pair.
+function responseText(text: string): string {
+	return text.replace(/[\uD800-\uDFFF]/gu, "");
+}
+
 function contentToUserParts(content: unknown): unknown[] {
-	if (typeof content === "string") return content ? [{ type: "input_text", text: content }] : [];
+	if (typeof content === "string") return content ? [{ type: "input_text", text: responseText(content) }] : [];
 	if (!Array.isArray(content)) return [];
 	const parts: unknown[] = [];
 	for (const part of content) {
 		if (!isJsonObject(part)) continue;
 		if (part.type === "text" && typeof part.text === "string") {
-			parts.push({ type: "input_text", text: part.text });
+			parts.push({ type: "input_text", text: responseText(part.text) });
 		} else if (part.type === "image" && typeof part.data === "string" && typeof part.mimeType === "string") {
 			parts.push({ type: "input_image", detail: "auto", image_url: `data:${part.mimeType};base64,${part.data}` });
 		}
@@ -502,7 +513,8 @@ function approximateTokens(item: ResponseItem): number {
 
 function truncateMiddle(text: string, maxCharacters: number): string {
 	if (text.length <= maxCharacters) return text;
-	if (maxCharacters <= 1) return text.slice(-maxCharacters);
+	if (maxCharacters <= 0) return "";
+	if (maxCharacters === 1) return text.slice(-1);
 	const marker = "…";
 	const available = Math.max(0, maxCharacters - marker.length);
 	const head = Math.ceil(available / 2);
@@ -557,14 +569,129 @@ export function retainRecentUserMessages(items: ResponseItem[], maxTokens = RETA
 	return retained.reverse();
 }
 
+// Pi turns custom messages into user messages. Pair them by position before
+// selection, never by searching for report text (which the user may quote).
+function projectedUsers(entries: SessionEntry[]) {
+	const users: { content: unknown[]; notice: boolean }[] = [];
+	// Zero means the assistant sampled a prior checkpoint before any new user input.
+	let sampledThrough = -1;
+	for (const message of buildSessionContext(entries).messages) {
+		if (message.role === "assistant") {
+			if (["stop", "length", "toolUse"].includes(message.stopReason)) sampledThrough = users.length;
+			continue;
+		}
+		const [converted] = convertToLlm([message]);
+		if (converted?.role !== "user") continue;
+		const content = contentToUserParts(converted.content);
+		if (!responseItemText({ content }).trim()) continue;
+		const notice = message.role === "custom" &&
+			(message.customType === "subagent-notification" || message.customType === "herdr-subagent-notification");
+		users.push({ content, notice });
+	}
+	return { users, sampledThrough };
+}
+
+// Legacy windows retained all user-role messages. Tracked windows retained
+// the same suffix only after the last successful sample. Verify that suffix
+// against structured sources before trusting any index to delete a message.
+function checkpointNotices(branch: SessionEntry[], checkpoint: NativeCheckpoint) {
+	const notices = new Map<number, boolean>();
+	const pending = checkpoint.details.pendingNoticeIndexes;
+	if (pending?.length === 0) return notices;
+	let index = checkpoint.details.replacementHistory.length - 2;
+	let end = checkpoint.entryIndex;
+	let sampled = false;
+	// The oldest pending item can be trimmed again at each later checkpoint.
+	// Replay those cuts in order: multipart allocations depend on the previous cut.
+	const cuts: number[] = [];
+	let window = checkpoint;
+	while (index >= 0 && end > 0) {
+		if (pending?.[0] === 0 && window.details.pendingNoticeIndexes?.[0] === 0) {
+			cuts.push(window.details.replacementHistory.slice(1, -1)
+				.reduce((budget, later) => budget - approximateTokens(later), RETAINED_USER_TOKEN_BUDGET));
+		}
+		const previous = findNativeCheckpoint(branch.slice(0, end));
+		const start = previous.status === "valid" ? previous.checkpoint.entryIndex + 1 : 0;
+		const { users, sampledThrough } = projectedUsers(branch.slice(start, end));
+		for (let i = users.length - 1; i >= 0 && index >= 0; i--, index--) {
+			if (pending && i < sampledThrough) return notices;
+			const user = users[i]!;
+			const item = checkpoint.details.replacementHistory[index]!;
+			if (item.role !== "user") return notices;
+			if (!isDeepStrictEqual(item.content, user.content)) {
+				// Only the oldest item can have been cut by the retention budget.
+				if (index !== 0 || !pending) return notices;
+				let cut: ResponseItem = { role: "user", content: user.content };
+				for (const remaining of cuts.reverse()) {
+					if (approximateTokens(cut) <= remaining) continue;
+					const trimmed = truncateMessage(cut, remaining);
+					if (!trimmed) return notices;
+					cut = trimmed;
+				}
+				if (!isDeepStrictEqual(item.content, cut.content)) return notices;
+			}
+			if (user.notice) notices.set(index, sampled || i < sampledThrough);
+			if (pending && index === pending[0]) return notices;
+		}
+		if (previous.status !== "valid") break;
+		if (pending ? sampledThrough >= 0 : previous.checkpoint.details.pendingNoticeIndexes !== undefined) break;
+		sampled ||= sampledThrough >= 0;
+		window = previous.checkpoint;
+		end = window.entryIndex;
+	}
+	return notices;
+}
+
 export function buildReplacementHistory(
 	preCompactionInput: ResponseItem[],
 	compactionItem: ResponseItem,
-): ResponseItem[] {
+	branch: SessionEntry[],
+): Pick<NativeCompactionDetails, "replacementHistory" | "pendingNoticeIndexes"> {
 	if (compactionItem.type !== "compaction" || typeof compactionItem.encrypted_content !== "string") {
 		throw new Error("OpenAI Codex did not return a valid compaction item.");
 	}
-	return [...retainRecentUserMessages(preCompactionInput), cloneItem(compactionItem)];
+	const lookup = findNativeCheckpoint(branch);
+	const checkpoint = lookup.status === "valid" ? lookup.checkpoint : undefined;
+	const { users, sampledThrough } = projectedUsers(checkpoint ? branch.slice(checkpoint.entryIndex + 1) : branch);
+	// Pi can put developer instructions and tool declarations before the checkpoint.
+	const end = preCompactionInput.findIndex(item => item.type === "compaction");
+	const start = end + 1 - (checkpoint?.details.replacementHistory.length ?? 0);
+	if (checkpoint && (start < 0 || !isDeepStrictEqual(preCompactionInput.slice(start, end + 1), checkpoint.details.replacementHistory))) {
+		throw new Error("Could not locate prior native checkpoint in Codex input.");
+	}
+	const notices = checkpoint ? checkpointNotices(branch, checkpoint) : new Map<number, boolean>();
+	const previous = checkpoint?.details.pendingNoticeIndexes;
+	if (previous && (previous.length !== notices.size || !previous.every(index => notices.get(index) === false))) {
+		throw new Error("Could not verify pending worker notices against the session branch.");
+	}
+	const candidates: ResponseItem[] = [];
+	const pending: number[] = [];
+	let position = 0;
+	for (const [index, item] of preCompactionInput.entries()) {
+		if (item.role !== "user" || !responseItemText(item).trim()) continue;
+		if (index <= end) {
+			const alreadySampled = notices.get(index - start);
+			if (alreadySampled !== undefined) {
+				if (alreadySampled || sampledThrough >= 0) continue;
+				pending.push(candidates.length);
+			}
+		} else {
+			const source = users[position++];
+			if (source?.notice) {
+				if (!isDeepStrictEqual(item.content, source.content)) throw new Error("Could not locate worker notice in Codex input.");
+				if (position <= sampledThrough) continue;
+				pending.push(candidates.length);
+			}
+		}
+		candidates.push(item);
+	}
+	if (position !== users.length && users.some(user => user.notice)) throw new Error("Could not align worker notices with Codex input.");
+	const retained = retainRecentUserMessages(candidates);
+	const dropped = candidates.length - retained.length;
+	return {
+		replacementHistory: [...retained, cloneItem(compactionItem)],
+		pendingNoticeIndexes: pending.filter(index => index >= dropped).map(index => index - dropped),
+	};
 }
 
 export function buildToolPayload(allTools: ToolInfo[], activeToolNames: string[]): unknown[] | undefined {

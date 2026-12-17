@@ -47,7 +47,7 @@ async function fixture(t: TestContext, parent: Script, child: Script, autonomy =
 	});
 	const oldSteer = process.env.GROK_STEER_DIR; process.env.GROK_STEER_DIR = join(root, "steer");
 	await loader.reload();
-	const { session } = await createAgentSession({ cwd: root, agentDir, modelRuntime: runtime, model: getModel("anthropic", "claude-sonnet-4-5"), settingsManager: settings, sessionManager: SessionManager.inMemory(root), resourceLoader: loader });
+	const { session } = await createAgentSession({ cwd: root, agentDir, modelRuntime: runtime, model: getModel("anthropic", "claude-sonnet-4-6"), settingsManager: settings, sessionManager: SessionManager.inMemory(root), resourceLoader: loader });
 	let modelInput: unknown;
 	const transport = scripted(parent, () => {});
 	session.agent.streamFunction = ((model: any, context: any, options: any) => {
@@ -86,7 +86,7 @@ test("Codex picker, slash suggestions and Alt+M follow the current model", async
 	await session.prompt("/codex-mode");
 	assert.deepEqual(labels, []);
 	assert.equal(status, undefined);
-	const model = { ...getModel("openai-codex", "gpt-5.5"), id: "gpt-6.3-astra" };
+	const model = { ...getModel("openai-codex", "gpt-6-astra"), id: "gpt-6.3-astra" };
 	session.agent.state.model = model;
 	assert.deepEqual(await menu("/codex-mode"), ["codex-mode"]);
 	await cycle();
@@ -112,23 +112,30 @@ test("Codex picker, slash suggestions and Alt+M follow the current model", async
 test("Codex work modes compose with the real Pi agent loop without changing its thinking preference", async t => {
 	const h = await fixture(t, () => ({ text: "OK" }), () => ({ text: "unused" }));
 	const { session } = h;
-	const model = { ...getModel("openai-codex", "gpt-5.5"), id: "gpt-6.3-astra" };
+	const model = { ...getModel("openai-codex", "gpt-6-astra"), id: "gpt-6.3-astra" };
 	// The pinned offline catalog predates Astra. No live Codex login in tests.
 	session.agent.state.model = model;
 	const original = session.thinkingLevel;
-	const payload = { model: model.id, reasoning: { effort: "medium", summary: "auto" }, input: [], service_tier: "priority" };
+	const payload = { model: model.id, reasoning: { effort: "medium", summary: "auto" }, input: [{ role: "user", content: "task" }], service_tier: "priority" };
 	const request = (body: unknown = payload) => session.extensionRunner.emitBeforeProviderRequest(body) as Promise<typeof payload>;
 	await session.prompt("/codex-mode ultra");
-	const start = async () => session.extensionRunner.emitBeforeAgentStart("task", undefined, { cwd: process.cwd(), sections: {} });
+	const start = async () => {
+		const runner = session.extensionRunner;
+		const options = { cwd: process.cwd(), sections: {} };
+		// Pi 1.10 combines prompt and images into a trigger.
+		return runner.emitBeforeAgentStart.length === 2
+			? Reflect.apply(runner.emitBeforeAgentStart, runner, [{ messageType: "user", prompt: "task" }, options])
+			: runner.emitBeforeAgentStart("task", undefined, options);
+	};
 	const run = await start();
 	const ultra = await request();
 	assert.match(JSON.stringify(ultra.input), /Proactive multi-agent delegation is active/);
 	assert.deepEqual(ultra, { ...payload, input: ultra.input });
 	const max = { type: "configuration_update", reasoning: { effort: "max" } };
-	const changed = await request({ ...payload, input: [max] });
+	const changed = await request({ ...payload, input: [...payload.input, max] });
 	assert.deepEqual(changed.input, [...ultra.input, max]);
 	assert.deepEqual(changed.reasoning, payload.reasoning);
-	const off = await request({ model: model.id, input: [] });
+	const off = await request({ model: model.id, input: payload.input });
 	assert.deepEqual(off, { model: model.id, input: ultra.input });
 	// Pi reuses this prompt after a thinking change within the same run.
 	assert.doesNotMatch(JSON.stringify(run), /Proactive multi-agent delegation is active/);
@@ -139,7 +146,9 @@ test("Codex work modes compose with the real Pi agent loop without changing its 
 	const persistent = await request();
 	assert.match(JSON.stringify(persistent.input), /<persistent_mode>/);
 	assert.match(JSON.stringify(persistent.input), /Do not spawn sub-agents unless/);
-	assert.equal(persistent.reasoning.effort, "disabled");
+	assert.equal(persistent.reasoning.effort, "medium");
+	assert.deepEqual(persistent.input.slice(0, ultra.input.length), ultra.input);
+	assert.deepEqual(persistent.input.at(-1), { type: "configuration_update", reasoning: { effort: "disabled" } });
 	assert.match(JSON.stringify(persistent.input), /deadline is 2026-01-02 00:00:00 UTC/);
 	clock.mock.mockImplementation(() => Date.UTC(2026, 0, 1) + 999);
 	assert.deepEqual(await request(), persistent);
@@ -147,9 +156,11 @@ test("Codex work modes compose with the real Pi agent loop without changing its 
 	assert.match(JSON.stringify((await request()).input), /deadline is 2026-01-02 12:00:00 UTC. This replaces/);
 	clock.mock.restore();
 	const update = { type: "configuration_update", reasoning: { effort: "high" } };
-	const pinned = await request({ ...payload, input: [update] });
+	const pinned = await request({ ...payload, input: [...payload.input, update] });
 	assert.equal(pinned.reasoning.effort, "medium");
-	assert.deepEqual(pinned.input.filter((item: any) => item.type === "configuration_update"), [update, { ...update, reasoning: { effort: "disabled" } }]);
+	assert.deepEqual(pinned.input.filter((item: any) => item.type === "configuration_update"), [
+		persistent.input.at(-1), update, { ...update, reasoning: { effort: "disabled" } },
+	]);
 	assert.equal(session.thinkingLevel, original);
 	await session.prompt("/codex-mode off");
 	assert.equal(await request(), payload);
@@ -160,15 +171,15 @@ test("Codex work modes compose with the real Pi agent loop without changing its 
 	assert.deepEqual(await request(), ultra);
 	await session.prompt("/codex-mode persistent");
 	session.setThinkingLevel(original);
-	assert.equal(await request(), payload);
+	assert.match(JSON.stringify(await request()), /delegation overrides no longer apply/);
 	assert.deepEqual(h.extensionErrors, []);
 });
 
 test("Ultra preserves low effort and resets after changing models", async t => {
 	const { session, extensionErrors } = await fixture(t, () => ({ text: "OK" }), () => ({ text: "unused" }));
-	const model = { ...getModel("openai-codex", "gpt-5.5"), id: "gpt-5.6-sol" };
+	const model = getModel("openai-codex", "gpt-5.6-sol");
 	session.agent.state.model = model;
-	const payload = { model: model.id, input: [], reasoning: { effort: "low" } };
+	const payload = { model: model.id, input: [{ role: "user", content: "task" }], reasoning: { effort: "low" } };
 	await session.prompt("/codex-mode ultra");
 	const sent = await session.extensionRunner.emitBeforeProviderRequest(payload) as typeof payload;
 	assert.equal(sent.reasoning.effort, "low");
@@ -181,7 +192,7 @@ test("Ultra preserves low effort and resets after changing models", async t => {
 
 test("Codex modes reject incompatible models and explicit-only delegation", async t => {
 	const { session, extensionErrors } = await fixture(t, () => ({ text: "OK" }), () => ({ text: "unused" }), false);
-	const codex = getModel("openai-codex", "gpt-5.5");
+	const codex = getModel("openai-codex", "gpt-6-astra");
 	for (const [model, mode] of [
 		[{ ...codex, provider: "openai", id: "gpt-6.3-astra" }, "persistent"],
 		[{ ...codex, id: "gpt-6.2-sol" }, "persistent"],
@@ -285,7 +296,7 @@ test("reload applies edited agent defaults to new children and removing them res
 	writeFileSync(h.settingsPath, "{}");
 	await h.session.reload();
 	await h.session.prompt("Launch with defaults restored");
-	assert.equal(h.children[2].model?.id, "claude-sonnet-4-5");
+	assert.equal(h.children[2].model?.id, "claude-sonnet-4-6");
 	assert.equal(h.children[2].thinkingLevel, "medium");
 	assert.deepEqual(h.extensionErrors, []);
 });

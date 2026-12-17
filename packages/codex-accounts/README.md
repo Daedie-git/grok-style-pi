@@ -27,7 +27,7 @@ Then select a `codex-auto` model, or set `"defaultProvider": "codex-auto"` in `~
 - Compaction summaries bypass the agent loop, so a usage limit hit by one neither fails over nor marks the account. A later agent turn that hits the limit does both.
 - Pi rewrites a Codex HTTP 429 with a parsed `error` object to "You have hit your ChatGPT usage limit" and drops its code. Without a reported reset time, the extension holds it for 2 minutes as throttling. Patched searches report the HTTP status, so a 429 is recognized even without useful error text. For agent turns, which do not pass the status to this extension, an error like "Request failed" alone is not recognized. Searches bypass Pi's agent-loop retry settings.
 - Models selected as `openai-codex/...` stay on account 1.
-- Extensions that key on the `openai-codex` provider id, such as `pi-codex-compaction`'s native compaction, do not apply on account 2.
+- Native compaction supports both accounts and `codex-auto` with the matching compaction extension. Opaque checkpoints are provider-specific: after compaction, failover cannot replay a checkpoint under the other provider. Resume on the original provider when available.
 
 ## Tests
 

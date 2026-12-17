@@ -27,6 +27,11 @@ export class PersistentClock {
 	private events: { offset: number; item: unknown }[] = [];
 	private previous?: { length: number; digest: string };
 	private needsBudget = true;
+	private mode?: "persistent" | "ultra";
+	private baseline?: string;
+	private effort?: string;
+	get hasHistory() { return this.events.length > 0; }
+	get requestEffort() { return this.baseline; }
 	get deadline() { return utc(this.start + 24 * HOUR); }
 	begin() {
 		this.start = Date.now();
@@ -34,33 +39,56 @@ export class PersistentClock {
 	}
 	newWindow() {
 		this.previous = undefined;
+		this.mode = undefined;
+		this.baseline = this.effort = undefined;
 		this.needsBudget = true;
 		this.events = [];
 		this.lastReminder = undefined;
 	}
 	// Pi rebuilds the input on every request. Offsets refer to its original items,
 	// never to injected messages. Only replay across an unchanged history prefix.
-	project(input: unknown[], developer: (text: string) => unknown, effortIndex: number, override?: unknown) {
+	project(input: unknown[], options: {
+		developer: (text: string) => unknown; mode: "persistent" | "ultra" | undefined; messages: string[];
+		worker: boolean; initial?: string; effortIndex: number; updated?: string;
+	}) {
+		const { developer, mode, messages, worker, initial, effortIndex, updated } = options;
 		const now = Date.now();
 		const offset = input.length;
 		const prev = this.previous;
 		const { prefix, digest } = fingerprint(input, prev?.length);
-		if (prev && (prefix !== prev.digest || (this.needsBudget && offset === prev.length))) this.newWindow();
+		if (prev && (prefix !== prev.digest || offset < prev.length)) this.newWindow();
 		const boundary = this.previous?.length ?? 0;
-		if (this.needsBudget) {
-			const user = input.findLastIndex(item => typeof item === "object" && item !== null && "role" in item && item.role === "user");
-			this.events.push({ offset: user >= boundary ? user : offset, item: developer(`${budget}${this.deadline}.`) });
+		const append = (text: string) => this.events.push({ offset, item: developer(text) });
+		if (mode !== this.mode) {
+			if (this.mode === "persistent") append("The previously provided persistent-mode instructions no longer apply. The previous reasoning budget and deadline no longer apply.");
+			if (!mode) append("<multi_agent_mode>The previous work mode, tool guidance and delegation overrides no longer apply. Follow the original session instructions.</multi_agent_mode>");
+			messages.forEach(append);
+			this.mode = mode;
+			this.needsBudget = true;
+			this.lastReminder = undefined;
+		}
+		if (mode === "persistent" && !worker) {
+			const renew = now - this.start >= 12 * HOUR;
+			if (renew) this.start = now;
+			if (this.lastReminder === undefined || now - this.lastReminder >= 1000) {
+				this.lastReminder = now;
+				append(reminder(now));
+			}
+			if (this.needsBudget) append(`${budget}${this.deadline}.`);
+			else if (renew) append(`<developer_instructions>The task deadline is ${this.deadline}. This replaces the previous task deadline.</developer_instructions>`);
 			this.needsBudget = false;
 		}
-		if (this.lastReminder === undefined || now - this.lastReminder >= 1000) {
-			this.lastReminder = now;
-			this.events.push({ offset, item: developer(reminder(now)) });
+		// Pin the first wire effort. Later changes are transcript items, never edits to that baseline.
+		if (!this.previous) {
+			const existing = input.some(item => typeof item === "object" && item !== null && "role" in item && item.role === "assistant");
+			this.baseline = this.effort = mode === "persistent" && !existing && !updated ? "disabled" : initial;
 		}
-		if (now - this.start >= 12 * HOUR) {
-			this.start = now;
-			this.events.push({ offset, item: developer(`<developer_instructions>The task deadline is ${this.deadline}. This replaces the previous task deadline.</developer_instructions>`) });
+		if (effortIndex >= boundary) this.effort = updated;
+		const target = mode === "persistent" ? "disabled" : updated ?? initial;
+		if (target && this.effort !== target) {
+			this.events.push({ offset, item: { type: "configuration_update", reasoning: { effort: target } } });
+			this.effort = target;
 		}
-		if (override && effortIndex >= boundary) this.events.push({ offset, item: override });
 		this.previous = { length: offset, digest };
 		const projected: unknown[] = [];
 		let cursor = 0;
@@ -68,7 +96,7 @@ export class PersistentClock {
 			projected.push(...input.slice(cursor, event.offset), event.item);
 			cursor = event.offset;
 		}
-		return projected.concat(input.slice(cursor));
+		return { input: projected.concat(input.slice(cursor)), baseline: this.baseline };
 	}
 }
 

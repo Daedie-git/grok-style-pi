@@ -98,7 +98,7 @@ export type AgentDefaults = Readonly<Record<string, { model?: string; effort?: T
 
 type ChildRequest = {
 	effortLabel: string;
-	apply(child: { isFork: boolean; nested: boolean; canDelegate: boolean }, payload: unknown, ctx: ExtensionContext): unknown;
+	apply(child: { isFork: boolean; nested: boolean; canDelegate: boolean }, payload: unknown, ctx: ExtensionContext, events: ExtensionAPI["events"]): unknown;
 };
 
 export interface EngineDeps {
@@ -1241,7 +1241,7 @@ export class Engine {
 		if (request) installers.push(pi => {
 			pi.on("before_provider_request", ({ payload }, ctx) => request.apply({
 				isFork: caller.isFork, nested: !!meta.parentAgentId, canDelegate: !caller.isFork && pi.getActiveTools().includes("Agent"),
-			}, payload, ctx));
+			}, payload, ctx, pi.events));
 		});
 		return {
 			agentId: meta.agentId, cwd: meta.cwd, agentDir: this.deps.agentDir, sessionFile: meta.sessionFile, model, thinkingLevel: thinking,

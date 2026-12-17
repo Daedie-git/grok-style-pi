@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { ExtensionAPI, ExtensionFactory, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { createEventBus, type ExtensionAPI, type ExtensionFactory, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { installGrokStyle } from "../extensions/install.ts";
 import { loadSubagentExtension } from "../integrations/subagents.ts";
 import { createGrokStyleExtension } from "../src/extension.ts";
@@ -17,6 +17,7 @@ function host() {
 	const handlers = new Map<string, Function[]>();
 	const commands: string[] = [];
 	const pi = {
+		events: createEventBus(),
 		registerTool(tool: ToolDefinition) { tools.set(tool.name, tool); },
 		getAllTools() { return [...tools.values()]; },
 		registerCommand(name: string) { commands.push(name); },

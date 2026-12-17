@@ -9,7 +9,9 @@ import { fileURLToPath } from "node:url";
 import type { Model } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, VERSION } from "@earendil-works/pi-coding-agent";
 
-async function compactionSession(t: TestContext) {
+import { installCodexMode } from "../../../src/extension/codex-mode.ts";
+
+async function compactionSession(t: TestContext, withModes = false) {
 	const root = mkdtempSync(join(tmpdir(), "codex-compaction-issues-"));
 	for (const key of ["AGENT_ISSUES_TEST_STATE_HOME", "XDG_STATE_HOME", "LOCALAPPDATA"]) {
 		const previous = process.env[key];
@@ -25,6 +27,7 @@ async function compactionSession(t: TestContext) {
 	const loader = new DefaultResourceLoader({
 		cwd: root, agentDir, settingsManager: settings, noExtensions: true, noSkills: true, noThemes: true, noPromptTemplates: true, noContextFiles: true,
 		additionalExtensionPaths: [fileURLToPath(new URL("../index.ts", import.meta.url))],
+		extensionFactories: withModes ? [pi => { installCodexMode(pi, false); }] : [],
 	});
 	await loader.reload();
 	const manager = SessionManager.inMemory(root);
@@ -40,7 +43,7 @@ async function compactionSession(t: TestContext) {
 	manager.appendMessage({ role: "user", content: "After. ".repeat(50), timestamp: 4 });
 	const compat = { supportsMidConvoSystemMessages: true, supportsOpenAIGrammarTools: true, supportsMidConvoEffort: true };
 	const model: Model<"openai-codex-responses"> = {
-		id: "gpt-test", name: "GPT Test", api: "openai-codex-responses", provider: "openai-codex",
+		id: withModes ? "gpt-6.3-astra" : "gpt-test", name: "GPT Test", api: "openai-codex-responses", provider: "openai-codex",
 		baseUrl: "https://chatgpt.com/backend-api", reasoning: true, input: ["text"], compat,
 		contextWindow: 500_000, maxTokens: 128_000, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 	};
@@ -84,13 +87,51 @@ test("Pi encodes system updates, grammar calls and effort changes for native and
 		assert.equal(body.reasoning.effort, "low");
 		assert.deepEqual(body.input.at(-2), { type: "configuration_update", reasoning: { effort: "high" } });
 	}
+	// Earlier request hooks (notably Persistent's clock) fingerprint the context
+	// before the provider hook replaces the placeholder with the checkpoint.
+	const runner = session.extensionRunner;
+	const prefix = await runner.emitContext([]);
+	assert.ok(prefix[0]?.role === "user");
+	assert.match(JSON.stringify(prefix[0].content), /native compaction history/);
+	const notice = { role: "custom" as const, customType: "subagent-notification", content: "Worker done", display: true, timestamp: Date.now() };
+	assert.deepEqual(await runner.emitContext([notice]), [...prefix, notice]);
 	manager.appendMessage({ role: "user", content: "Next. ".repeat(50), timestamp: Date.now() });
 	manager.appendMessage({ role: "system", content: "New guidance", timestamp: Date.now() });
 	manager.appendMessage({ role: "user", content: "Last. ".repeat(50), timestamp: Date.now() });
 	await session.compact();
 	assert.equal(bodies.length, 2);
+	const [next] = await runner.emitContext([]);
+	assert.ok(next?.role === "user");
+	assert.notDeepEqual(next.content, prefix[0].content);
 	assert.match(bodies[1]!, /opaque.*Next\..*New guidance.*Last\./);
 	assert.doesNotMatch(bodies[1]!, /native compaction (history|checkpoint)|custom_tool_call/);
+});
+
+test("native compaction uses the active persistent effort and budget without advancing the sampling clock", async t => {
+	const { session, manager } = await compactionSession(t, true);
+	const bodies: string[] = [];
+	t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
+		bodies.push(String(init.body));
+		return new Response('data: {"type":"response.output_item.done","item":{"type":"compaction","encrypted_content":"opaque"}}\n\ndata: {"type":"response.completed"}\n\n');
+	});
+	await session.prompt("/codex-mode persistent");
+	const runner = session.extensionRunner;
+	const request = { model: "gpt-6.3-astra", input: [{ role: "user", content: "Keep working" }], reasoning: { effort: "high" } };
+	const sent = await runner.emitBeforeProviderRequest(request) as typeof request;
+	assert.equal(sent.reasoning.effort, "disabled");
+	await session.compact();
+	const body = JSON.parse(bodies[0]!);
+	assert.equal(body.reasoning.effort, sent.reasoning.effort);
+	assert.match(bodies[0]!, /<persistent_mode>/);
+	assert.match(bodies[0]!, /The task deadline is/);
+	assert.equal(body.input.at(-1).type, "compaction_trigger");
+	const update = body.input.findLast((item: { type?: string }) => item.type === "configuration_update");
+	assert.equal(update?.reasoning.effort ?? body.reasoning.effort, "disabled");
+	assert.doesNotMatch(JSON.stringify(manager.getBranch()), /<persistent_mode>/);
+	await session.prompt("/codex-mode off");
+	manager.appendMessage({ role: "user", content: "Next. ".repeat(50), timestamp: Date.now() });
+	await session.compact();
+	assert.doesNotMatch(bodies[1]!, /<persistent_mode>|The task deadline is/);
 });
 
 test("long call IDs stay distinct and paired before and after a model switch", async t => {

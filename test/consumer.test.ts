@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createEventBus } from "@earendil-works/pi-coding-agent";
 import grokStylePi, { BUILTIN_TOOL_NAMES, createGrokStyleExtension } from "../extensions/index.ts";
 import { wrapWithDiamondRenderer } from "../src/tools/renderer.ts";
 
@@ -85,6 +86,7 @@ test("default export factory registers real create*Tool diamond overrides", asyn
 	const commands: string[] = [];
 	let start: Function | undefined;
 	await grokStylePi({
+		events: createEventBus(),
 		on(event: string, handler: Function) {
 			if (event === "session_start") start = handler;
 		},

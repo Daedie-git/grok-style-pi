@@ -2,7 +2,7 @@ import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { installGrokStyle, type InstallDeps } from "../extensions/install.ts";
-import { childCodexRequest } from "../src/extension/codex-mode.ts";
+import { childCodexRequest } from "../src/extension/codex/child.ts";
 import type { ToolTransform } from "../src/tools/register-extension.ts";
 import { createHerdrSubagents, type HerdrSubagentOptions } from "../packages/herdr-subagents/src/herdr/extension.ts";
 import type { HerdrBackendHandle } from "../packages/herdr-runner/src/backend.ts";
@@ -74,12 +74,7 @@ export function createGrokSubagents(options: {
 			snapshotChildRequest() {
 				const snapshot = codexMode?.();
 				if (!snapshot) return options.engine?.snapshotChildRequest?.();
-				return {
-					effortLabel: snapshot.mode,
-					// Fresh conversations have no root budget to pass on to their own forks.
-					apply: ({ isFork, nested, canDelegate }, payload, ctx) =>
-						childCodexRequest(nested ? { mode: snapshot.mode } : snapshot, isFork, payload, ctx, canDelegate),
-				};
+				return { effortLabel: snapshot.mode, apply: childCodexRequest(snapshot) };
 			},
 			agentDefaults: options.engine?.agentDefaults ?? loadSubagentSettings(settingsPath),
 			claudeModels: options.engine?.claudeModels ?? loadClaudeModels(settingsPath),

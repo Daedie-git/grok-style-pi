@@ -84,11 +84,22 @@ test("Pi encodes system updates, grammar calls and effort changes for native and
 		assert.equal(body.reasoning.effort, "low");
 		assert.deepEqual(body.input.at(-2), { type: "configuration_update", reasoning: { effort: "high" } });
 	}
+	// Earlier request hooks (notably Persistent's clock) fingerprint the context
+	// before the provider hook replaces the placeholder with the checkpoint.
+	const runner = session.extensionRunner;
+	const prefix = await runner.emitContext([]);
+	assert.ok(prefix[0]?.role === "user");
+	assert.match(JSON.stringify(prefix[0].content), /native compaction history/);
+	const notice = { role: "custom" as const, customType: "subagent-notification", content: "Worker done", display: true, timestamp: Date.now() };
+	assert.deepEqual(await runner.emitContext([notice]), [...prefix, notice]);
 	manager.appendMessage({ role: "user", content: "Next. ".repeat(50), timestamp: Date.now() });
 	manager.appendMessage({ role: "system", content: "New guidance", timestamp: Date.now() });
 	manager.appendMessage({ role: "user", content: "Last. ".repeat(50), timestamp: Date.now() });
 	await session.compact();
 	assert.equal(bodies.length, 2);
+	const [next] = await runner.emitContext([]);
+	assert.ok(next?.role === "user");
+	assert.notDeepEqual(next.content, prefix[0].content);
 	assert.match(bodies[1]!, /opaque.*Next\..*New guidance.*Last\./);
 	assert.doesNotMatch(bodies[1]!, /native compaction (history|checkpoint)|custom_tool_call/);
 });

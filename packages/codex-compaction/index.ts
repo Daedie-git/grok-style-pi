@@ -210,6 +210,7 @@ export function registerCodexCompactionExtension(pi: ExtensionAPI, hostVersion =
 
 	// Pi serializes the request around a placeholder; before_provider_request swaps in the checkpoint.
 	pi.on("context_with_system", (event, ctx) => {
+		const previous = pendingCheckpoint;
 		pendingCheckpoint = undefined;
 		if (!isOpenAICodexModel(ctx.model)) return undefined;
 		const branch = ctx.sessionManager.getBranch() as SessionEntry[];
@@ -221,12 +222,13 @@ export function registerCodexCompactionExtension(pi: ExtensionAPI, hostVersion =
 		const covered = ctx.sessionManager.buildSessionProjection().entries
 			.filter((projected) => (entryIndex.get(projected.sourceEntry.id) ?? Infinity) <= checkpointIndex)
 			.flatMap((projected) => projected.messages);
-		const marker = `OpenAI Codex native compaction history (${randomUUID()}).`;
-		pendingCheckpoint = {
-			sessionId: ctx.sessionManager.getSessionId(),
-			entryId: checkpoint.checkpoint.entryId,
-			marker,
-		};
+		// Earlier provider hooks fingerprint the prefix before we splice in the history.
+		const sessionId = ctx.sessionManager.getSessionId();
+		const { entryId } = checkpoint.checkpoint;
+		const marker = previous?.sessionId === sessionId && previous.entryId === entryId
+			? previous.marker
+			: `OpenAI Codex native compaction history (${randomUUID()}).`;
+		pendingCheckpoint = { sessionId, entryId, marker };
 		const placeholder = {
 			role: "user" as const,
 			content: [{ type: "text" as const, text: marker }],

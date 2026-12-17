@@ -32,6 +32,13 @@ export class PersistentClock {
 	private effort?: string;
 	get hasHistory() { return this.events.length > 0; }
 	get requestEffort() { return this.baseline; }
+	// Compaction may see either the checkpoint placeholder or the expanded history,
+	// depending on hook order. Project only on the matching copy, never the live clock.
+	copyFor(input: unknown[]) {
+		const prev = this.previous;
+		if (!prev || fingerprint(input.slice(0, prev.length)).digest !== prev.digest) return;
+		return Object.assign(new PersistentClock(), this, { events: [...this.events] });
+	}
 	get deadline() { return utc(this.start + 24 * HOUR); }
 	begin() {
 		this.start = Date.now();
@@ -70,7 +77,8 @@ export class PersistentClock {
 		if (mode === "persistent" && !worker) {
 			const renew = now - this.start >= 12 * HOUR;
 			if (renew) this.start = now;
-			if (this.lastReminder === undefined || now - this.lastReminder >= 1000) {
+			const newStep = offset > boundary || this.needsBudget || renew;
+			if (this.lastReminder === undefined || (newStep && now - this.lastReminder >= 1000)) {
 				this.lastReminder = now;
 				append(reminder(now));
 			}

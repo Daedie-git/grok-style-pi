@@ -175,6 +175,26 @@ test("Codex work modes compose with the real Pi agent loop without changing its 
 	assert.deepEqual(h.extensionErrors, []);
 });
 
+test("lost Ultra tools cancel in place and malformed Persistent requests abort before transport", async t => {
+	const { session, extensionErrors } = await fixture(t, () => ({ text: "OK" }), () => ({ text: "unused" }));
+	const model = { ...getModel("openai-codex", "gpt-6-astra"), id: "gpt-6.3-astra" };
+	session.agent.state.model = model;
+	const payload = { model: model.id, input: [{ role: "user", content: "task" }], reasoning: { effort: "high" } };
+	const send = () => session.extensionRunner.emitBeforeProviderRequest(payload) as Promise<typeof payload>;
+	await session.prompt("/codex-mode ultra");
+	const active = await send();
+	await session.setActiveToolsByName(session.getActiveToolNames().filter(name => name !== "Agent"));
+	const cancelled = await send();
+	assert.deepEqual(cancelled.input.slice(0, active.input.length), active.input);
+	assert.match(JSON.stringify(cancelled.input.slice(active.input.length)), /delegation overrides no longer apply/);
+	await session.prompt("/codex-mode persistent");
+	await send();
+	const abort = t.mock.method(session.agent, "abort");
+	await session.extensionRunner.emitBeforeProviderRequest({ ...payload, reasoning: {} });
+	assert.equal(abort.mock.callCount(), 1);
+	assert.match(JSON.stringify(extensionErrors), /Missing Codex reasoning effort/);
+});
+
 test("Ultra preserves low effort and resets after changing models", async t => {
 	const { session, extensionErrors } = await fixture(t, () => ({ text: "OK" }), () => ({ text: "unused" }));
 	const model = getModel("openai-codex", "gpt-5.6-sol");
@@ -306,7 +326,7 @@ test("autonomy feature controls the engine's actual system guidance", { timeout:
 		await t.test(String(autonomy), async (inner) => {
 			const h = await fixture(inner, () => ({ text: "done" }), () => ({ text: "unused" }), autonomy);
 			await h.session.prompt("Inspect guidance");
-			const system = (h.modelInput() as { messages: { role: string; content: unknown }[] }).messages.filter((message) => message.role === "system").map((message) => typeof message.content === "string" ? message.content : JSON.stringify(message.content)).join("\n");
+			const system = JSON.stringify((h.modelInput() as { messages: { role: string }[] }).messages.filter(message => message.role === "system"));
 			if (autonomy) { assert.match(system, /When in doubt, do not spawn/); assert.doesNotMatch(system, /Delegate only when the user explicitly requests/); }
 			else { assert.match(system, /Delegate only when the user explicitly requests/); assert.doesNotMatch(system, /When in doubt, do not spawn/); }
 		});

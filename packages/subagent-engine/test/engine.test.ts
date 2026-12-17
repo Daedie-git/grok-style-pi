@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createSubagentEngine } from "../src/extension.ts";
 import { createHarness, toolResultText, until } from "./fixtures/harness.ts";
 
 for (const background of [false, true]) test(`needs_answer ends a ${background ? "background" : "foreground"} run and SendMessage resumes the same child`, { timeout: 20_000 }, async (t) => {
@@ -33,6 +34,7 @@ for (const background of [false, true]) test(`needs_answer ends a ${background ?
 	assert.equal(harness.requests.children.get(agentId), 2, "no extra model request after needs_answer");
 	assert.deepEqual(harness.engine.control.get(agentId)!.meta.runs.map((run) => run.status), ["needs-answer", "completed"]);
 	assert.match(seen[1], /Use option B/);
+	assert.doesNotMatch(seen.join(""), /<delegation>/, "read-only children cannot delegate");
 	const result = background
 		? String((harness.parent.messages.find((message) => (message as { customType?: string }).customType === "subagent-notification") as { content: string }).content)
 		: JSON.parse(toolResultText(harness.parent, "Agent")[0])[0].text;
@@ -232,6 +234,65 @@ test("admission refuses rather than queues at the concurrency limit, and depth i
 	assert.equal(results.length, 2);
 	assert.equal(results.filter((text) => /Too many subagents/.test(text)).length, 1);
 	assert.equal(harness.engine.control.activeRuns(), 1);
+});
+
+test("an earlier forced system prompt retains explicit-only delegation guidance", async (t) => {
+	let head: unknown;
+	const harness = await createHarness({
+		env: { PI_SUBAGENT_AUTONOMY: "explicit" },
+		install: (options) => (pi) => {
+			pi.on("before_agent_start", () => ({ systemPrompt: "Prior instructions" }));
+			return createSubagentEngine(options)(pi);
+		},
+		parent: ({ messages }) => { head = messages[0]; return { text: "ok" }; },
+		child: () => () => ({ text: "unused" }),
+	});
+	t.after(() => harness.close());
+	await harness.parent.prompt("Check guidance", { source: "extension" });
+	assert.match((head as { content: string }).content, /^Prior instructions\n\nDelegation policy[\s\S]*Delegate only when the user explicitly requests/);
+});
+
+test("a delegating child gets structured guidance and only its granted agent types", async (t) => {
+	let request: unknown[] = [];
+	const harness = await createHarness({
+		agentFiles: { "limited.md": "---\nname: limited\ndescription: Explore only\ntools: [Agent(Explore)]\n---\nInspect only." },
+		env: { PI_SUBAGENT_AUTONOMY: "explicit" },
+		parent: ({ index }) => index === 0
+			? { tools: [{ name: "Agent", args: { description: "Inspect", prompt: "Check", subagent_type: "limited", run_in_background: false } }] }
+			: { text: "done" },
+		child: () => ({ messages }) => { request = messages; return { text: "ok" }; },
+	});
+	t.after(() => harness.close());
+	await harness.parent.prompt("Launch limited", { source: "extension" });
+	const head = request[0] as { sections?: { delegation?: string } };
+	assert.match(head.sections?.delegation ?? "", /Delegate only when the user explicitly requests/);
+	assert.match(JSON.stringify(request[1]), /explore:/);
+	assert.doesNotMatch(JSON.stringify(request[1]), /general-purpose:|review:/);
+});
+
+test("committing a listing and changing tools preserve the first request's prompt and input order", async (t) => {
+	type Message = { role: string; sections?: { delegation?: string }; content: unknown; toolsRemoved?: { name: string }[] };
+	const requests: Message[][] = [];
+	const harness = await createHarness({
+		parent: ({ messages }) => {
+			requests.push(messages as Message[]);
+			return { text: "ok" };
+		},
+		child: () => () => ({ text: "unused" }),
+	});
+	t.after(() => harness.close());
+	await harness.parent.prompt("First request", { source: "extension" });
+	harness.parent.setActiveToolsByName(harness.parent.getActiveToolNames().filter((name) => name !== "read"));
+	await harness.parent.prompt("Second request", { source: "extension" });
+	const [first, second] = requests;
+	assert.match(first[0].sections?.delegation ?? "", /Delegation policy/);
+	assert.match(JSON.stringify(first[1].content), /Available agent types/);
+	assert.match(JSON.stringify(first[2].content), /First request/);
+	assert.deepEqual(second[0], first[0]);
+	// Pi stamps the persisted custom message at commit, not at projection.
+	const inputs = (messages: Message[]) => messages.slice(1, 3).map(({ role, content }) => ({ role, content }));
+	assert.deepEqual(inputs(second), inputs(first));
+	assert.ok(second.slice(first.length).some((message) => message.toolsRemoved?.some((tool) => tool.name === "read")));
 });
 
 test("agent listing reaches each request once, persists, and later definitions arrive as deltas", { timeout: 20_000 }, async (t) => {

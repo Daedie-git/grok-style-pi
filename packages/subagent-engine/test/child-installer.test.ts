@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { createEventBus, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { childInstaller } from "../src/child-installer.ts";
 import { claudeConfig, protectedRoots } from "../src/claude-memory/location.ts";
 import { claudeMemoryWriteBlock } from "../src/claude-memory/recall.ts";
@@ -20,6 +20,7 @@ test("children may read Claude memory but never write it", async () => {
 	const caller: Caller = { agentId: "child", depth: 1, background: true, isFork: false, allowedTools: new Set(["read", "write", "edit", "bash"]) };
 	const schemas = new Map<string, string>();
 	const pi = {
+		events: createEventBus(),
 		registerTool(tool: { name: string; parameters: unknown }) { schemas.set(tool.name, JSON.stringify(tool.parameters)); },
 		on(name: string, handler: Gate) { if (name === "tool_call") gate = handler; },
 	} as unknown as ExtensionAPI;

@@ -22,8 +22,13 @@ export function childCodexRequest(snapshot: CodexSnapshot) {
 		if (!clock) {
 			clock = new PersistentClock();
 			clocks.set(ctx.sessionManager, clock);
-			exposeCompactionMode(events, clock, () => ({ mode: snapshot.mode, messages }));
+			exposeCompactionMode(events, clock, () => ({ mode: snapshot.mode, messages }), true);
 		}
-		return request(payload, ctx.model.id, snapshot.mode, messages, clock, true);
+		try {
+			return request(payload, ctx.model.id, snapshot.mode, messages, clock, true);
+		} catch (error) {
+			ctx.abort();
+			throw error;
+		}
 	};
 }

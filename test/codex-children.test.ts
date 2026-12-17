@@ -7,8 +7,8 @@ import { createGrokSubagents } from "../integrations/subagents.ts";
 import { createHarness, toolResultText, type Script } from "../packages/subagent-engine/test/fixtures/harness.ts";
 import { defaultFeatures } from "../src/extension/features.ts";
 
-const model = { ...getModel("openai-codex", "gpt-5.5"), provider: "openai-codex-2", id: "gpt-6.3-astra" };
-const payload = { model: model.id, input: [], reasoning: { effort: "medium" } };
+const model = { ...getModel("openai-codex", "gpt-6-astra"), provider: "openai-codex-2", id: "gpt-6.3-astra" };
+const payload = { model: model.id, input: [{ role: "user", content: "Task" }], reasoning: { effort: "medium" } };
 const request = (session: AgentSession) => session.extensionRunner.emitBeforeProviderRequest(payload) as Promise<typeof payload>;
 const agent = (overrides = {}) => ({ name: "Agent", args: { description: "Test", prompt: "Check", run_in_background: false, ...overrides } });
 
@@ -126,8 +126,9 @@ test("Persistent appends budgets across runs and renewals without invalidating t
 	input.push({ role: "assistant", content: "Done" }, { role: "user", content: "Second" });
 	const second = await send();
 	assert.deepEqual(second.slice(0, first.length), first);
-	assert.match(JSON.stringify(second.at(-3)), /deadline is 2026-01-02 01:00/);
-	assert.deepEqual(second.at(-2), input.at(-1));
+	assert.deepEqual(second.at(-3), input.at(-1));
+	assert.match(JSON.stringify(second.at(-2)), /current_time_reminder/);
+	assert.match(JSON.stringify(second.at(-1)), /deadline is 2026-01-02 01:00/);
 	assert.equal(JSON.stringify(second).match(/"disabled"/g)?.length, 1);
 	assert.equal(JSON.stringify(second).match(/<persistent_mode>/g)?.length, 1);
 	now += 12 * 3600_000;
@@ -141,34 +142,75 @@ test("Persistent appends budgets across runs and renewals without invalidating t
 	const replaced = JSON.stringify(await send());
 	assert.doesNotMatch(replaced, /2026-01-02 0[01]:00|This replaces/);
 	assert.match(replaced, /deadline is 2026-01-02 13:00/);
+	const beforeOff = await send();
 	await parent.prompt("/codex-mode off");
-	assert.deepEqual(await send(), input);
+	const disabled = await send();
+	assert.deepEqual(disabled.slice(0, beforeOff.length), beforeOff);
+	assert.match(JSON.stringify(disabled.slice(beforeOff.length)), /previously provided persistent-mode instructions no longer apply/);
+	assert.deepEqual(disabled.at(-1), input[0]);
+	assert.deepEqual(await send(), disabled);
 });
 
-test("Persistent discards clock history on navigation, compaction and mode changes even if the input still matches", async t => {
+test("Persistent resets on navigation and compaction but appends mode changes", async t => {
 	const { parent } = await setup(t, () => ({ text: "Done" }));
 	const runner = parent.extensionRunner;
 	let now = Date.UTC(2026, 0, 1);
 	t.mock.method(Date, "now", () => now);
 	const input: unknown[] = [];
 	await parent.prompt("/codex-mode persistent");
+	let reminders = 0;
 	for (const reset of ["tree", "compact", "ultra", "off"]) {
 		await parent.prompt("Monitor");
 		input.push({ role: "user", content: reset });
 		const send = async () => JSON.stringify(await runner.emitBeforeProviderRequest({ ...payload, input }));
-		assert.match(await send(), /<current_time_reminder>/);
+		const before = await send();
+		assert.match(before, /<current_time_reminder>/);
+		reminders = (before.match(/<current_time_reminder>/g) ?? []).length;
 		if (reset === "tree") await runner.emit({ type: "session_tree", newLeafId: "new", oldLeafId: "old" });
 		else if (reset === "compact") await runner.emit({ type: "session_compact", fromExtension: false, reason: "manual", willRetry: false,
 			compactionEntry: { type: "compaction", id: "compact", parentId: null, timestamp: new Date(now).toISOString(), summary: "Summary", firstKeptEntryId: "first", tokensBefore: 100 } });
 		else {
 			await parent.prompt(`/codex-mode ${reset}`);
-			assert.doesNotMatch(await send(), /<current_time_reminder>/);
+			const switched = await send();
+			assert.match(switched, /previously provided persistent-mode instructions no longer apply/);
+			assert.equal(switched.match(/<current_time_reminder>/g)?.length, reminders);
 			await parent.prompt("/codex-mode persistent");
 		}
 		now += 3600_000;
 		input.push({ role: "assistant", content: "Done" });
-		assert.equal((await send()).match(/<current_time_reminder>/g)?.length, 1, reset);
+		assert.equal((await send()).match(/<current_time_reminder>/g)?.length, reset === "tree" || reset === "compact" ? 1 : reminders + 1, reset);
 	}
+});
+
+test("a late compact renews once; switching on and off preserves earlier history and restores effort", async t => {
+	const { parent } = await setup(t, () => ({ text: "Done" }));
+	let now = Date.UTC(2026, 0, 1);
+	t.mock.method(Date, "now", () => now);
+	const runner = parent.extensionRunner;
+	const input = [{ role: "user", content: "Task" }, { role: "assistant", content: "Working" }];
+	const send = () => runner.emitBeforeProviderRequest({ ...payload, input }) as Promise<{ input: unknown[]; reasoning: unknown }>;
+	const ordinary = await send();
+	await parent.prompt("/codex-mode persistent");
+	await parent.prompt("Continue");
+	const active = await send();
+	assert.deepEqual(active.input.slice(0, ordinary.input.length), ordinary.input);
+	assert.deepEqual(active.reasoning, ordinary.reasoning);
+	const blocked = { ...payload, input: [] };
+	assert.deepEqual(await runner.emitBeforeProviderRequest(blocked), blocked);
+	assert.deepEqual(await send(), active);
+	assert.deepEqual(active.input.at(-1), { type: "configuration_update", reasoning: { effort: "disabled" } });
+	await parent.prompt("/codex-mode off");
+	const off = await send();
+	assert.deepEqual(off.input.slice(0, active.input.length), active.input);
+	assert.deepEqual(off.input.at(-1), { type: "configuration_update", reasoning: payload.reasoning });
+	await parent.prompt("/codex-mode persistent");
+	await parent.prompt("Resume");
+	now += 13 * 3600_000;
+	await runner.emit({ type: "session_compact", fromExtension: false, reason: "manual", willRetry: false,
+		compactionEntry: { type: "compaction", id: "compact", parentId: null, timestamp: new Date(now).toISOString(), summary: "Summary", firstKeptEntryId: "first", tokensBefore: 100 } });
+	const renewed = JSON.stringify(await send());
+	assert.match(renewed, /deadline is 2026-01-02 13:00/);
+	assert.doesNotMatch(renewed, /deadline is 2026-01-02 00:00|This replaces/);
 });
 
 test("an idle custom wake starts a fresh budget and pinned effort keeps clock messages outside tool pairs", async t => {
@@ -187,7 +229,8 @@ test("an idle custom wake starts a fresh budget and pinned effort keeps clock me
 	await h.parent.sendCustomMessage({ customType: "report", content: "Result", display: true }, { triggerTurn: true });
 	const next = JSON.stringify(await send());
 	assert.match(next, /deadline is 2026-01-02 01:00/);
-	assert.doesNotMatch(next, /2026-01-01 00:00/);
+	assert.equal(next.match(/<current_time_reminder>/g)?.length, 2);
+	assert.match(next, /2026-01-01 00:00.*2026-01-01 01:00/);
 });
 
 test("a report arriving after the engine's turn boundary interrupts the next sleep only", async t => {

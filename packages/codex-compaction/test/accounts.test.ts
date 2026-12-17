@@ -1,0 +1,128 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { createAssistantMessageEventStream } from "@earendil-works/pi-ai/compat";
+import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
+import {
+	createAgentSession, createEventBus, DefaultResourceLoader, ModelRegistry, ModelRuntime, SessionManager, SettingsManager,
+	VIRTUAL_MODEL_STATE_ENTRY, type ExtensionAPI, type ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
+import { accountPool, cloneProvider } from "../../codex-accounts/codex-accounts.ts";
+import { isCodexSelection, resolveCodexModel } from "../accounts.ts";
+import { registerCodexCompactionExtension } from "../index.ts";
+import { modelKey, NATIVE_COMPACTION_KIND, NATIVE_COMPACTION_VERSION, usableNativeCheckpoint } from "../native-compaction.ts";
+
+test("shared runtime keeps Codex compaction and replay on the requesting session's account", async t => {
+	const root = mkdtempSync(join(tmpdir(), "codex-checkpoint-"));
+	t.after(() => rmSync(root, { force: true, recursive: true }));
+	const accounts = ["openai-codex", "openai-codex-2"];
+	const authPath = join(root, "auth.json");
+	writeFileSync(authPath, JSON.stringify(Object.fromEntries(accounts.map(id => [id, {
+		type: "oauth", access: `test-${id}`, refresh: "unused", expires: Date.now() + 3600000, accountId: id,
+	}]))));
+	const runtime = await ModelRuntime.create({ authPath, modelsPath: null, modelsStorePath: join(root, "models"), refreshOnCreate: false });
+	const registry = new ModelRegistry(runtime);
+	const codex = builtinProviders().find(p => p.id === "openai-codex")!;
+	const first = registry.getAll().find(m => m.provider === codex.id)!;
+	registry.registerProvider(cloneProvider(codex, "openai-codex-2", "Account 2", () => [first]));
+	await registry.refresh({ allowNetwork: false });
+	const second = registry.find("openai-codex-2", first.id)!;
+	const assistant = {
+		role: "assistant" as const, model: first.id, api: second.api, content: [{ type: "text" as const, text: "ok" }],
+		stopReason: "stop" as const, timestamp: 1,
+		usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { ...second.cost, total: 0 } },
+	};
+	const openSession = async (provider: string) => {
+		const manager = SessionManager.inMemory(root);
+		manager.appendMessage({ ...assistant, provider });
+		const settings = SettingsManager.inMemory({ compaction: { enabled: false } });
+		let pi!: ExtensionAPI;
+		let ctx!: ExtensionContext;
+		const loader = new DefaultResourceLoader({
+			cwd: root, agentDir: root, settingsManager: settings, noExtensions: true, noSkills: true, noThemes: true,
+			noPromptTemplates: true, noContextFiles: true,
+			extensionFactories: [api => {
+				pi = api;
+				registerCodexCompactionExtension(pi);
+				accountPool(pi, { accounts, sourceProvider: codex.id, virtualProvider: "codex-auto", stateDir: root })([first]);
+				pi.on("session_start", (_event, context) => { ctx = context; });
+			}],
+		});
+		await loader.reload();
+		const { session } = await createAgentSession({ cwd: root, agentDir: root, modelRuntime: runtime, model: first,
+			settingsManager: settings, sessionManager: manager, resourceLoader: loader });
+		t.after(() => session.dispose());
+		await session.bindExtensions({ mode: "json" });
+		const model = registry.find("codex-auto", first.id)!;
+		await session.setModel(model);
+		const dispatched: string[] = [];
+		session.agent.streamFunction = physical => {
+			dispatched.push(physical.provider, resolveCodexModel(pi, ctx, "replay").provider);
+			const stream = createAssistantMessageEventStream();
+			stream.push({ type: "done", reason: "stop", message: { ...assistant, provider: physical.provider } });
+			stream.end();
+			return stream;
+		};
+		return { session, pi, ctx, manager, model, dispatched };
+	};
+	// Select auto on an existing account-2 branch, then compact before its first virtual request.
+	const manual = await openSession(second.provider);
+	const manualTarget = resolveCodexModel(manual.pi, manual.ctx, "compact");
+	assert.equal(manualTarget.provider, second.provider);
+	const entryId = manual.manager.appendCompaction("manual", null, 2, {
+		kind: NATIVE_COMPACTION_KIND, version: NATIVE_COMPACTION_VERSION, modelKey: modelKey(manualTarget),
+		replacementHistory: [{ type: "compaction", encrypted_content: "opaque" }],
+	}, true);
+	const compactionEntry = manual.manager.getEntry(entryId);
+	assert.ok(compactionEntry?.type === "compaction");
+	await manual.session.extensionRunner.emit({ type: "session_compact", fromExtension: true, reason: "manual", willRetry: false, compactionEntry });
+	assert.equal(resolveCodexModel(manual.pi, manual.ctx, "replay").provider, second.provider);
+	const manualState = manual.manager.getBranch().at(-1);
+	assert.ok(manualState?.type === "custom" && manualState.customType === VIRTUAL_MODEL_STATE_ENTRY);
+	assert.ok(manualState.data && typeof manualState.data === "object" && "state" in manualState.data);
+	const after = await runtime.resolveModel(manual.model, [], { reason: "user", thinkingLevel: "off", state: manualState.data.state });
+	assert.equal(after.model.provider, second.provider);
+	const a = await openSession(second.provider);
+	const b = await openSession(first.provider);
+	const { pi, ctx, manager, model } = a;
+	assert.ok(isCodexSelection(second) && isCodexSelection(model));
+	assert.ok(!isCodexSelection({ ...second, provider: "other" }));
+	assert.ok(!isCodexSelection({ ...model, api: second.api }));
+	assert.equal(resolveCodexModel(pi, { ...ctx, model: second }, "compact"), second);
+	assert.throws(() => resolveCodexModel(pi, ctx, "replay"), /Cannot verify/);
+	const target = resolveCodexModel(pi, ctx, "compact");
+	assert.equal(target.provider, second.provider);
+	const auth = await registry.getApiKeyAndHeaders(target);
+	assert.ok(auth.ok && auth.apiKey === "test-openai-codex-2");
+	await a.session.prompt("First session");
+	await b.session.prompt("Sibling");
+	assert.deepEqual(a.dispatched, [second.provider, second.provider]);
+	assert.deepEqual(b.dispatched, [first.provider, first.provider]);
+	manager.appendCompaction("marker", null, 2, {
+		kind: NATIVE_COMPACTION_KIND, version: NATIVE_COMPACTION_VERSION, modelKey: modelKey(target),
+		replacementHistory: [{ type: "compaction", encrypted_content: "opaque" }],
+	}, true);
+	const search = await runtime.resolveModel(model, [], { reason: "direct", thinkingLevel: "off" });
+	assert.equal(search.model.provider, first.provider);
+	await a.session.prompt("After compaction");
+	assert.deepEqual(a.dispatched.slice(2), [second.provider, second.provider]);
+	assert.ok(usableNativeCheckpoint(manager.getBranch(), resolveCodexModel(pi, ctx, "replay")));
+	assert.throws(() => resolveCodexModel({ events: createEventBus() }, ctx, "replay"), /Update codex-accounts/);
+	const retry = await runtime.resolveModel(model, [], { reason: "retry", thinkingLevel: "off",
+		failed: { ...assistant, provider: second.provider, stopReason: "error", errorMessage: "[codex-accounts] rate limit" } });
+	assert.equal(retry.state, first.provider);
+	const selection = { provider: model.provider, modelId: model.id };
+	manager.appendCustomEntry(VIRTUAL_MODEL_STATE_ENTRY, { ...selection, state: retry.state });
+	manager.appendCustomEntry(VIRTUAL_MODEL_STATE_ENTRY, { ...selection, modelId: "unrelated", state: second.provider });
+	for (const operation of ["replay", "compact"] as const) {
+		const switched = resolveCodexModel(pi, ctx, operation);
+		assert.equal(switched.provider, first.provider);
+		assert.throws(() => usableNativeCheckpoint(manager.getBranch(), switched), /different model/);
+	}
+	manager.appendCustomEntry(VIRTUAL_MODEL_STATE_ENTRY, { ...selection, state: "unknown" });
+	assert.throws(() => resolveCodexModel(pi, ctx, "replay"), /Cannot verify/);
+	registry.unregisterVirtualModel(model.provider, model.id);
+	assert.throws(() => resolveCodexModel(b.pi, b.ctx, "replay"), /Cannot verify/);
+});

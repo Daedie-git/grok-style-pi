@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { VERSION, type ExtensionAPI, type ExtensionContext, type SessionEntry } from "@earendil-works/pi-coding-agent";
+import { VERSION, VIRTUAL_MODEL_STATE_ENTRY, type ExtensionAPI, type ExtensionContext, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { Model } from "@earendil-works/pi-ai";
 import { Text } from "@earendil-works/pi-tui";
 import { loadLegacyConfig } from "./config.ts";
+import { isCodexSelection, resolveCodexModel } from "./accounts.ts";
 import {
 	buildCodexHeaders,
 	buildCompactionRequestBody,
@@ -13,7 +14,6 @@ import {
 	effectiveInputForBranch,
 	findNativeCheckpoint,
 	isJsonObject,
-	isOpenAICodexModel,
 	mergeFeatureHeader,
 	modelKey,
 	NATIVE_COMPACTION_KIND,
@@ -173,7 +173,22 @@ export function registerCodexCompactionExtension(pi: ExtensionAPI, hostVersion =
 					tools: buildToolPayload(allTools, activeTools),
 				},
 			};
-		const body = buildCompactionRequestBody({ basePayload: payload, model, input, sessionId });
+		// Ask the optional work-mode extension for a read-only snapshot. Keep the
+		// overlay out of replacementHistory, which is rebuilt for the next window.
+		let mode: { messages: string[]; baseline?: string; persistent: boolean } | undefined;
+		pi.events.emit("codex-compaction:mode", { accept: (snapshot: typeof mode) => { mode = snapshot; } });
+		const requestInput = [...input];
+		if (mode) {
+			for (const text of mode.messages) requestInput.push({ role: "developer", content: [{ type: "input_text", text }] });
+			if (mode.persistent) {
+				const last = input.findLast(item => item.type === "configuration_update" && isJsonObject(item.reasoning));
+				const effort = mode.baseline ?? (last && isJsonObject(payload.reasoning) ? payload.reasoning.effort : "disabled");
+				payload.reasoning = { ...isJsonObject(payload.reasoning) ? payload.reasoning : {}, effort };
+				const active = last && isJsonObject(last.reasoning) ? last.reasoning.effort : effort;
+				if (active !== "disabled") requestInput.push({ type: "configuration_update", reasoning: { effort: "disabled" } });
+			}
+		}
+		const body = buildCompactionRequestBody({ basePayload: payload, model, input: requestInput, sessionId });
 		const remote = await callRemoteCompaction({
 			url: resolveCodexResponsesUrl(effectiveBaseUrl(params.model)),
 			headers: buildCodexHeaders({ apiKey: auth.apiKey, headers: auth.headers, sessionId }),
@@ -186,7 +201,7 @@ export function registerCodexCompactionExtension(pi: ExtensionAPI, hostVersion =
 				kind: NATIVE_COMPACTION_KIND,
 				version: NATIVE_COMPACTION_VERSION,
 				modelKey: modelKey(params.model),
-				replacementHistory: buildReplacementHistory(input, remote.compactionItem),
+				...buildReplacementHistory(input, remote.compactionItem, branch),
 			},
 			usage: remote.usage,
 		};
@@ -212,7 +227,7 @@ export function registerCodexCompactionExtension(pi: ExtensionAPI, hostVersion =
 	pi.on("context_with_system", (event, ctx) => {
 		const previous = pendingCheckpoint;
 		pendingCheckpoint = undefined;
-		if (!isOpenAICodexModel(ctx.model)) return undefined;
+		if (!isCodexSelection(ctx.model)) return undefined;
 		const branch = ctx.sessionManager.getBranch() as SessionEntry[];
 		const checkpoint = findNativeCheckpoint(branch);
 		if (checkpoint.status !== "valid") return undefined;
@@ -238,13 +253,12 @@ export function registerCodexCompactionExtension(pi: ExtensionAPI, hostVersion =
 	});
 
 	pi.on("before_provider_headers", (event, ctx) => {
-		if (!isOpenAICodexModel(ctx.model)) return;
+		if (!isCodexSelection(ctx.model)) return;
 		setFeatureHeader(event.headers);
 	});
 
 	pi.on("before_provider_request", async (event, ctx) => {
-		const model = ctx.model;
-		if (!isOpenAICodexModel(model) || !isJsonObject(event.payload)) return undefined;
+		if (!isCodexSelection(ctx.model) || !isJsonObject(event.payload)) return undefined;
 
 		const sessionId = ctx.sessionManager.getSessionId();
 		const legacyState = legacyCompaction;
@@ -258,14 +272,14 @@ export function registerCodexCompactionExtension(pi: ExtensionAPI, hostVersion =
 			ctx.abort();
 		}
 
-		if (!useHostSerializer) {
-			const basePayload = stripInputFromPayload(event.payload);
-			payloadShapeBySession.set(sessionId, { modelKey: modelKey(model), payload: basePayload });
-		}
-
 		const branch = ctx.sessionManager.getBranch() as SessionEntry[];
-
 		try {
+			if (useHostSerializer && findNativeCheckpoint(branch).status === "none") return undefined;
+			const model = resolveCodexModel(pi, ctx, "replay");
+			if (!useHostSerializer) {
+				const basePayload = stripInputFromPayload(event.payload);
+				payloadShapeBySession.set(sessionId, { modelKey: modelKey(model), payload: basePayload });
+			}
 			const checkpoint = usableNativeCheckpoint(branch, model);
 			if (!checkpoint) return undefined;
 			let input;
@@ -295,10 +309,10 @@ export function registerCodexCompactionExtension(pi: ExtensionAPI, hostVersion =
 	});
 
 	pi.on("session_before_compact", async (event, ctx) => {
-		const model = ctx.model;
-		if (!isOpenAICodexModel(model)) return undefined;
+		if (!isCodexSelection(ctx.model)) return undefined;
 
 		try {
+			const model = resolveCodexModel(pi, ctx, "compact");
 			const sessionId = ctx.sessionManager.getSessionId();
 			const branch = event.branchEntries as SessionEntry[];
 			const cached = payloadShapeBySession.get(sessionId);
@@ -331,6 +345,17 @@ export function registerCodexCompactionExtension(pi: ExtensionAPI, hostVersion =
 		}
 	});
 
+	// Manual compaction can be the first operation after selecting codex-auto.
+	// Once Pi hides the prior responses, the router needs the checkpoint's owner.
+	pi.on("session_compact", (event, ctx) => {
+		const details = event.compactionEntry.details;
+		if (ctx.model?.provider !== "codex-auto" || !event.fromExtension || !isJsonObject(details)
+			|| details.kind !== NATIVE_COMPACTION_KIND || typeof details.modelKey !== "string") return;
+		const owner = ctx.modelRegistry.find(details.modelKey.split(":")[0], ctx.model.id);
+		if (!owner || modelKey(owner) !== details.modelKey) throw new Error("Missing physical model for Codex checkpoint.");
+		pi.appendEntry(VIRTUAL_MODEL_STATE_ENTRY, { provider: ctx.model.provider, modelId: ctx.model.id, state: owner.provider });
+	});
+
 	if (!useLegacyFallback) return;
 
 	const continueAfterCompaction = (ctx: ExtensionContext, expected: LegacyCompactionState): void => {
@@ -341,7 +366,7 @@ export function registerCodexCompactionExtension(pi: ExtensionAPI, hostVersion =
 	};
 
 	pi.on("turn_end", (_event, ctx) => {
-		if (legacyCompaction || !isOpenAICodexModel(ctx.model)) return;
+		if (legacyCompaction || !isCodexSelection(ctx.model)) return;
 		const config = loadLegacyConfig(ctx.cwd, ctx.isProjectTrusted());
 		if (!config.autoCompact) return;
 
@@ -365,7 +390,7 @@ export function registerCodexCompactionExtension(pi: ExtensionAPI, hostVersion =
 			|| state.sessionId !== ctx.sessionManager.getSessionId()
 			|| event.reason === "manual"
 			|| !event.fromExtension
-			|| !isOpenAICodexModel(ctx.model)
+			|| !isCodexSelection(ctx.model)
 			|| !isJsonObject(details)
 			|| details.kind !== NATIVE_COMPACTION_KIND
 		) {
@@ -383,7 +408,7 @@ export function registerCodexCompactionExtension(pi: ExtensionAPI, hostVersion =
 		if (
 			!state
 			|| state.sessionId !== ctx.sessionManager.getSessionId()
-			|| !isOpenAICodexModel(ctx.model)
+			|| !isCodexSelection(ctx.model)
 		) {
 			return;
 		}

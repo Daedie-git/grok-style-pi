@@ -74,7 +74,7 @@ For compatibility with Pi's provider header overrides, the compaction request om
 
 ## Limitations
 
-Native checkpoints are model-specific. Switch back to the model that created the checkpoint before continuing. Provider switching is not a portability path because no textual summary is generated.
+Reload all sessions before sharing checkpoints. Older builds require the checkpoint to be last and reject a newer history with pending input after it. Native checkpoints are model-specific. Switch back to the model that created the checkpoint before continuing. Provider switching is not a portability path because no textual summary is generated.
 
 Pi does not expose a finalized provider payload during `session_before_compact`. On Pi 1.1.0 and later the extension asks the configured Codex provider to serialize the persisted transcript, including system updates, tool declarations and reasoning changes supported by that provider. It captures the payload from an already-cancelled stream before transport. Only the native compaction request goes over the network. If the provider cannot produce the payload, compaction is cancelled.
 

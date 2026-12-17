@@ -14,7 +14,7 @@ for (const reverse of [false, true]) test(`Codex wire prefixes across mode chang
 	t.after(() => rmSync(root, { force: true, recursive: true }));
 	const authPath = join(root, "auth.json");
 	const claims = Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "test" } })).toString("base64url");
-	writeFileSync(authPath, JSON.stringify({ "openai-codex": { type: "oauth", access: `test.${claims}.test`, refresh: "unused", expires: Date.now() + 3600000, accountId: "test" } }));
+	writeFileSync(authPath, JSON.stringify({ "openai-codex": { type: "oauth", access: `test.${claims}.test`, refresh: "unused", expires: Date.now() + 48 * 3600000, accountId: "test" } }));
 	const runtime = await ModelRuntime.create({ authPath, modelsPath: null, modelsStorePath: join(root, "models"), refreshOnCreate: false });
 	const registry = new ModelRegistry(runtime);
 	const astra = registry.find("openai-codex", "gpt-6.3-astra");
@@ -79,7 +79,12 @@ for (const reverse of [false, true]) test(`Codex wire prefixes across mode chang
 	await step("enter");
 	await step("continue");
 	assert.match(JSON.stringify(requests.at(-1).input), /<persistent_mode>/);
+	const sampled = requests.at(-1).input.length;
+	const later = Date.now() + 13 * 3600000;
+	const time = t.mock.method(Date, "now", () => later);
 	await step("compact");
+	time.mock.restore();
+	assert.doesNotMatch(JSON.stringify(requests.at(-1).input.slice(sampled)), /current_time_reminder|task deadline/i);
 	await step("resume");
 	await session.prompt("/codex-mode off");
 	await step("ordinary");

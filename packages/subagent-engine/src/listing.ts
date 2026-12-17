@@ -1,7 +1,7 @@
 // Agent-type listing as history (plan §16.7, §17.15): the offered types reach the model as persistent `agent-listing`
 // entries carrying add/remove deltas against the last *committed* listing. Until Pi persists a pending listing, every request
-// sees it through the `context` event; rendering alone never advances the baseline.
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+// sees it through `context_with_system` so editing history never consolidates Pi's tool patches into the head.
+import type { ContextWithSystemEvent, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { listingText, type PolicyInput } from "./policy/text.ts";
 
 export const LISTING_TYPE = "agent-listing";
@@ -54,7 +54,13 @@ export function listingDelta(previous: Offered[], current: Offered[]): { added: 
 export function installListingBridge(pi: ExtensionAPI, offered: (ctx: ExtensionContext) => Promise<Offered[]> | Offered[]): void {
 	let pending: Pending | undefined;
 	let counter = 0;
-	pi.on("context", async (event, ctx) => {
+	// Native compaction serializes the persisted branch separately, without running Pi's context hooks.
+	pi.events.on("codex-compaction:context", (query) => {
+		if (query && typeof query === "object" && "accept" in query && typeof query.accept === "function") {
+			query.accept((messages: Messages) => placeListings(messages, undefined) ?? messages);
+		}
+	});
+	pi.on("context_with_system", async (event, ctx) => {
 		const committed = committedListing(ctx.sessionManager.getBranch() as never);
 		if (pending && committed.ids.has(pending.id)) pending = undefined;
 		const current = await offered(ctx);
@@ -71,26 +77,45 @@ export function installListingBridge(pi: ExtensionAPI, offered: (ctx: ExtensionC
 			// Appended now when idle, or at the end of the current turn while streaming; never starts a turn by itself.
 			pi.sendMessage({ customType: LISTING_TYPE, content: pending.text, display: false, details: { listingId: pending.id, offered: pending.offered } satisfies ListingDetails }, { triggerTurn: false });
 		}
-		const projected = pending ? { role: "custom", customType: LISTING_TYPE, content: pending.text, display: false, details: { listingId: pending.id }, timestamp: Date.now() } : undefined;
+		const projected = pending ? { role: "custom" as const, customType: LISTING_TYPE, content: pending.text, display: false, details: { listingId: pending.id }, timestamp: Date.now() } : undefined;
 		const placed = placeListings(event.messages, projected);
 		return placed ? { messages: placed } : undefined;
 	});
 }
 
+type Messages = ContextWithSystemEvent["messages"];
+const projectedListing = Symbol("projectedListing");
+// When native compaction runs first, its single UUID placeholder stands for the entire prior conversation.
+const checkpoint = /^OpenAI Codex native compaction history \([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\)\.$/;
+
 /**
- * Listings of the current turn go ahead of the input that started it, in their original order with any pending listing
- * last. Appended after the input, a listing becomes the newest message the model reads and can displace the request (a
- * listing committed mid-turn lands after the tool results). Listings of earlier turns stay put, keeping the cached prefix.
+ * Pi commits a listing after the reply or tool results. Replay each one before the input group it followed, just
+ * as when it was pending. A later prompt must not change the order the model saw on an earlier request.
  */
-function placeListings<T extends { role?: string; customType?: string }>(messages: readonly T[], pending: unknown): T[] | undefined {
-	const isListing = (message: T) => message.role === "custom" && message.customType === LISTING_TYPE;
-	const isInput = (message: T) => (message.role === "user" || message.role === "custom") && !isListing(message);
-	let start = messages.length;
-	while (start > 0 && !isInput(messages[start - 1])) start--;
-	if (start === 0) return pending ? [...messages, pending as T] : undefined;
-	while (start > 0 && isInput(messages[start - 1])) start--;
-	const turn = messages.slice(start);
-	const listings = turn.filter(isListing);
-	if (listings.length === 0 && !pending) return undefined;
-	return [...messages.slice(0, start), ...listings, ...(pending ? [pending as T] : []), ...turn.filter((message) => !isListing(message))];
+function placeListings(messages: Messages, pending: Messages[number] | undefined): Messages | undefined {
+	const placed: Messages = [];
+	let start = -1;
+	let inInput = false;
+	let changed = !!pending;
+	for (const message of pending ? [...messages, pending] : messages) {
+		const listing = message.role === "custom" && message.customType === LISTING_TYPE;
+		if (message.role === "user" && Array.isArray(message.content) && message.content.length === 1 &&
+			message.content[0].type === "text" && checkpoint.test(message.content[0].text)) {
+			placed.push(message);
+			start = placed.length;
+			inInput = false;
+			continue;
+		}
+		const input = message.role === "user" || (message.role === "custom" && !listing);
+		if (input && !inInput) start = placed.length;
+		inInput = input;
+		// Between two turns a committed listing for the first and a projected listing for the second look alike.
+		// Keep the marker non-enumerable: checkpoint matching compares messages to persisted entries by value.
+		if (listing && start >= 0 && !(projectedListing in message)) {
+			const copy = Object.defineProperty({ ...message }, projectedListing, { value: true });
+			placed.splice(start++, 0, copy);
+			changed = true;
+		} else placed.push(message);
+	}
+	return changed ? placed : undefined;
 }

@@ -14,6 +14,7 @@ export const NATIVE_COMPACTION_KIND = "openai-codex-native-compaction";
 export const NATIVE_COMPACTION_VERSION = 1;
 export const REMOTE_COMPACTION_FEATURE = "remote_compaction_v2";
 export const RETAINED_USER_TOKEN_BUDGET = 64_000;
+const MAX_RETAINED_AGENT_MESSAGE_TOKENS = 10_000;
 
 const DEFAULT_CODEX_BASE_URL = "https://chatgpt.com/backend-api";
 const MAX_REMOTE_RETRIES = 2;
@@ -80,8 +81,7 @@ export function parseNativeCompactionDetails(value: unknown): NativeCompactionDe
 	const compactionItems = replacementHistory.filter((item) => item.type === "compaction");
 	if (
 		compactionItems.length !== 1 ||
-		typeof compactionItems[0]?.encrypted_content !== "string" ||
-		replacementHistory.at(-1)?.type !== "compaction"
+		typeof compactionItems[0]?.encrypted_content !== "string"
 	) {
 		return undefined;
 	}
@@ -89,6 +89,14 @@ export function parseNativeCompactionDetails(value: unknown): NativeCompactionDe
 	const pending = value.pendingNoticeIndexes;
 	if (pending !== undefined && (!Array.isArray(pending) || !pending.every((index, i) =>
 		Number.isInteger(index) && replacementHistory[index]?.role === "user" && (i === 0 || index > pending[i - 1])))) return undefined;
+	// Older checkpoints always ended with the summary. In the new layout only
+	// pending mail and subsequent user input may follow it. Oversized mail
+	// can be omitted even when older and newer user input both survive.
+	const summary = replacementHistory.indexOf(compactionItems[0]);
+	if (summary < replacementHistory.length - 1 && (
+		!pending || pending.some(index => index <= summary) ||
+		replacementHistory.slice(summary + 1).some(item => item.role !== "user" || !hasUserContent(item))
+	)) return undefined;
 	return {
 		kind: NATIVE_COMPACTION_KIND,
 		version: NATIVE_COMPACTION_VERSION,
@@ -437,14 +445,18 @@ export async function serializeCodexBranch(params: {
 	branch: SessionEntry[];
 	apiKey: string;
 	tools: ToolInfo[];
-}): Promise<{ payload: JsonObject; input: ResponseItem[] }> {
+	marker?: string;
+	project?: (messages: ReturnType<typeof buildSessionContext>["messages"]) => ReturnType<typeof buildSessionContext>["messages"];
+}): Promise<{ payload: JsonObject; input: ResponseItem[]; retention?: ResponseItem[] }> {
 	const { ctx, model, branch } = params;
 	const provider = ctx.modelRegistry.getProvider(model.provider);
 	if (!provider) throw new Error("OpenAI Codex provider is unavailable for compaction.");
 	const checkpoint = usableNativeCheckpoint(branch, model);
-	const marker = `OpenAI Codex native compaction history (${crypto.randomUUID()}).`;
+	const marker = params.marker ?? `OpenAI Codex native compaction history (${crypto.randomUUID()}).`;
 	const tail = checkpoint ? branch.slice(checkpoint.entryIndex + 1) : branch;
-	const messages = convertToLlm(buildSessionContext(tail).messages).map(shortenToolCallIds);
+	const original = buildSessionContext(tail).messages;
+	const projected = params.project ? params.project(original) : original;
+	const messages = convertToLlm(projected).map(shortenToolCallIds);
 	if (checkpoint) {
 		const entry = branch[checkpoint.entryIndex]!;
 		messages.unshift({ role: "user", content: marker, timestamp: Date.parse(entry.timestamp) });
@@ -474,6 +486,12 @@ export async function serializeCodexBranch(params: {
 	const input = checkpoint
 		? spliceCheckpointHistory(payload.input, marker, checkpoint.details.replacementHistory)
 		: payload.input;
+	// The engine can move agent listings for sampling. Notice provenance, however,
+	// is positional in the saved branch. Encode that order only when it differs.
+	if (projected !== original) {
+		const raw = await serializeCodexBranch({ ...params, project: undefined });
+		return { payload, input, retention: raw.input };
+	}
 	return { payload, input };
 }
 
@@ -507,11 +525,13 @@ function responseItemText(item: ResponseItem): string {
 		.join("");
 }
 
-function approximateTokens(item: ResponseItem): number {
+// A tracked checkpoint ending in a summary used UTF-16 proportional cuts.
+// Reproduce those cuts only to authenticate previously persisted notices.
+function legacyTokens(item: ResponseItem): number {
 	return Math.max(1, Math.ceil(responseItemText(item).length / 4));
 }
 
-function truncateMiddle(text: string, maxCharacters: number): string {
+function legacyMiddle(text: string, maxCharacters: number): string {
 	if (text.length <= maxCharacters) return text;
 	if (maxCharacters <= 0) return "";
 	if (maxCharacters === 1) return text.slice(-1);
@@ -522,18 +542,10 @@ function truncateMiddle(text: string, maxCharacters: number): string {
 	return `${text.slice(0, head)}${marker}${tail > 0 ? text.slice(-tail) : ""}`;
 }
 
-function truncateMessage(item: ResponseItem, maxTokens: number): ResponseItem | undefined {
-	if ((item.type !== "message" && item.type !== undefined) || maxTokens <= 0) return undefined;
-	const copy = cloneItem(item);
+function legacyCut(item: ResponseItem, maxTokens: number): ResponseItem | undefined {
+	if (!Array.isArray(item.content) || maxTokens <= 0) return undefined;
 	let remainingCharacters = maxTokens * 4;
-
-	if (typeof copy.content === "string") {
-		copy.content = truncateMiddle(copy.content, remainingCharacters);
-		return copy.content ? copy : undefined;
-	}
-	if (!Array.isArray(copy.content)) return copy;
-
-	const content = copy.content;
+	const content = item.content;
 	const textParts = content.filter((part) => isJsonObject(part) && typeof part.text === "string");
 	const totalText = textParts.reduce((sum, part) => sum + String(part.text).length, 0);
 	let consumed = 0;
@@ -541,13 +553,73 @@ function truncateMessage(item: ResponseItem, maxTokens: number): ResponseItem | 
 		if (!isJsonObject(part) || typeof part.text !== "string") return [part];
 		const remainingText = totalText - consumed;
 		const partBudget = remainingText === 0 ? 0 : Math.floor((part.text.length / remainingText) * remainingCharacters);
-		const text = truncateMiddle(part.text, partBudget);
+		const text = legacyMiddle(part.text, partBudget);
 		consumed += part.text.length;
 		remainingCharacters -= partBudget;
 		return text ? [{ ...part, text }] : [];
 	});
-	copy.content = truncatedContent;
-	return truncatedContent.length > 0 ? copy : undefined;
+	return truncatedContent.length > 0 ? { ...item, content: truncatedContent } : undefined;
+}
+
+function hasImage(item: ResponseItem): boolean {
+	return Array.isArray(item.content) && item.content.some(part => part?.type === "input_image");
+}
+
+function hasUserContent(item: ResponseItem): boolean {
+	return (item.type === undefined || item.type === "message") && (hasImage(item) || !!responseItemText(item).trim());
+}
+
+// Pi sends detail:auto. Codex estimates a resized image at 7,373 bytes,
+// and rounds each content part separately, not the concatenated message.
+function partTokens(part: JsonObject): number {
+	if (part.type === "input_image") return Math.ceil(7373 / 4);
+	return typeof part.text === "string" ? Math.ceil(Buffer.byteLength(part.text) / 4) : 0;
+}
+
+function approximateTokens(item: ResponseItem): number {
+	return Array.isArray(item.content)
+		? item.content.reduce((sum, part) => sum + partTokens(part), 0)
+		: partTokens({ text: item.content });
+}
+
+function truncateText(text: string, tokens: number): string {
+	const bytes = Buffer.from(text);
+	if (bytes.length <= tokens * 4) return text;
+	let head = tokens * 2;
+	let tail = bytes.length - head;
+	while ((bytes[head]! & 0xc0) === 0x80) head--;
+	while ((bytes[tail]! & 0xc0) === 0x80) tail++;
+	// Codex's truncation notice is outside the retained-text budget.
+	const removed = Math.ceil(bytes.length / 4) - tokens;
+	return `${bytes.toString("utf8", 0, head)}…${removed} tokens truncated…${bytes.toString("utf8", tail)}`;
+}
+
+function truncateMessage(item: ResponseItem, remaining: number): ResponseItem | undefined {
+	if (remaining <= 0) return undefined;
+	if (typeof item.content === "string") return { ...item, content: truncateText(item.content, remaining) };
+	if (!Array.isArray(item.content)) return undefined;
+	// Codex fills plain text in source order but keeps a suffix for media.
+	// An image and its adjacent harness labels must fit as a single unit.
+	const media = hasImage(item);
+	const parts = media ? [...item.content].reverse() : item.content;
+	const kept: JsonObject[] = [];
+	for (let i = 0; i < parts.length && remaining > 0; i++) {
+		const part = parts[i];
+		const image = part.text === "</image>" ? i + 1 : i;
+		if (parts[image]?.type === "input_image") {
+			const label = parts[image + 1]?.text;
+			const group = parts.slice(i, image + (typeof label === "string" && /^<image(?: name=.*)?>$/s.test(label) ? 2 : 1));
+			const cost = group.reduce((sum, member) => sum + partTokens(member), 0);
+			if (cost > remaining) break;
+			remaining -= cost;
+			kept.push(...group);
+			i += group.length - 1;
+		} else if (typeof part.text === "string" && part.text) {
+			kept.push({ ...part, text: truncateText(part.text, remaining) });
+			remaining -= partTokens(part);
+		}
+	}
+	return kept.length ? cloneItem({ ...item, content: media ? kept.reverse() : kept }) : undefined;
 }
 
 export function retainRecentUserMessages(items: ResponseItem[], maxTokens = RETAINED_USER_TOKEN_BUDGET): ResponseItem[] {
@@ -555,7 +627,7 @@ export function retainRecentUserMessages(items: ResponseItem[], maxTokens = RETA
 	const retained: ResponseItem[] = [];
 	for (const item of [...items].reverse()) {
 		if (remaining <= 0) break;
-		if ((item.type !== "message" && item.type !== undefined) || item.role !== "user" || !responseItemText(item).trim()) continue;
+		if (item.role !== "user" || !hasUserContent(item)) continue;
 		const tokens = approximateTokens(item);
 		if (tokens <= remaining) {
 			retained.push(cloneItem(item));
@@ -563,7 +635,7 @@ export function retainRecentUserMessages(items: ResponseItem[], maxTokens = RETA
 			continue;
 		}
 		const truncated = truncateMessage(item, remaining);
-		if (truncated) retained.push(truncated);
+		if (truncated && hasUserContent(truncated)) retained.push(truncated);
 		remaining = 0;
 	}
 	return retained.reverse();
@@ -571,7 +643,7 @@ export function retainRecentUserMessages(items: ResponseItem[], maxTokens = RETA
 
 // Pi turns custom messages into user messages. Pair them by position before
 // selection, never by searching for report text (which the user may quote).
-function projectedUsers(entries: SessionEntry[]) {
+function projectedUsers(entries: SessionEntry[], legacy = false) {
 	const users: { content: unknown[]; notice: boolean }[] = [];
 	// Zero means the assistant sampled a prior checkpoint before any new user input.
 	let sampledThrough = -1;
@@ -583,9 +655,11 @@ function projectedUsers(entries: SessionEntry[]) {
 		const [converted] = convertToLlm([message]);
 		if (converted?.role !== "user") continue;
 		const content = contentToUserParts(converted.content);
-		if (!responseItemText({ content }).trim()) continue;
-		const notice = message.role === "custom" &&
-			(message.customType === "subagent-notification" || message.customType === "herdr-subagent-notification");
+		if (legacy ? !responseItemText({ content }).trim() : !hasUserContent({ content })) continue;
+		// Root-directed SendMessage progress is descendant mail too. In contrast,
+		// an agent-message in a child can be a task from its parent: keep it.
+		const notice = message.role === "custom" && (message.customType === "subagent-notification" ||
+			message.customType === "herdr-subagent-notification" || (!legacy && message.customType === "subagent-message"));
 		users.push({ content, notice });
 	}
 	return { users, sampledThrough };
@@ -595,43 +669,54 @@ function projectedUsers(entries: SessionEntry[]) {
 // the same suffix only after the last successful sample. Verify that suffix
 // against structured sources before trusting any index to delete a message.
 function checkpointNotices(branch: SessionEntry[], checkpoint: NativeCheckpoint) {
-	const notices = new Map<number, boolean>();
+	const notices = new Map<number, "sampled" | "pending" | "oversized">();
 	const pending = checkpoint.details.pendingNoticeIndexes;
 	if (pending?.length === 0) return notices;
-	let index = checkpoint.details.replacementHistory.length - 2;
+	const history = checkpoint.details.replacementHistory;
+	let index = history.length - 1;
 	let end = checkpoint.entryIndex;
 	let sampled = false;
 	// The oldest pending item can be trimmed again at each later checkpoint.
 	// Replay those cuts in order: multipart allocations depend on the previous cut.
-	const cuts: number[] = [];
+	const cuts: { budget: number; legacy: boolean }[] = [];
 	let window = checkpoint;
 	while (index >= 0 && end > 0) {
-		if (pending?.[0] === 0 && window.details.pendingNoticeIndexes?.[0] === 0) {
-			cuts.push(window.details.replacementHistory.slice(1, -1)
-				.reduce((budget, later) => budget - approximateTokens(later), RETAINED_USER_TOKEN_BUDGET));
+		const items = window.details.replacementHistory;
+		const legacy = items.at(-1)?.type === "compaction";
+		const oldest = items[0]?.type === "compaction" ? 1 : 0;
+		if (window.details.pendingNoticeIndexes?.[0] === oldest) {
+			const count = legacy ? legacyTokens : approximateTokens;
+			const later = items.slice(oldest + 1, legacy ? -1 : undefined);
+			cuts.push({ legacy, budget: later.reduce((budget, item) => budget - count(item), RETAINED_USER_TOKEN_BUDGET) });
 		}
 		const previous = findNativeCheckpoint(branch.slice(0, end));
 		const start = previous.status === "valid" ? previous.checkpoint.entryIndex + 1 : 0;
-		const { users, sampledThrough } = projectedUsers(branch.slice(start, end));
-		for (let i = users.length - 1; i >= 0 && index >= 0; i--, index--) {
+		const { users, sampledThrough } = projectedUsers(branch.slice(start, end), legacy);
+		for (let i = users.length - 1; i >= 0 && index >= 0; i--) {
 			if (pending && i < sampledThrough) return notices;
 			const user = users[i]!;
-			const item = checkpoint.details.replacementHistory[index]!;
-			if (item.role !== "user") return notices;
+			// An oversized report is absent from the retained suffix, not a
+			// reason to move the provenance cursor past a real user item.
+			const oversized = user.notice && approximateTokens({ content: user.content }) > MAX_RETAINED_AGENT_MESSAGE_TOKENS;
+			if (oversized && history.at(-1)?.type !== "compaction") continue;
+			if (history[index]?.type === "compaction") index--;
+			const item = history[index];
+			if (item?.role !== "user") return notices;
 			if (!isDeepStrictEqual(item.content, user.content)) {
 				// Only the oldest item can have been cut by the retention budget.
-				if (index !== 0 || !pending) return notices;
+				if (index !== (history[0]?.type === "compaction" ? 1 : 0) || !pending) return notices;
 				let cut: ResponseItem = { role: "user", content: user.content };
-				for (const remaining of cuts.reverse()) {
-					if (approximateTokens(cut) <= remaining) continue;
-					const trimmed = truncateMessage(cut, remaining);
+				for (const { budget, legacy } of cuts.reverse()) {
+					if ((legacy ? legacyTokens(cut) : approximateTokens(cut)) <= budget) continue;
+					const trimmed = legacy ? legacyCut(cut, budget) : truncateMessage(cut, budget);
 					if (!trimmed) return notices;
 					cut = trimmed;
 				}
 				if (!isDeepStrictEqual(item.content, cut.content)) return notices;
 			}
-			if (user.notice) notices.set(index, sampled || i < sampledThrough);
+			if (user.notice) notices.set(index, sampled || i < sampledThrough ? "sampled" : oversized ? "oversized" : "pending");
 			if (pending && index === pending[0]) return notices;
+			index--;
 		}
 		if (previous.status !== "valid") break;
 		if (pending ? sampledThrough >= 0 : previous.checkpoint.details.pendingNoticeIndexes !== undefined) break;
@@ -654,43 +739,60 @@ export function buildReplacementHistory(
 	const checkpoint = lookup.status === "valid" ? lookup.checkpoint : undefined;
 	const { users, sampledThrough } = projectedUsers(checkpoint ? branch.slice(checkpoint.entryIndex + 1) : branch);
 	// Pi can put developer instructions and tool declarations before the checkpoint.
-	const end = preCompactionInput.findIndex(item => item.type === "compaction");
-	const start = end + 1 - (checkpoint?.details.replacementHistory.length ?? 0);
-	if (checkpoint && (start < 0 || !isDeepStrictEqual(preCompactionInput.slice(start, end + 1), checkpoint.details.replacementHistory))) {
+	const history = checkpoint?.details.replacementHistory ?? [];
+	const summary = history.findIndex(item => item.type === "compaction");
+	const start = checkpoint ? preCompactionInput.findIndex(item => item.type === "compaction") - summary : 0;
+	const end = start + history.length - 1;
+	if (checkpoint && (start < 0 || !isDeepStrictEqual(preCompactionInput.slice(start, end + 1), history))) {
 		throw new Error("Could not locate prior native checkpoint in Codex input.");
 	}
-	const notices = checkpoint ? checkpointNotices(branch, checkpoint) : new Map<number, boolean>();
+	const notices = checkpoint ? checkpointNotices(branch, checkpoint) : new Map<number, never>();
 	const previous = checkpoint?.details.pendingNoticeIndexes;
-	if (previous && (previous.length !== notices.size || !previous.every(index => notices.get(index) === false))) {
+	if (previous && (previous.length !== notices.size || !previous.every(index => notices.has(index) && notices.get(index) !== "sampled"))) {
 		throw new Error("Could not verify pending worker notices against the session branch.");
 	}
 	const candidates: ResponseItem[] = [];
 	const pending: number[] = [];
 	let position = 0;
+	const unsampledTail = sampledThrough < 0 && summary < history.length - 1;
+	let boundary: number | undefined;
 	for (const [index, item] of preCompactionInput.entries()) {
-		if (item.role !== "user" || !responseItemText(item).trim()) continue;
+		if (unsampledTail && index === start + summary) boundary = candidates.length;
+		if (item.role !== "user" || !hasUserContent(item)) continue;
+		let isPending = false;
 		if (index <= end) {
-			const alreadySampled = notices.get(index - start);
-			if (alreadySampled !== undefined) {
-				if (alreadySampled || sampledThrough >= 0) continue;
-				pending.push(candidates.length);
+			const status = notices.get(index - start);
+			if (status !== undefined) {
+				if (status === "sampled" || sampledThrough >= 0) continue;
+				boundary ??= candidates.length;
+				if (status === "oversized") continue;
+				isPending = true;
 			}
 		} else {
 			const source = users[position++];
 			if (source?.notice) {
 				if (!isDeepStrictEqual(item.content, source.content)) throw new Error("Could not locate worker notice in Codex input.");
 				if (position <= sampledThrough) continue;
-				pending.push(candidates.length);
+				isPending = true;
 			}
+		}
+		if (isPending) {
+			boundary ??= candidates.length;
+			if (index > end && approximateTokens(item) > MAX_RETAINED_AGENT_MESSAGE_TOKENS) continue;
+			pending.push(candidates.length);
 		}
 		candidates.push(item);
 	}
 	if (position !== users.length && users.some(user => user.notice)) throw new Error("Could not align worker notices with Codex input.");
 	const retained = retainRecentUserMessages(candidates);
 	const dropped = candidates.length - retained.length;
+	// The first pending report may itself have fallen outside the budget.
+	// Subsequent unsampled input still belongs after the checkpoint.
+	const insertion = Math.max(0, (boundary ?? candidates.length) - dropped);
+	retained.splice(insertion, 0, cloneItem(compactionItem));
 	return {
-		replacementHistory: [...retained, cloneItem(compactionItem)],
-		pendingNoticeIndexes: pending.filter(index => index >= dropped).map(index => index - dropped),
+		replacementHistory: retained,
+		pendingNoticeIndexes: pending.filter(index => index >= dropped).map(index => index - dropped + 1),
 	};
 }
 
@@ -784,7 +886,7 @@ export function buildCodexHeaders(params: {
 }
 
 function parseRetryDelay(response: Response): number | undefined {
-	const milliseconds = Number(response.headers.get("retry-after-ms"));
+	const milliseconds = Number(response.headers.get("retry-after-ms")?.trim() || NaN);
 	if (Number.isFinite(milliseconds) && milliseconds >= 0) return milliseconds;
 	const retryAfter = response.headers.get("retry-after");
 	if (!retryAfter) return undefined;
@@ -819,7 +921,10 @@ export function compactionFailureDiagnostic(error: unknown): string {
 }
 
 async function delay(ms: number, signal?: AbortSignal): Promise<void> {
+	signal?.throwIfAborted();
 	if (ms <= 0) return;
+	// Node converts an overflowing timeout to 1 ms. Never retry earlier than advised.
+	if (!Number.isFinite(ms) || ms > 2_147_483_647) throw new NonRetryableCompactionError("Compaction retry delay exceeds the supported timer range.");
 	await new Promise<void>((resolve, reject) => {
 		const cleanup = () => signal?.removeEventListener("abort", onAbort);
 		const timer = setTimeout(() => {

@@ -46,11 +46,20 @@ function instructions(mode: Mode | undefined) {
 // Native compaction serializes a separate transcript, bypassing before_provider_request.
 // A read-only snapshot must not advance the sampling clock, even on failed attempts.
 export function exposeCompactionMode(events: ExtensionAPI["events"], clock: PersistentClock,
-	current: () => { mode: Mode; messages: string[] } | undefined) {
+	current: () => { mode: Mode; messages: string[] } | undefined, worker = false) {
 	events.on("codex-compaction:mode", query => {
 		const state = current();
-		if (state && record(query) && typeof query.accept === "function") {
-			query.accept({ messages: state.messages, baseline: clock.requestEffort, persistent: state.mode === "persistent" });
+		if ((state || clock.hasHistory) && record(query) && typeof query.accept === "function") {
+			const messages = state?.messages ?? [];
+			const persistent = state?.mode === "persistent";
+			query.accept({
+				messages: persistent && !worker ? [...messages, `${budget}${clock.deadline}.`] : messages,
+				baseline: clock.requestEffort, persistent,
+				replay(payload: { model: string; input: unknown[] }) {
+					const copy = clock.copyFor(payload.input);
+					if (copy) return request(payload, payload.model, state?.mode, messages, copy, worker);
+				},
+			});
 		}
 	});
 }
@@ -156,20 +165,21 @@ export function installCodexMode(pi: ExtensionAPI, autonomy: boolean) {
 	pi.on("agent_settled", () => { running = false; });
 	exposeCompactionMode(pi.events, clock, () => {
 		if (!mode) return;
-		const messages = instructions(mode);
-		if (mode === "persistent") messages.push(`${budget}${clock.deadline}.`);
-		return { mode, messages };
+		return { mode, messages: instructions(mode) };
 	});
 	pi.on("before_provider_request", ({ payload }, ctx) => {
 		if (!mode && !clock.hasHistory) return;
 		const problem = mode && unavailable(mode, ctx);
 		if (problem) {
 			reset(ctx);
-			return ctx.ui.notify(`Codex mode off. ${problem}`, "warning");
+			ctx.ui.notify(`Codex mode off. ${problem}`, "warning");
+			if (!clock.hasHistory) return;
 		}
 		try {
 			return request(payload, ctx.model!.id, mode, instructions(mode), clock);
 		} catch (error) {
+			// Pi reports hook exceptions but otherwise sends the original request.
+			ctx.abort();
 			reset(ctx);
 			throw error;
 		}

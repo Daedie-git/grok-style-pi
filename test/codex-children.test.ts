@@ -120,8 +120,9 @@ test("Persistent appends budgets across runs and renewals without invalidating t
 	const send = async () => (await parent.extensionRunner.emitBeforeProviderRequest({ ...payload, input }) as { input: unknown[] }).input;
 	await parent.prompt("First");
 	const first = await send();
-	assert.deepEqual(await send(), first);
-	now += 3600_000;
+	now += 5_000;
+	assert.deepEqual(await send(), first, "retry after backoff must not add another reminder");
+	now += 3600_000 - 5_000;
 	await parent.prompt("Second");
 	input.push({ role: "assistant", content: "Done" }, { role: "user", content: "Second" });
 	const second = await send();

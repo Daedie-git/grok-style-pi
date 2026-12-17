@@ -27,6 +27,7 @@ import {
 	usableNativeCheckpoint,
 	type JsonObject,
 	type NativeCompactionDetails,
+	type ResponseItem,
 } from "./native-compaction.ts";
 
 type CachedPayloadShape = {
@@ -161,11 +162,17 @@ export function registerCodexCompactionExtension(pi: ExtensionAPI, hostVersion =
 		const allTools = pi.getAllTools();
 		const activeTools = pi.getActiveTools();
 		const { model, branch, ctx } = params;
-		const { input, payload } = useHostSerializer
+		const checkpoint = usableNativeCheckpoint(branch, model);
+		const marker = pendingCheckpoint?.sessionId === sessionId && pendingCheckpoint.entryId === checkpoint?.entryId
+			? pendingCheckpoint.marker : undefined;
+		let project: Parameters<typeof serializeCodexBranch>[0]["project"];
+		pi.events.emit("codex-compaction:context", { accept: (fn: typeof project) => { project = fn; } });
+		const { input, payload, retention } = useHostSerializer
 			? await serializeCodexBranch({
-				ctx, model, branch, apiKey: auth.apiKey, tools: allTools.filter(tool => activeTools.includes(tool.name)),
+				ctx, model, branch, marker, project, apiKey: auth.apiKey, tools: allTools.filter(tool => activeTools.includes(tool.name)),
 			})
 			: {
+				retention: undefined,
 				input: effectiveInputForBranch({ branch, model, tools: allTools }),
 				payload: {
 					...params.basePayload,
@@ -175,10 +182,33 @@ export function registerCodexCompactionExtension(pi: ExtensionAPI, hostVersion =
 			};
 		// Ask the optional work-mode extension for a read-only snapshot. Keep the
 		// overlay out of replacementHistory, which is rebuilt for the next window.
-		let mode: { messages: string[]; baseline?: string; persistent: boolean } | undefined;
+		let mode: {
+			messages: string[]; baseline?: string; persistent: boolean;
+			replay?: (body: JsonObject) => { input: ResponseItem[]; reasoning?: unknown } | undefined;
+		} | undefined;
 		pi.events.emit("codex-compaction:mode", { accept: (snapshot: typeof mode) => { mode = snapshot; } });
-		const requestInput = [...input];
-		if (mode) {
+		let recall: ResponseItem | undefined;
+		pi.events.emit("codex-compaction:recall", { accept(text: string) { recall = { role: "developer", content: text }; } });
+		// Memory, checkpoint and mode hooks may load in either order. The clock
+		// authenticates the exact prefix it saw before projecting any offsets.
+		const replay = (items: ResponseItem[]) => {
+			const body = { ...payload, model: model.id, input: items };
+			const projected = mode?.replay?.(body);
+			if (!recall) return projected;
+			if (projected) return { ...projected, input: [recall, ...projected.input] };
+			return mode?.replay?.({ ...body, input: [recall, ...items] });
+		};
+		let result = replay(input);
+		if (!result && marker && checkpoint && Array.isArray(payload.input)) {
+			result = replay(payload.input);
+			if (result) result.input = spliceCheckpointHistory(result.input, marker, checkpoint.details.replacementHistory);
+		}
+		let requestInput = recall ? [recall, ...input] : [...input];
+		if (result) {
+			requestInput = result.input;
+			payload.reasoning = result.reasoning;
+		} else if (mode) {
+			// Imported histories and manual compaction before sampling have no matching clock prefix.
 			for (const text of mode.messages) requestInput.push({ role: "developer", content: [{ type: "input_text", text }] });
 			if (mode.persistent) {
 				const last = input.findLast(item => item.type === "configuration_update" && isJsonObject(item.reasoning));
@@ -201,7 +231,7 @@ export function registerCodexCompactionExtension(pi: ExtensionAPI, hostVersion =
 				kind: NATIVE_COMPACTION_KIND,
 				version: NATIVE_COMPACTION_VERSION,
 				modelKey: modelKey(params.model),
-				...buildReplacementHistory(input, remote.compactionItem, branch),
+				...buildReplacementHistory(retention ?? input, remote.compactionItem, branch),
 			},
 			usage: remote.usage,
 		};

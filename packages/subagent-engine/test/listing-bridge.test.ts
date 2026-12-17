@@ -1,20 +1,26 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createEventBus } from "@earendil-works/pi-coding-agent";
 import { installListingBridge, LISTING_TYPE } from "../src/listing.ts";
 
 type Message = { role: string; customType?: string; content?: unknown };
 
 function bridge() {
+	type Project = (messages: Message[]) => Message[];
+	const events = createEventBus();
 	let handler!: (event: { messages: Message[] }, ctx: unknown) => Promise<{ messages: Message[] } | undefined>;
 	const sent: unknown[] = [];
 	const pi = {
-		on(name: string, fn: typeof handler) { if (name === "context") handler = fn; },
+		events,
+		on(name: string, fn: typeof handler) { if (name === "context_with_system") handler = fn; },
 		sendMessage(message: unknown) { sent.push(message); },
 	};
 	installListingBridge(pi as never, () => [{ agentType: "Explore", description: "Locate code." }]);
 	// No committed listing in the branch, as after compaction removed it.
 	const ctx = { sessionManager: { getBranch: () => [] } };
-	return { run: (messages: Message[]) => handler({ messages }, ctx), sent };
+	let project!: Project;
+	events.emit("codex-compaction:context", { accept: (fn: Project) => { project = fn; } });
+	return { run: (messages: Message[]) => handler({ messages }, ctx), sent, project };
 }
 
 test("a pending listing goes before the input that started the turn, never after it", async () => {
@@ -26,6 +32,42 @@ test("a pending listing goes before the input that started the turn, never after
 	]);
 	const roles = result!.messages.map((message) => message.customType ?? message.role);
 	assert.deepEqual(roles, ["user", "assistant", LISTING_TYPE, "sidecar-control"]);
+});
+
+test("compaction replays only persisted listings, preserving grouped notices, tools and subsequent inputs", async () => {
+	const { run, project, sent } = bridge();
+	const head = { role: "system" };
+	const first = { role: "user", content: "First" };
+	const answer = { role: "assistant" };
+	const listing = { role: "custom", customType: LISTING_TYPE, content: "Initial" };
+	const patch = { role: "system", content: "Tool update" };
+	const notice = { role: "custom", customType: "subagent-notification", content: "Done" };
+	const next = { role: "user", content: "Second" };
+	const delta = { ...listing, content: "Delta" };
+	const tail = { ...notice, content: "Another report" };
+	const raw = [head, first, answer, listing, patch, notice, next, answer, delta, tail];
+	await run([head, first]);
+	assert.equal(sent.length, 1);
+	assert.equal(project([head, first]).length, 2, "pending listings belong only to sampling");
+	const placed = project(raw);
+	assert.deepEqual(placed, [head, listing, first, answer, patch, delta, notice, next, answer, tail]);
+	assert.equal(project(placed), placed);
+	assert.deepEqual(raw, [head, first, answer, listing, patch, notice, next, answer, delta, tail]);
+	assert.equal(sent.length, 1);
+});
+
+test("a listing follows the native checkpoint but precedes the whole new input group", async () => {
+	const { run, project } = bridge();
+	const marker = "OpenAI Codex native compaction history (01234567-89ab-4cde-8123-456789abcdef).";
+	const user = (text: string) => ({ role: "user", content: [{ type: "text", text }] });
+	const checkpoint = user(marker);
+	const quoted = user(`${marker} What does this mean?`);
+	const prompt = user("Next");
+	const pending = await run([checkpoint, quoted, prompt]);
+	assert.equal(pending!.messages[1].customType, LISTING_TYPE);
+	const delta = { role: "custom", customType: LISTING_TYPE, content: "Delta" };
+	const reply = { role: "assistant" };
+	assert.deepEqual(project([checkpoint, quoted, prompt, reply, delta]), [checkpoint, delta, quoted, prompt, reply]);
 });
 
 test("during a tool loop the listing still precedes the turn's prompt", async () => {
@@ -41,7 +83,7 @@ test("during a tool loop the listing still precedes the turn's prompt", async ()
 
 test("a delta keeps its place after the same turn's committed listing, both ahead of the prompt", async () => {
 	let handler!: (event: { messages: Message[] }, ctx: unknown) => Promise<{ messages: Message[] } | undefined>;
-	const pi = { on(name: string, fn: typeof handler) { if (name === "context") handler = fn; }, sendMessage() {} };
+	const pi = { events: createEventBus(), on(name: string, fn: typeof handler) { if (name === "context_with_system") handler = fn; }, sendMessage() {} };
 	installListingBridge(pi as never, () => []);
 	// The initial listing (offering auditor) was committed during this tool turn; auditor has since been removed.
 	const committed = { type: "custom_message", customType: LISTING_TYPE, details: { listingId: "listing-1", offered: [{ agentType: "auditor", description: "Audit." }] } };

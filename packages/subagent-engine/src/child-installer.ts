@@ -1,6 +1,6 @@
 // Installed into each child session instead of the root engine (plan §0): the engine's tools bound to the child's identity,
 // plus enforcement that keeps nested tool calls inside the child's active tool surface.
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { BeforeAgentStartEvent, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { Caller, Engine } from "./engine.ts";
 import { registerCompatAliases, registerEngineTools } from "./tools.ts";
 import { registerTaskTools } from "./tasks/tools.ts";
@@ -8,6 +8,15 @@ import { installStopHooks } from "./hook-integration.ts";
 import { sessionGuidance, type PolicyInput } from "./policy/text.ts";
 import { installListingBridge } from "./listing.ts";
 import { canonicalAgentType } from "./definitions/names.ts";
+
+export function applyDelegationGuidance(event: BeforeAgentStartEvent, policy: PolicyInput): void {
+	const guidance = sessionGuidance(policy);
+	if (!guidance) return;
+	const options = event.systemPromptOptions;
+	// Pi ignores sections when an earlier extension has already forced the prompt.
+	if (options.forceSystemPrompt !== undefined) options.forceSystemPrompt += `\n\n${guidance}`;
+	else options.sections.delegation = guidance;
+}
 
 export function childInstaller(policy: () => PolicyInput, aliases = false) {
 	return (engine: Engine, caller: Caller) => (pi: ExtensionAPI) => {
@@ -31,8 +40,7 @@ export function childInstaller(policy: () => PolicyInput, aliases = false) {
 		};
 		pi.on("before_agent_start", async (event) => {
 			if (!caller.allowedTools?.has("Agent")) return undefined;
-			const guidance = sessionGuidance({ ...policy(), offered: await offered() });
-			return guidance ? { systemPrompt: `${event.systemPrompt}\n\n${guidance}` } : undefined;
+			applyDelegationGuidance(event, { ...policy(), offered: await offered() });
 		});
 		installListingBridge(pi, offered);
 		const agentId = caller.agentId!;

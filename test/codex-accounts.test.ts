@@ -15,9 +15,11 @@ const physical = (provider: string) => ({
 	contextWindow: 500_000, maxTokens: 128_000, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 });
 
-function usage(weekly = 10, short = 20) {
+function usage(weekly = 10, short = 20, credits = false) {
 	const reset_at = Date.now() / 1000 + 3600;
-	return Response.json({ rate_limit: { allowed: true, limit_reached: false,
+	const full = weekly >= 100 || short >= 100;
+	return Response.json({ credits: { has_credits: credits }, rate_limit_reached_type: full ? { type: "rate_limit_reached" } : null,
+		rate_limit: { allowed: !full, limit_reached: full,
 		primary_window: { used_percent: short, limit_window_seconds: 18000, reset_at },
 		secondary_window: { used_percent: weekly, limit_window_seconds: 604800, reset_at },
 	} });
@@ -37,13 +39,16 @@ function setup(loggedIn = ACCOUNTS, options: { now?: () => number; requestUsage?
 	};
 	const models = ACCOUNTS.map(physical);
 	const virtual = { id: "gpt-test", provider: "codex-auto", api: "pi-virtual" };
+	const notices: string[] = [];
 	const ctx: any = {
 		model: virtual,
+		ui: { notify: (message: string) => notices.push(message) },
 		sessionManager: { getSessionId: () => "session" },
 		modelRegistry: {
 			getAll: () => models,
 			getProvider: (id: string) => models.find(model => model.provider === id),
 			getApiKeyForProvider: async (id: string) => token(id),
+			getProviderAuthStatus: (id: string) => ({ configured: loggedIn.includes(id) }),
 			find: (provider: string, id: string) => models.find((m) => m.provider === provider && m.id === id),
 			hasConfiguredAuth: (model: { provider: string }) => loggedIn.includes(model.provider),
 		},
@@ -64,7 +69,7 @@ function setup(loggedIn = ACCOUNTS, options: { now?: () => number; requestUsage?
 	};
 	const marks = () => readdirSync(stateDir).map((name) => name.split("~")[0]);
 	const untils = () => readdirSync(stateDir).map((name) => Number(/~(\d+)\.json$/.exec(name)![1]));
-	return { route, fail, marks, untils, cleanup: () => rmSync(stateDir, { recursive: true, force: true }) };
+	return { route, fail, marks, untils, notices, cleanup: () => rmSync(stateDir, { recursive: true, force: true }) };
 }
 
 const quotaEvent = { type: "response.failed", response: { error: { code: "usage_limit_reached", resets_at: Math.floor(Date.now() / 1000) + 3600 } } };
@@ -87,6 +92,25 @@ test("every turn checks the sticky login and stops if neither allowance is safe"
 	await assert.rejects(pool.route("retry", ACCOUNTS[1]), /No verified Codex allowance/);
 	weekly = 0;
 	assert.equal(await pool.route("user", ACCOUNTS[1]), ACCOUNTS[0]);
+});
+
+test("credits require verified exhaustion of every login and yield to renewed allowance", async t => {
+	let second = () => usage(14);
+	const pool = setup(ACCOUNTS, { requestUsage: async (_, init) =>
+		new Headers(init?.headers).get("ChatGPT-Account-Id") === ACCOUNTS[0] ? usage(100, 0, true) : second() });
+	t.after(pool.cleanup);
+	assert.equal(await pool.route("user", ACCOUNTS[0]), ACCOUNTS[1]);
+	assert.equal(await pool.route(), ACCOUNTS[1]);
+	second = () => Response.json({});
+	await assert.rejects(pool.route(), /No verified Codex allowance/);
+	assert.deepEqual(pool.notices, []);
+	second = () => usage(14, 100);
+	assert.equal(await pool.route("continuation", ACCOUNTS[1]), ACCOUNTS[0]);
+	assert.match(pool.notices[0], /Using credits/);
+	second = () => usage(0);
+	assert.equal(await pool.route("continuation", ACCOUNTS[0]), ACCOUNTS[1]);
+	pool.fail({ target: { provider: ACCOUNTS[1], id: "gpt-test", api: "openai-codex-responses" }, httpStatus: 429 });
+	await assert.rejects(pool.route(), /Refusing credits/);
 });
 
 test("search cannot retry on an unverified login or reuse a stale check", async t => {

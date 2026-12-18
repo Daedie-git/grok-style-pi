@@ -38,7 +38,9 @@ Use the actual installed version in the `pi remove` command. For managed Pi sett
 
 ## Behavior
 
-Native compaction supports `openai-codex`, `openai-codex-2` and `codex-auto`. For automatic routing, install the matching [account extension](../codex-accounts/README.md) and reload Pi. In `codex-auto` mode the extension checks the physical login's subscription allowance before remote compaction and stops if it cannot verify more than 0% remaining in every reported window. The router identifies the physical provider; a checkpoint cannot be replayed on another provider or model, including after a quota switch. Switch back to the original provider to continue with that checkpoint. The extension performs no text-summary model call.
+Native compaction supports `openai-codex`, `openai-codex-2` and `codex-auto`. For automatic routing, install the matching [account extension](../codex-accounts/README.md) and reload Pi. In `codex-auto` mode remote compaction checks subscription allowance first and permits available credits only after verified exhaustion of all signed-in accounts. The extension performs no text-summary model call.
+
+When switching between the two logins for the same Codex model, the extension never forwards the previous login's encrypted checkpoint. It substitutes a marked excerpt of recent visible assistant replies (up to 16,000 characters from the preceding window), preserving retained user messages, pending worker reports and the conversation after the checkpoint. Older tool details and other context present only in the encrypted summary do not transfer. The original checkpoint stays on disk. Subsequent compaction creates a native checkpoint on the new login.
 
 When Grok work modes are loaded, compaction replays the mode changes and pinned effort at their original positions if the reconstructed input matches the last sampling prefix. For a new or edited history it uses the current mode instructions and effort. The integration also replays the engine's listing order and compatible Codex memory recall, without saving recall as verbatim history.
 
@@ -74,7 +76,7 @@ For compatibility with Pi's provider header overrides, the compaction request om
 
 ## Limitations
 
-Reload all sessions before sharing checkpoints. Older builds require the checkpoint to be last and reject a newer history with pending input after it. Native checkpoints are model-specific. Switch back to the model that created the checkpoint before continuing. Provider switching is not a portability path because no textual summary is generated.
+Reload all sessions before sharing checkpoints. Older builds require the checkpoint to be last and reject a newer history with pending input after it. Native checkpoints are model-specific. The account handoff requires the same model ID and Codex API. Changing to a different model remains blocked.
 
 Pi does not expose a finalized provider payload during `session_before_compact`. On Pi 1.1.0 and later the extension asks the configured Codex provider to serialize the persisted transcript, including system updates, tool declarations and reasoning changes supported by that provider. It captures the payload from an already-cancelled stream before transport. Only the native compaction request goes over the network. If the provider cannot produce the payload, compaction is cancelled.
 

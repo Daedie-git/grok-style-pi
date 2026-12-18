@@ -6,7 +6,7 @@
  *   `/login` keeps a separate credential for it in auth.json.
  * - `codex-auto/<model>` is a virtual model per Codex model. It stays on the
  *   account that answered last (prompt cache), and moves to the other account
- *   before either allowance runs out. A rejected request can also retry there.
+ *   when a subscription window is exhausted. Credits are a last resort.
  *
  * A spent account is recorded under `<agent dir>/codex-accounts/`, shared by
  * every Pi process, until its reset time. A quota error is held until the
@@ -181,7 +181,7 @@ export function accountPool(pi: ExtensionAPI, options: AccountPoolOptions): (mod
 	const check = async (registry: ExtensionContext["modelRegistry"], id: string, signal: AbortSignal) => {
 		const token = await registry.getApiKeyForProvider(id);
 		if (!token) throw new Error("login required");
-		await checkCodexAllowance(token, signal, options.requestUsage);
+		return checkCodexAllowance(token, signal, options.requestUsage);
 	};
 
 	const ordered = (registry: AccountRegistry, modelId: string, prefer?: string, avoid?: string) => {
@@ -242,6 +242,8 @@ export function accountPool(pi: ExtensionAPI, options: AccountPoolOptions): (mod
 				const direct = request.reason === "direct";
 				const errors: string[] = [];
 				let model: Model<Api> | undefined;
+				let paid: Model<Api> | undefined;
+				const exhausted = new Set<string>();
 				for (const candidate of open) {
 					signal.throwIfAborted();
 					// A later check supersedes this one even if it finishes first.
@@ -249,7 +251,12 @@ export function accountPool(pi: ExtensionAPI, options: AccountPoolOptions): (mod
 					const provider = ctx.modelRegistry.getProvider(candidate.id);
 					if (provider) searchChecks.set(provider, approval);
 					try {
-						await check(ctx.modelRegistry, candidate.id, signal);
+						const allowance = await check(ctx.modelRegistry, candidate.id, signal);
+						if (allowance !== "subscription") {
+							exhausted.add(candidate.id);
+							if (allowance === "credits") paid ??= candidate.model;
+							continue;
+						}
 					} catch (error) {
 						signal.throwIfAborted();
 						errors.push(`${label(candidate.id)}: ${error instanceof Error ? error.message : String(error)}`);
@@ -261,6 +268,19 @@ export function accountPool(pi: ExtensionAPI, options: AccountPoolOptions): (mod
 					if (!direct) break;
 					// Search retries must select synchronously. Check the spare too.
 					approval.until = now() + 30_000;
+				}
+				signal.throwIfAborted();
+				if (!model && paid && !errors.length) {
+					// A cooldown or missing model does not prove a signed-in account is empty.
+					for (const id of options.accounts) {
+						if (exhausted.has(id) || !ctx.modelRegistry.getProviderAuthStatus(id).configured) continue;
+						if (await check(ctx.modelRegistry, id, signal) === "subscription") {
+							throw new Error(`${label(id)} still has subscription allowance but is unavailable. Refusing credits.`);
+						}
+					}
+					signal.throwIfAborted();
+					model = paid;
+					if (usable(model.provider, now())) ctx.ui.notify(`All Codex subscriptions exhausted. Using credits on ${label(model.provider)}.`, "warning");
 				}
 				if (!model || !usable(model.provider, now())) {
 					throw new Error(`No verified Codex allowance. ${errors.join("; ")} Check /codex-accounts.`);
@@ -356,8 +376,8 @@ export function accountPool(pi: ExtensionAPI, options: AccountPoolOptions): (mod
 				if (loggedIn && until > t) state = `on cooldown until ~${new Date(until).toLocaleTimeString()}`;
 				else if (loggedIn) {
 					try {
-						await check(ctx.modelRegistry, id, new AbortController().signal);
-						state = "available";
+						const allowance = await check(ctx.modelRegistry, id, new AbortController().signal);
+						state = allowance === "subscription" ? "subscription available" : allowance === "credits" ? "subscription exhausted, credits available" : "exhausted";
 					} catch (error) {
 						state = error instanceof Error ? error.message : String(error);
 					}
@@ -403,10 +423,20 @@ export default function (pi: ExtensionAPI) {
 	});
 	// Registered now so `codex-auto/...` works for startup model selection.
 	syncVirtualModels(catalog);
-	pi.on("session_start", (_event, ctx) => {
+	pi.on("session_start", async (event, ctx) => {
 		const live = ctx.modelRegistry.getAll().filter((m) => m.provider === "openai-codex");
-		if (JSON.stringify(live) === JSON.stringify(catalog)) return;
-		catalog = live;
-		pi.registerProvider(account2);
+		if (JSON.stringify(live) !== JSON.stringify(catalog)) {
+			catalog = live;
+			pi.registerProvider(account2);
+		}
+		// Pi restores the recorded physical selection instead of the new default.
+		const current = ctx.model;
+		if (!current || (current.provider !== codex.id && current.provider !== account2.id)) return;
+		if (event.reason !== "reload" && !ctx.sessionManager.getBranch().some(entry => entry.type === "message")) return;
+		const auto = ctx.modelRegistry.find("codex-auto", current.id);
+		const thinking = pi.getThinkingLevel();
+		if (!auto || !await pi.setModel(auto)) throw new Error(`Cannot restore codex-auto/${current.id}`);
+		if (pi.getThinkingLevel() !== thinking) pi.setThinkingLevel(thinking);
+		ctx.ui.notify(`Restored ${current.id} with automatic Codex account selection.`, "info");
 	});
 }

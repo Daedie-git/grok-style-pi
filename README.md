@@ -46,7 +46,7 @@ This repository also contains the [Herdr App mods and layout](packages/herdr-app
 
 ## Codex native compaction
 
-The [standalone Codex compaction extension](packages/codex-compaction/README.md) uses OpenAI's native checkpoints for `openai-codex`, `openai-codex-2` and `codex-auto` with the matching account router. A checkpoint stays bound to its physical provider and model. Install it separately and remove the upstream extension before loading this fork; neither Grok entrypoint loads it automatically.
+The [standalone Codex compaction extension](packages/codex-compaction/README.md) uses OpenAI's native checkpoints for `openai-codex`, `openai-codex-2` and `codex-auto` with the matching account router. A checkpoint stays bound to its physical provider and model. When the login changes for the same model, Pi continues with retained messages and recent visible replies instead of sending the encrypted checkpoint to another account. Install it separately and remove the upstream extension before loading this fork; neither Grok entrypoint loads it automatically.
 
 ## Agent issue log
 

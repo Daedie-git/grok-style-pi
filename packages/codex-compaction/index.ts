@@ -202,7 +202,7 @@ export function registerCodexCompactionExtension(pi: ExtensionAPI, hostVersion =
 		let result = replay(input);
 		if (!result && marker && checkpoint && Array.isArray(payload.input)) {
 			result = replay(payload.input);
-			if (result) result.input = spliceCheckpointHistory(result.input, marker, checkpoint.details.replacementHistory);
+			if (result) result.input = spliceCheckpointHistory(result.input, marker, checkpoint.replayHistory);
 		}
 		let requestInput = recall ? [recall, ...input] : [...input];
 		if (result) {
@@ -222,7 +222,19 @@ export function registerCodexCompactionExtension(pi: ExtensionAPI, hostVersion =
 		const body = buildCompactionRequestBody({ basePayload: payload, model, input: requestInput, sessionId });
 		// Native checkpoints use a physical login directly, bypassing virtual routing.
 		if (ctx.model?.provider === "codex-auto") {
-			await checkCodexAllowance(auth.apiKey, params.signal ?? new AbortController().signal);
+			const signal = params.signal ?? new AbortController().signal;
+			const allowance = await checkCodexAllowance(auth.apiKey, signal);
+			if (allowance === "empty") throw new Error("Checkpoint account has no remaining Codex allowance or credits.");
+			if (allowance === "credits") {
+				const other = model.provider === "openai-codex" ? "openai-codex-2" : "openai-codex";
+				if (ctx.modelRegistry.getProviderAuthStatus(other).configured) {
+					const token = await ctx.modelRegistry.getApiKeyForProvider(other);
+					if (!token || await checkCodexAllowance(token, signal) === "subscription") {
+						throw new Error("Cannot use checkpoint credits while another subscription may have allowance.");
+					}
+				}
+				ctx.ui.notify("All Codex subscriptions exhausted. Using credits for compaction.", "warning");
+			}
 		}
 		const remote = await callRemoteCompaction({
 			url: resolveCodexResponsesUrl(effectiveBaseUrl(params.model)),
@@ -236,13 +248,15 @@ export function registerCodexCompactionExtension(pi: ExtensionAPI, hostVersion =
 				kind: NATIVE_COMPACTION_KIND,
 				version: NATIVE_COMPACTION_VERSION,
 				modelKey: modelKey(params.model),
-				...buildReplacementHistory(retention ?? input, remote.compactionItem, branch),
+				...buildReplacementHistory(retention ?? input, remote.compactionItem, branch, checkpoint?.replayHistory),
 			},
 			usage: remote.usage,
 		};
 	};
 
+	let announcedHandoff: string | undefined;
 	pi.on("session_start", () => {
+		announcedHandoff = undefined;
 		payloadShapeBySession.clear();
 		legacyCompaction = undefined;
 		pendingCheckpoint = undefined;
@@ -317,13 +331,17 @@ export function registerCodexCompactionExtension(pi: ExtensionAPI, hostVersion =
 			}
 			const checkpoint = usableNativeCheckpoint(branch, model);
 			if (!checkpoint) return undefined;
+			if (checkpoint.details.modelKey !== modelKey(model) && announcedHandoff !== checkpoint.entryId) {
+				ctx.ui.notify("Codex account switched. Using retained messages and recent replies instead of the previous login’s encrypted summary.", "info");
+				announcedHandoff = checkpoint.entryId;
+			}
 			let input;
 			if (hasFullContextHook) {
 				const pending = pendingCheckpoint;
 				if (pending?.sessionId !== sessionId || pending.entryId !== checkpoint.entryId) {
 					throw new Error("Pi's context for this request does not include the native compaction checkpoint.");
 				}
-				input = spliceCheckpointHistory(event.payload.input, pending.marker, checkpoint.details.replacementHistory);
+				input = spliceCheckpointHistory(event.payload.input, pending.marker, checkpoint.replayHistory);
 			} else {
 				input = effectiveInputForBranch({ branch, model, tools: pi.getAllTools() });
 			}

@@ -9,10 +9,32 @@ import {
 	createAgentSession, createEventBus, DefaultResourceLoader, ModelRegistry, ModelRuntime, SessionManager, SettingsManager,
 	VIRTUAL_MODEL_STATE_ENTRY, type ExtensionAPI, type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { accountPool, cloneProvider, VIRTUAL_SEARCH_FAILED, type VirtualSearchFailure } from "../../codex-accounts/codex-accounts.ts";
+import installAccounts, { accountPool, cloneProvider, VIRTUAL_SEARCH_FAILED, type VirtualSearchFailure } from "../../codex-accounts/codex-accounts.ts";
 import { isCodexSelection, resolveCodexModel } from "../accounts.ts";
 import { registerCodexCompactionExtension } from "../index.ts";
 import { modelKey, NATIVE_COMPACTION_KIND, NATIVE_COMPACTION_VERSION, usableNativeCheckpoint } from "../native-compaction.ts";
+
+test("Pi restores a physical Codex conversation on auto without changing the model or effort", async t => {
+	const root = mkdtempSync(join(tmpdir(), "codex-restore-"));
+	t.after(() => rmSync(root, { force: true, recursive: true }));
+	const runtime = await ModelRuntime.create({ authPath: join(root, "auth.json"), modelsPath: null,
+		modelsStorePath: join(root, "models"), refreshOnCreate: false });
+	const model = new ModelRegistry(runtime).getAll().find(m => m.provider === "openai-codex" && m.reasoning)!;
+	const settings = SettingsManager.inMemory({ defaultThinkingLevel: "medium" });
+	const loader = new DefaultResourceLoader({ cwd: root, agentDir: root, settingsManager: settings, noExtensions: true,
+		noSkills: true, noThemes: true, noPromptTemplates: true, noContextFiles: true, extensionFactories: [installAccounts] });
+	await loader.reload();
+	const manager = SessionManager.inMemory(root);
+	manager.appendModelChange(model.provider, model.id);
+	manager.appendMessage({ role: "user", content: "previous turn", timestamp: 1 });
+	const { session } = await createAgentSession({ cwd: root, agentDir: root, modelRuntime: runtime, model, thinkingLevel: "high",
+		settingsManager: settings, sessionManager: manager, resourceLoader: loader });
+	t.after(() => session.dispose());
+	await session.bindExtensions({ mode: "json" });
+	assert.equal(session.model?.provider, "codex-auto");
+	assert.equal(session.model?.id, model.id);
+	assert.equal(session.thinkingLevel, "high");
+});
 
 test("shared runtime keeps Codex compaction and replay on the requesting session's account", async t => {
 	const root = mkdtempSync(join(tmpdir(), "codex-checkpoint-"));
@@ -126,7 +148,10 @@ test("shared runtime keeps Codex compaction and replay on the requesting session
 	for (const operation of ["replay", "compact"] as const) {
 		const switched = resolveCodexModel(pi, ctx, operation);
 		assert.equal(switched.provider, first.provider);
-		assert.throws(() => usableNativeCheckpoint(manager.getBranch(), switched), /different model/);
+		const handoff = usableNativeCheckpoint(manager.getBranch(), switched)!;
+		assert.match(JSON.stringify(handoff.replayHistory), /recent replies.*ok/);
+		assert.doesNotMatch(JSON.stringify(handoff.replayHistory), /opaque/);
+		assert.throws(() => usableNativeCheckpoint(manager.getBranch(), { ...switched, id: "another-model" }), /different model/);
 	}
 	manager.appendCustomEntry(VIRTUAL_MODEL_STATE_ENTRY, { ...selection, state: "unknown" });
 	assert.throws(() => resolveCodexModel(pi, ctx, "replay"), /Cannot verify/);

@@ -54,6 +54,10 @@ export async function fetchMemoryQuota(token: string, signal: AbortSignal, reque
 	if (!limits || object(response)?.rate_limit_reached_type != null || limits.allowed !== true || limits.limit_reached !== false || !limits.primary_window) {
 		throw new Error("Codex allowance unavailable or exhausted");
 	}
+	return completeWindows(response, limits);
+}
+
+function completeWindows(response: unknown, limits: Record<string, unknown>): QuotaWindow[] {
 	const windows = parseCodexUsage(response);
 	if (windows.length !== (limits.secondary_window == null ? 1 : 2) || windows.some(w => !w.resetsAt || w.resetsAt * 1000 <= Date.now())) {
 		throw new Error("Incomplete or expired Codex quota");
@@ -61,11 +65,19 @@ export async function fetchMemoryQuota(token: string, signal: AbortSignal, reque
 	return windows;
 }
 
-/** Use the full allowance, checking the unrounded usage in every reported window. */
-export async function checkCodexAllowance(token: string, signal: AbortSignal, request: typeof fetch = fetch): Promise<void> {
-	const windows = await fetchMemoryQuota(token, signal, request);
-	const exhausted = windows.find(window => window.usedPercent >= 100);
-	if (exhausted) throw new Error(`${exhausted.label} allowance exhausted`);
+/** Only a fresh, full window proves exhaustion. A throttle or failed lookup does not. */
+export async function checkCodexAllowance(token: string, signal: AbortSignal, request: typeof fetch = fetch): Promise<"subscription" | "credits" | "empty"> {
+	const response = object(await requestCodexUsage(token, signal, request));
+	const limits = object(response?.rate_limit);
+	if (!limits?.primary_window) throw new Error("Missing Codex quota");
+	const windows = completeWindows(response, limits);
+	if (windows.some(window => window.usedPercent >= 100)) {
+		return object(response?.credits)?.has_credits === true ? "credits" : "empty";
+	}
+	if (response?.rate_limit_reached_type != null || limits.allowed !== true || limits.limit_reached !== false) {
+		throw new Error("Codex allowance unavailable");
+	}
+	return "subscription";
 }
 
 /** Poll off the input/render path, with one request at a time and disposal guards. */

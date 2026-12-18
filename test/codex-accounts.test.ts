@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
-import { createEventBus, ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { createEventBus, ModelRegistry, ModelRuntime, VIRTUAL_MODEL_STATE_ENTRY } from "@earendil-works/pi-coding-agent";
 import { accountPool, cloneProvider, VIRTUAL_SEARCH_FAILED, type VirtualSearchFailure } from "../packages/codex-accounts/codex-accounts.ts";
 
 const ACCOUNTS = ["openai-codex", "openai-codex-2"];
@@ -55,7 +55,15 @@ function setup(loggedIn = ACCOUNTS, options: { now?: () => number; requestUsage?
 	};
 	accountPool(pi, { requestUsage: options.requestUsage ?? (async () => usage()), now: options.now, accounts: ACCOUNTS, sourceProvider: "openai-codex", virtualProvider: "codex-auto", stateDir });
 	handlers.get("session_start")!({}, ctx);
-	const route = async (reason = "direct", state?: string) => (await routes.get("gpt-test")({ reason, state, model: { id: "gpt-test" } }, ctx)).model.provider;
+	const route = async (reason = "direct", state?: string) => {
+		const result = await routes.get("gpt-test")({ reason, state, model: virtual }, ctx);
+		if (reason !== "direct") {
+			ctx.sessionManager.getBranch = () => [{ type: "custom", customType: VIRTUAL_MODEL_STATE_ENTRY,
+				data: { provider: virtual.provider, modelId: virtual.id, state: result.state } }];
+			handlers.get("before_provider_request")!({}, ctx);
+		}
+		return result.model.provider;
+	};
 	const fail = (failure: Partial<VirtualSearchFailure>) => {
 		let select: Parameters<NonNullable<VirtualSearchFailure["retryWith"]>>[0] | undefined;
 		const event: VirtualSearchFailure = {
@@ -111,6 +119,22 @@ test("credits require verified exhaustion of every login and yield to renewed al
 	assert.equal(await pool.route("continuation", ACCOUNTS[0]), ACCOUNTS[1]);
 	pool.fail({ target: { provider: ACCOUNTS[1], id: "gpt-test", api: "openai-codex-responses" }, httpStatus: 429 });
 	await assert.rejects(pool.route(), /Refusing credits/);
+});
+
+test("a reset while checking the second login invalidates approval to use credits", async t => {
+	const start = Date.now();
+	let now = start;
+	let checks = 0;
+	const pool = setup(ACCOUNTS, { now: () => now, requestUsage: async () => {
+		checks++;
+		if (checks === 2) now = start + 3000;
+		return Response.json({ credits: { has_credits: true }, rate_limit: { allowed: true, limit_reached: false,
+			primary_window: { used_percent: checks > 2 ? 0 : 100, limit_window_seconds: 604800, reset_at: now / 1000 + 2 } } });
+	} });
+	t.after(pool.cleanup);
+	assert.equal(await pool.route("user"), ACCOUNTS[0]);
+	assert.equal(checks, 3);
+	assert.deepEqual(pool.notices, []);
 });
 
 test("search cannot retry on an unverified login or reuse a stale check", async t => {

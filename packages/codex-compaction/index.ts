@@ -3,8 +3,7 @@ import { VERSION, VIRTUAL_MODEL_STATE_ENTRY, type ExtensionAPI, type ExtensionCo
 import type { Model } from "@earendil-works/pi-ai";
 import { Text } from "@earendil-works/pi-tui";
 import { loadLegacyConfig } from "./config.ts";
-import { isCodexSelection, resolveCodexModel } from "./accounts.ts";
-import { checkCodexAllowance } from "../../src/extension/subscription.ts";
+import { isCodexSelection, resolveCodexModel, selectCompactionAccount } from "./accounts.ts";
 import {
 	buildCodexHeaders,
 	buildCompactionRequestBody,
@@ -153,6 +152,7 @@ export function registerCodexCompactionExtension(pi: ExtensionAPI, hostVersion =
 		model: Model<"openai-codex-responses">;
 		branch: SessionEntry[];
 		basePayload?: JsonObject;
+		validUntil: number;
 		signal?: AbortSignal;
 	}): Promise<{ details: NativeCompactionDetails; usage?: Awaited<ReturnType<typeof callRemoteCompaction>>["usage"] }> => {
 		const auth = await params.ctx.modelRegistry.getApiKeyAndHeaders(params.model);
@@ -220,22 +220,7 @@ export function registerCodexCompactionExtension(pi: ExtensionAPI, hostVersion =
 			}
 		}
 		const body = buildCompactionRequestBody({ basePayload: payload, model, input: requestInput, sessionId });
-		// Native checkpoints use a physical login directly, bypassing virtual routing.
-		if (ctx.model?.provider === "codex-auto") {
-			const signal = params.signal ?? new AbortController().signal;
-			const allowance = await checkCodexAllowance(auth.apiKey, signal);
-			if (allowance === "empty") throw new Error("Checkpoint account has no remaining Codex allowance or credits.");
-			if (allowance === "credits") {
-				const other = model.provider === "openai-codex" ? "openai-codex-2" : "openai-codex";
-				if (ctx.modelRegistry.getProviderAuthStatus(other).configured) {
-					const token = await ctx.modelRegistry.getApiKeyForProvider(other);
-					if (!token || await checkCodexAllowance(token, signal) === "subscription") {
-						throw new Error("Cannot use checkpoint credits while another subscription may have allowance.");
-					}
-				}
-				ctx.ui.notify("All Codex subscriptions exhausted. Using credits for compaction.", "warning");
-			}
-		}
+		if (Date.now() >= params.validUntil) throw new Error("Codex quota reset during serialization. Retry compaction.");
 		const remote = await callRemoteCompaction({
 			url: resolveCodexResponsesUrl(effectiveBaseUrl(params.model)),
 			headers: buildCodexHeaders({ apiKey: auth.apiKey, headers: auth.headers, sessionId }),
@@ -365,13 +350,14 @@ export function registerCodexCompactionExtension(pi: ExtensionAPI, hostVersion =
 		if (!isCodexSelection(ctx.model)) return undefined;
 
 		try {
-			const model = resolveCodexModel(pi, ctx, "compact");
+			const { model, validUntil } = await selectCompactionAccount(pi, ctx, event.signal);
 			const sessionId = ctx.sessionManager.getSessionId();
 			const branch = event.branchEntries as SessionEntry[];
 			const cached = payloadShapeBySession.get(sessionId);
 			const native = await withCompactionStatus(ctx, () => createNativeCheckpoint({
 				ctx,
 				model,
+				validUntil,
 				branch: event.reason === "overflow" && event.willRetry ? withoutOverflowResponse(branch) : branch,
 				basePayload: cached?.modelKey === modelKey(model) ? cached.payload : undefined,
 				signal: event.signal,

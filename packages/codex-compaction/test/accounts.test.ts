@@ -42,9 +42,10 @@ test("shared runtime keeps Codex compaction and replay on the requesting session
 	const accounts = ["openai-codex", "openai-codex-2"];
 	const authPath = join(root, "auth.json");
 	const token = (id: string) => `h.${Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: id } })).toString("base64url")}.s`;
+	let firstUsed = 5;
 	let secondUsed = 5;
 	const requestUsage: typeof fetch = async (_, init) => {
-		const used = new Headers(init?.headers).get("ChatGPT-Account-Id") === accounts[1] ? secondUsed : 5;
+		const used = new Headers(init?.headers).get("ChatGPT-Account-Id") === accounts[1] ? secondUsed : firstUsed;
 		return Response.json({ rate_limit: { allowed: true, limit_reached: false,
 			primary_window: { used_percent: used, limit_window_seconds: 604800, reset_at: Date.now() / 1000 + 3600 } } });
 	};
@@ -66,7 +67,7 @@ test("shared runtime keeps Codex compaction and replay on the requesting session
 	const openSession = async (provider: string) => {
 		const manager = SessionManager.inMemory(root);
 		manager.appendMessage({ ...assistant, provider });
-		const settings = SettingsManager.inMemory({ compaction: { enabled: false } });
+		const settings = SettingsManager.inMemory({ compaction: { enabled: false, keepRecentTokens: 1 } });
 		let pi!: ExtensionAPI;
 		let ctx!: ExtensionContext;
 		const loader = new DefaultResourceLoader({
@@ -165,6 +166,38 @@ test("shared runtime keeps Codex compaction and replay on the requesting session
 		retryWith: selector => { select = selector; } } satisfies VirtualSearchFailure);
 	assert.ok(select);
 	assert.equal(select(registry), undefined);
+	// Compaction also needs fresh selection; the last sampled login can be exhausted.
+	const remote: string[] = [];
+	t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
+		remote.push(String(init.body));
+		return new Response([
+			{ type: "response.output_item.done", item: { type: "compaction", encrypted_content: "fresh" } },
+			{ type: "response.completed" },
+		].map(event => `data: ${JSON.stringify(event)}\n\n`).join(""));
+	});
+	// Session B last sampled on account 1. Its search cooldown must not pin compaction there.
+	b.manager.appendCompaction("previous", null, 2, {
+		kind: NATIVE_COMPACTION_KIND, version: NATIVE_COMPACTION_VERSION, modelKey: modelKey(first),
+		replacementHistory: [{ type: "compaction", encrypted_content: "old-ciphertext" }],
+	}, true);
+	b.manager.appendMessage({ role: "user", content: "Before compaction. ".repeat(50), timestamp: 10 });
+	b.manager.appendMessage({ ...assistant, provider: first.provider });
+	b.manager.appendMessage({ role: "user", content: "Continue. ".repeat(50), timestamp: 11 });
+	firstUsed = 100;
+	const issueHome = process.env.AGENT_ISSUES_TEST_STATE_HOME;
+	process.env.AGENT_ISSUES_TEST_STATE_HOME = root;
+	t.after(() => {
+		if (issueHome === undefined) delete process.env.AGENT_ISSUES_TEST_STATE_HOME;
+		else process.env.AGENT_ISSUES_TEST_STATE_HOME = issueHome;
+	});
+	await assert.rejects(b.session.compact(), /Compaction cancelled/);
+	assert.equal(remote.length, 0);
+	secondUsed = 10;
+	await b.session.compact();
+	assert.equal(remote.length, 1);
+	assert.match(remote[0]!, /Account switch:/);
+	assert.doesNotMatch(remote[0]!, /old-ciphertext/);
+	assert.equal(resolveCodexModel(b.pi, b.ctx, "replay").provider, second.provider);
 	registry.unregisterVirtualModel(model.provider, model.id);
 	assert.throws(() => resolveCodexModel(b.pi, b.ctx, "replay"), /Cannot verify/);
 });

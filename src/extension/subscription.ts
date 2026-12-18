@@ -66,18 +66,19 @@ function completeWindows(response: unknown, limits: Record<string, unknown>): Qu
 }
 
 /** Only a fresh, full window proves exhaustion. A throttle or failed lookup does not. */
-export async function checkCodexAllowance(token: string, signal: AbortSignal, request: typeof fetch = fetch): Promise<"subscription" | "credits" | "empty"> {
+export async function checkCodexAllowance(token: string, signal: AbortSignal, request: typeof fetch = fetch): Promise<{ kind: "subscription" | "credits" | "empty"; validUntil: number }> {
 	const response = object(await requestCodexUsage(token, signal, request));
 	const limits = object(response?.rate_limit);
 	if (!limits?.primary_window) throw new Error("Missing Codex quota");
 	const windows = completeWindows(response, limits);
+	const validUntil = Math.min(...windows.map(window => window.resetsAt! * 1000));
 	if (windows.some(window => window.usedPercent >= 100)) {
-		return object(response?.credits)?.has_credits === true ? "credits" : "empty";
+		return { kind: object(response?.credits)?.has_credits === true ? "credits" : "empty", validUntil };
 	}
 	if (response?.rate_limit_reached_type != null || limits.allowed !== true || limits.limit_reached !== false) {
 		throw new Error("Codex allowance unavailable");
 	}
-	return "subscription";
+	return { kind: "subscription", validUntil };
 }
 
 /** Poll off the input/render path, with one request at a time and disposal guards. */

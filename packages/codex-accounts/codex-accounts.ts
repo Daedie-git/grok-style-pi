@@ -196,13 +196,73 @@ export function accountPool(pi: ExtensionAPI, options: AccountPoolOptions): (mod
 		return open.sort((a, b) => rank(a.id) - rank(b.id));
 	};
 
+	const select = async (registry: ExtensionContext["modelRegistry"], modelId: string, signal: AbortSignal,
+		prefer?: string, avoid?: string, direct = false) => {
+		// A reset during a slower sibling lookup invalidates the entire decision.
+		for (let attempt = 0; attempt < 2; attempt++) {
+			const open = ordered(registry, modelId, prefer, avoid);
+			const errors: string[] = [];
+			let model: Model<Api> | undefined;
+			let paid: Model<Api> | undefined;
+			let validUntil = Infinity;
+			const exhausted = new Set<string>();
+			for (const candidate of open) {
+				signal.throwIfAborted();
+				const approval = { until: 0 };
+				const provider = registry.getProvider(candidate.id);
+				if (provider) searchChecks.set(provider, approval);
+				try {
+					const allowance = await check(registry, candidate.id, signal);
+					validUntil = Math.min(validUntil, allowance.validUntil);
+					if (allowance.kind !== "subscription") {
+						exhausted.add(candidate.id);
+						if (allowance.kind === "credits") paid ??= candidate.model;
+						continue;
+					}
+					if (!usable(candidate.id, now())) continue;
+					model ??= candidate.model;
+					if (!direct) break;
+					// Search retries must select synchronously. Check the spare too.
+					approval.until = Math.min(now() + 30_000, allowance.validUntil);
+				} catch (error) {
+					signal.throwIfAborted();
+					errors.push(`${label(candidate.id)}: ${error instanceof Error ? error.message : String(error)}`);
+				}
+			}
+			signal.throwIfAborted();
+			if (!model && paid && !errors.length) {
+				// A cooldown or missing model does not prove a signed-in account is empty.
+				for (const id of options.accounts) {
+					if (exhausted.has(id) || !registry.getProviderAuthStatus(id).configured) continue;
+					const other = await check(registry, id, signal);
+					validUntil = Math.min(validUntil, other.validUntil);
+					if (other.kind === "subscription") throw new Error(`${label(id)} still has subscription allowance but is unavailable. Refusing credits.`);
+				}
+				signal.throwIfAborted();
+				model = paid;
+			}
+			if (validUntil <= now()) continue;
+			if (!model || !usable(model.provider, now())) {
+				const reason = errors.length ? errors.join("; ") : "No usable account has subscription allowance or credits.";
+				throw new Error(`No verified Codex allowance. ${reason} Check /codex-accounts.`);
+			}
+			return { model, credits: model === paid, validUntil };
+		}
+		throw new Error("Codex quota changed during account selection. Retry the request.");
+	};
+
+	const account = (state: unknown) => typeof state === "string" ? state :
+		state && typeof state === "object" && "credits" in state && typeof state.credits === "string" ? state.credits : undefined;
+
 	// The event bus is session-local but the registered router can belong to a sibling.
 	pi.events.on("codex-accounts:branch-compaction", (data) => {
 		const request = data as {
 			model: Model<Api>;
+			select?: typeof select;
 			resolve?: (ctx: Pick<ExtensionContext, "modelRegistry" | "sessionManager">, operation: "compact" | "replay") => Model<Api> | undefined;
 		};
 		if (request?.model?.provider !== options.virtualProvider) return;
+		request.select = select;
 		request.resolve = ({ modelRegistry, sessionManager }, operation) => {
 			const { provider, id } = request.model;
 			if (modelRegistry.find(provider, id)?.api !== "pi-virtual") return undefined;
@@ -214,8 +274,9 @@ export function accountPool(pi: ExtensionAPI, options: AccountPoolOptions): (mod
 				if (entry.type === "custom" && entry.customType === VIRTUAL_MODEL_STATE_ENTRY) {
 					const route = entry.data as VirtualModelStateData | undefined;
 					if (route?.provider !== provider || route.modelId !== id) continue;
-					if (typeof route.state !== "string" || !options.accounts.includes(route.state)) return undefined;
-					return modelRegistry.find(route.state, id);
+					const owner = account(route.state);
+					if (!owner || !options.accounts.includes(owner)) return undefined;
+					return modelRegistry.find(owner, id);
 				}
 				if (!previous && entry.type === "message" && entry.message.role === "assistant"
 					&& entry.message.stopReason !== "error" && entry.message.stopReason !== "aborted") previous = entry.message.provider;
@@ -236,56 +297,10 @@ export function accountPool(pi: ExtensionAPI, options: AccountPoolOptions): (mod
 			async route(request, ctx) {
 				const failed = request.failed?.model.provider;
 				const moved = request.failed?.message.errorMessage?.includes(SWITCH_MARK);
-				const previous = request.previous?.model.provider ?? (typeof request.state === "string" ? request.state : undefined);
-				const open = ordered(ctx.modelRegistry, request.model.id, failed ?? previous, moved ? failed : undefined);
-				const signal = request.signal ?? new AbortController().signal;
-				const direct = request.reason === "direct";
-				const errors: string[] = [];
-				let model: Model<Api> | undefined;
-				let paid: Model<Api> | undefined;
-				const exhausted = new Set<string>();
-				for (const candidate of open) {
-					signal.throwIfAborted();
-					// A later check supersedes this one even if it finishes first.
-					const approval = { until: 0 };
-					const provider = ctx.modelRegistry.getProvider(candidate.id);
-					if (provider) searchChecks.set(provider, approval);
-					try {
-						const allowance = await check(ctx.modelRegistry, candidate.id, signal);
-						if (allowance !== "subscription") {
-							exhausted.add(candidate.id);
-							if (allowance === "credits") paid ??= candidate.model;
-							continue;
-						}
-					} catch (error) {
-						signal.throwIfAborted();
-						errors.push(`${label(candidate.id)}: ${error instanceof Error ? error.message : String(error)}`);
-						continue;
-					}
-					signal.throwIfAborted();
-					if (!usable(candidate.id, now())) continue;
-					model ??= candidate.model;
-					if (!direct) break;
-					// Search retries must select synchronously. Check the spare too.
-					approval.until = now() + 30_000;
-				}
-				signal.throwIfAborted();
-				if (!model && paid && !errors.length) {
-					// A cooldown or missing model does not prove a signed-in account is empty.
-					for (const id of options.accounts) {
-						if (exhausted.has(id) || !ctx.modelRegistry.getProviderAuthStatus(id).configured) continue;
-						if (await check(ctx.modelRegistry, id, signal) === "subscription") {
-							throw new Error(`${label(id)} still has subscription allowance but is unavailable. Refusing credits.`);
-						}
-					}
-					signal.throwIfAborted();
-					model = paid;
-					if (usable(model.provider, now())) ctx.ui.notify(`All Codex subscriptions exhausted. Using credits on ${label(model.provider)}.`, "warning");
-				}
-				if (!model || !usable(model.provider, now())) {
-					throw new Error(`No verified Codex allowance. ${errors.join("; ")} Check /codex-accounts.`);
-				}
-				return { model, thinkingLevel: request.thinkingLevel, state: model.provider };
+				const previous = request.previous?.model.provider ?? account(request.state);
+				const { model, credits } = await select(ctx.modelRegistry, request.model.id, request.signal ?? new AbortController().signal,
+					failed ?? previous, moved ? failed : undefined, request.reason === "direct");
+				return { model, thinkingLevel: request.thinkingLevel, state: credits ? { credits: model.provider } : model.provider };
 			},
 		});
 	};
@@ -321,6 +336,21 @@ export function accountPool(pi: ExtensionAPI, options: AccountPoolOptions): (mod
 			const provider = next && registry.getProvider(next.id);
 			return provider && (searchChecks.get(provider)?.until ?? 0) > now() ? next?.model : undefined;
 		});
+	});
+
+	// Pi persists the route on the requesting branch, not necessarily the registering session.
+	pi.on("before_provider_request", (_event, ctx) => {
+		if (ctx.model?.provider !== options.virtualProvider) return;
+		const branch = ctx.sessionManager.getBranch();
+		for (let i = branch.length - 1; i >= 0; i--) {
+			const entry = branch[i]!;
+			if (entry.type !== "custom" || entry.customType !== VIRTUAL_MODEL_STATE_ENTRY) continue;
+			const route = entry.data as VirtualModelStateData | undefined;
+			if (route?.provider !== options.virtualProvider || route.modelId !== ctx.model.id) continue;
+			const id = account(route.state);
+			if (id && typeof route.state !== "string") ctx.ui.notify(`All Codex subscriptions exhausted. Using credits on ${label(id)}.`, "warning");
+			return;
+		}
 	});
 
 	pi.on("provider_stream_event", (event) => {
@@ -376,7 +406,7 @@ export function accountPool(pi: ExtensionAPI, options: AccountPoolOptions): (mod
 				if (loggedIn && until > t) state = `on cooldown until ~${new Date(until).toLocaleTimeString()}`;
 				else if (loggedIn) {
 					try {
-						const allowance = await check(ctx.modelRegistry, id, new AbortController().signal);
+						const { kind: allowance } = await check(ctx.modelRegistry, id, new AbortController().signal);
 						state = allowance === "subscription" ? "subscription available" : allowance === "credits" ? "subscription exhausted, credits available" : "exhausted";
 					} catch (error) {
 						state = error instanceof Error ? error.message : String(error);

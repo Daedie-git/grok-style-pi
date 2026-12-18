@@ -19,13 +19,15 @@
  * `/codex-accounts` shows the state; `/codex-accounts reset` clears it.
  */
 import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { VIRTUAL_MODEL_STATE_ENTRY, type ExtensionAPI, type ExtensionContext, type VirtualModelStateData } from "@earendil-works/pi-coding-agent";
 import type { Api, AssistantMessage, Model, Provider } from "@earendil-works/pi-ai";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import { checkCodexAllowance } from "../../src/extension/subscription.ts";
+import { herdrSubagentRoot } from "../herdr-runner/src/store.ts";
+import { inChildContext } from "../subagent-engine/src/child-context.ts";
 
 export interface AccountPoolOptions {
 	/** Provider ids, in preference order. Each one is one account. */
@@ -477,11 +479,15 @@ export default function (pi: ExtensionAPI) {
 		// Pi restores the recorded physical selection instead of the new default.
 		const current = ctx.model;
 		if (!current || (current.provider !== codex.id && current.provider !== account2.id)) return;
-		if (event.reason !== "reload" && !ctx.sessionManager.getBranch().some(entry => entry.type === "message")) return;
+		// A worker's explicit --model selects the model, not the billing account.
+		// Herdr reserves a session file before the pane starts, even on its first turn.
+		const file = ctx.sessionManager.getSessionFile();
+		const worker = inChildContext() || (file && dirname(resolve(file)) === resolve(herdrSubagentRoot(), "sessions"));
+		if (!worker && event.reason !== "reload" && !ctx.sessionManager.getBranch().some(entry => entry.type === "message")) return;
 		const auto = ctx.modelRegistry.find("codex-auto", current.id);
 		const thinking = pi.getThinkingLevel();
 		if (!auto || !await pi.setModel(auto)) throw new Error(`Cannot restore codex-auto/${current.id}`);
 		if (pi.getThinkingLevel() !== thinking) pi.setThinkingLevel(thinking);
-		ctx.ui.notify(`Restored ${current.id} with automatic Codex account selection.`, "info");
+		ctx.ui.notify(`Using ${current.id} with automatic Codex account selection.`, "info");
 	});
 }

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai/compat";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import {
@@ -10,31 +10,46 @@ import {
 	VIRTUAL_MODEL_STATE_ENTRY, type ExtensionAPI, type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import installAccounts, { accountPool, cloneProvider, VIRTUAL_SEARCH_FAILED, type VirtualSearchFailure } from "../../codex-accounts/codex-accounts.ts";
+import { herdrSubagentRoot } from "../../herdr-runner/src/store.ts";
+import { runInChildScope } from "../../subagent-engine/src/child-context.ts";
 import { isCodexSelection, resolveCodexModel } from "../accounts.ts";
 import { registerCodexCompactionExtension } from "../index.ts";
 import { modelKey, NATIVE_COMPACTION_KIND, NATIVE_COMPACTION_VERSION, usableNativeCheckpoint } from "../native-compaction.ts";
 
-test("Pi restores a physical Codex conversation on auto without changing the model or effort", async t => {
+async function checkSelection(t: TestContext, kind: "resume" | "pane" | "in-process" | "top-level") {
 	const root = mkdtempSync(join(tmpdir(), "codex-restore-"));
 	t.after(() => rmSync(root, { force: true, recursive: true }));
 	const runtime = await ModelRuntime.create({ authPath: join(root, "auth.json"), modelsPath: null,
 		modelsStorePath: join(root, "models"), refreshOnCreate: false });
-	const model = new ModelRegistry(runtime).getAll().find(m => m.provider === "openai-codex" && m.reasoning)!;
+	const first = new ModelRegistry(runtime).getAll().find(m => m.provider === "openai-codex" && m.reasoning)!;
+	const model = kind === "in-process" ? { ...first, provider: "openai-codex-2" } : first;
 	const settings = SettingsManager.inMemory({ defaultThinkingLevel: "medium" });
 	const loader = new DefaultResourceLoader({ cwd: root, agentDir: root, settingsManager: settings, noExtensions: true,
 		noSkills: true, noThemes: true, noPromptTemplates: true, noContextFiles: true, extensionFactories: [installAccounts] });
 	await loader.reload();
-	const manager = SessionManager.inMemory(root);
+	const previousState = process.env.XDG_STATE_HOME;
+	process.env.XDG_STATE_HOME = root;
+	t.after(() => {
+		if (previousState === undefined) delete process.env.XDG_STATE_HOME;
+		else process.env.XDG_STATE_HOME = previousState;
+	});
+	const manager = kind === "pane" ? SessionManager.create(root, join(herdrSubagentRoot(), "sessions")) : SessionManager.inMemory(root);
 	manager.appendModelChange(model.provider, model.id);
-	manager.appendMessage({ role: "user", content: "previous turn", timestamp: 1 });
+	if (kind === "resume") manager.appendMessage({ role: "user", content: "previous turn", timestamp: 1 });
 	const { session } = await createAgentSession({ cwd: root, agentDir: root, modelRuntime: runtime, model, thinkingLevel: "high",
 		settingsManager: settings, sessionManager: manager, resourceLoader: loader });
 	t.after(() => session.dispose());
-	await session.bindExtensions({ mode: "json" });
-	assert.equal(session.model?.provider, "codex-auto");
+	const bind = () => session.bindExtensions({ mode: "json" });
+	if (kind === "in-process") await runInChildScope({ agentId: "explicit-pin", depth: 1 }, bind);
+	else await bind();
+	assert.equal(session.model?.provider, kind === "top-level" ? model.provider : "codex-auto");
 	assert.equal(session.model?.id, model.id);
 	assert.equal(session.thinkingLevel, "high");
-});
+}
+
+for (const kind of ["resume", "pane", "in-process", "top-level"] as const) {
+	test(`Pi Codex selection for ${kind} preserves the model and effort`, t => checkSelection(t, kind));
+}
 
 test("shared runtime keeps Codex compaction and replay on the requesting session's account", async t => {
 	const root = mkdtempSync(join(tmpdir(), "codex-checkpoint-"));

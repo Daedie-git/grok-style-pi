@@ -298,9 +298,12 @@ export function accountPool(pi: ExtensionAPI, options: AccountPoolOptions): (mod
 				const failed = request.failed?.model.provider;
 				const moved = request.failed?.message.errorMessage?.includes(SWITCH_MARK);
 				const previous = request.previous?.model.provider ?? account(request.state);
-				const { model, credits } = await select(ctx.modelRegistry, request.model.id, request.signal ?? new AbortController().signal,
+				const { model, credits, validUntil } = await select(ctx.modelRegistry, request.model.id, request.signal ?? new AbortController().signal,
 					failed ?? previous, moved ? failed : undefined, request.reason === "direct");
-				return { model, thinkingLevel: request.thinkingLevel, state: credits ? { credits: model.provider } : model.provider };
+				const prior = request.state;
+				const unchanged = prior && typeof prior === "object" && "validUntil" in prior && prior.validUntil === validUntil && account(prior) === model.provider;
+				const state = !credits ? model.provider : unchanged ? prior : { credits: model.provider, validUntil };
+				return { model, thinkingLevel: request.thinkingLevel, state };
 			},
 		});
 	};
@@ -339,6 +342,7 @@ export function accountPool(pi: ExtensionAPI, options: AccountPoolOptions): (mod
 	});
 
 	// Pi persists the route on the requesting branch, not necessarily the registering session.
+	let warnedCredits: string | undefined;
 	pi.on("before_provider_request", (_event, ctx) => {
 		if (ctx.model?.provider !== options.virtualProvider) return;
 		const branch = ctx.sessionManager.getBranch();
@@ -348,7 +352,18 @@ export function accountPool(pi: ExtensionAPI, options: AccountPoolOptions): (mod
 			const route = entry.data as VirtualModelStateData | undefined;
 			if (route?.provider !== options.virtualProvider || route.modelId !== ctx.model.id) continue;
 			const id = account(route.state);
-			if (id && typeof route.state !== "string") ctx.ui.notify(`All Codex subscriptions exhausted. Using credits on ${label(id)}.`, "warning");
+			if (!id || typeof route.state === "string") {
+				warnedCredits = undefined;
+				return;
+			}
+			const expiry = (route.state as { validUntil?: number }).validUntil;
+			if (!expiry || expiry <= now()) {
+				ctx.abort();
+				ctx.ui.notify("Codex quota reset before dispatch. Retry to use the renewed subscription.", "warning");
+				return;
+			}
+			if (warnedCredits !== id) ctx.ui.notify(`All Codex subscriptions exhausted. Using credits on ${label(id)}.`, "warning");
+			warnedCredits = id;
 			return;
 		}
 	});

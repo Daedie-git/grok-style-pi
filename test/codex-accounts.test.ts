@@ -42,6 +42,7 @@ function setup(loggedIn = ACCOUNTS, options: { now?: () => number; requestUsage?
 	const notices: string[] = [];
 	const ctx: any = {
 		model: virtual,
+		abort: () => { notices.push("aborted"); },
 		ui: { notify: (message: string) => notices.push(message) },
 		sessionManager: { getSessionId: () => "session" },
 		modelRegistry: {
@@ -55,11 +56,12 @@ function setup(loggedIn = ACCOUNTS, options: { now?: () => number; requestUsage?
 	};
 	accountPool(pi, { requestUsage: options.requestUsage ?? (async () => usage()), now: options.now, accounts: ACCOUNTS, sourceProvider: "openai-codex", virtualProvider: "codex-auto", stateDir });
 	handlers.get("session_start")!({}, ctx);
-	const route = async (reason = "direct", state?: string) => {
+	const route = async (reason = "direct", state?: string, beforeDispatch?: () => void) => {
 		const result = await routes.get("gpt-test")({ reason, state, model: virtual }, ctx);
 		if (reason !== "direct") {
 			ctx.sessionManager.getBranch = () => [{ type: "custom", customType: VIRTUAL_MODEL_STATE_ENTRY,
 				data: { provider: virtual.provider, modelId: virtual.id, state: result.state } }];
+			beforeDispatch?.();
 			handlers.get("before_provider_request")!({}, ctx);
 		}
 		return result.model.provider;
@@ -135,6 +137,15 @@ test("a reset while checking the second login invalidates approval to use credit
 	assert.equal(await pool.route("user"), ACCOUNTS[0]);
 	assert.equal(checks, 3);
 	assert.deepEqual(pool.notices, []);
+});
+
+test("a paid route cannot dispatch after its allowance evidence expires", async t => {
+	let now = Date.now();
+	const pool = setup(ACCOUNTS, { now: () => now, requestUsage: async () => usage(100, 0, true) });
+	t.after(pool.cleanup);
+	await pool.route("user", undefined, () => { now += 3_700_000; });
+	assert.equal(pool.notices[0], "aborted");
+	assert.match(pool.notices[1], /quota reset/);
 });
 
 test("search cannot retry on an unverified login or reuse a stale check", async t => {

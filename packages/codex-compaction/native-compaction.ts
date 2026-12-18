@@ -412,18 +412,47 @@ export function spliceCheckpointHistory(input: unknown, marker: string, history:
 	return [...items.slice(0, index), ...history.map(cloneItem), ...items.slice(index + 1)];
 }
 
-/** The latest native checkpoint on the branch, or undefined; throws if it cannot be replayed for this model. */
-export function usableNativeCheckpoint(branch: SessionEntry[], model: Model<any>): NativeCheckpoint | undefined {
+/** Keep the saved user items (including pending reports) in place. Never hand
+ * an encrypted summary to another login. Pi's projection applies context edits
+ * and limits the visible replies to the window preceding this checkpoint. */
+function accountHandoff(branch: SessionEntry[], checkpoint: NativeCheckpoint): ResponseItem[] {
+	const messages = buildSessionContext(branch.slice(0, checkpoint.entryIndex)).messages;
+	const replies: string[] = [];
+	let remaining = 16_000;
+	for (let i = messages.length - 1; i >= 0 && remaining > 0; i--) {
+		const message = messages[i]!;
+		if (message.role !== "assistant" || message.stopReason === "error" || message.stopReason === "aborted") continue;
+		const text = message.content.flatMap(block => block.type === "text" ? [block.text] : []).join("\n");
+		if (!text.trim()) continue;
+		replies.unshift(text.slice(-remaining));
+		remaining -= text.length + 2;
+	}
+	const text = ["Account switch: the encrypted summary is unavailable. These are excerpts of my recent replies before compaction; verify older tool results if needed.", ...replies].join("\n\n");
+	return checkpoint.details.replacementHistory.map(item => {
+		if (item.type === "compaction") return {
+			type: "message", role: "assistant", id: `msg_${shortHash(checkpoint.entryId)}`,
+			content: [{ type: "output_text", text, annotations: [] }],
+		};
+		if (item.role !== "user" || !hasUserContent(item)) throw new Error("Unexpected native checkpoint item in account handoff.");
+		return item;
+	});
+}
+
+/** Separate wire history from the original checkpoint used to track pending notices. */
+export function usableNativeCheckpoint(branch: SessionEntry[], model: Model<any>): (NativeCheckpoint & { replayHistory: ResponseItem[] }) | undefined {
 	const checkpoint = findNativeCheckpoint(branch);
 	if (checkpoint.status === "none") return undefined;
 	if (checkpoint.status === "invalid") {
 		throw new Error("The latest OpenAI Codex native compaction checkpoint is malformed.");
 	}
-	if (checkpoint.checkpoint.details.modelKey !== modelKey(model)) {
+	const saved = checkpoint.checkpoint;
+	assertCheckpointNotInvalidated(branch, saved);
+	if (saved.details.modelKey === modelKey(model)) return { ...saved, replayHistory: saved.details.replacementHistory };
+	const other = model.provider === "openai-codex" ? "openai-codex-2" : "openai-codex";
+	if (!isOpenAICodexModel(model) || saved.details.modelKey !== modelKey({ ...model, provider: other })) {
 		throw new Error("The latest OpenAI Codex native compaction checkpoint belongs to a different model.");
 	}
-	assertCheckpointNotInvalidated(branch, checkpoint.checkpoint);
-	return checkpoint.checkpoint;
+	return { ...saved, replayHistory: accountHandoff(branch, saved) };
 }
 
 export function withoutOverflowResponse(branch: SessionEntry[]): SessionEntry[] {
@@ -484,7 +513,7 @@ export async function serializeCodexBranch(params: {
 		throw new Error(result.errorMessage || "Pi did not serialize a Codex compaction payload.");
 	}
 	const input = checkpoint
-		? spliceCheckpointHistory(payload.input, marker, checkpoint.details.replacementHistory)
+		? spliceCheckpointHistory(payload.input, marker, checkpoint.replayHistory)
 		: payload.input;
 	// The engine can move agent listings for sampling. Notice provenance, however,
 	// is positional in the saved branch. Encode that order only when it differs.
@@ -505,7 +534,7 @@ export function effectiveInputForBranch(params: {
 	if (checkpoint) {
 		const tail = branch.slice(checkpoint.entryIndex + 1);
 		return [
-			...checkpoint.details.replacementHistory.map(cloneItem),
+			...checkpoint.replayHistory.map(cloneItem),
 			...entriesToResponseItems(params.model, tail, params.tools),
 		];
 	}
@@ -731,6 +760,7 @@ export function buildReplacementHistory(
 	preCompactionInput: ResponseItem[],
 	compactionItem: ResponseItem,
 	branch: SessionEntry[],
+	replayHistory?: ResponseItem[],
 ): Pick<NativeCompactionDetails, "replacementHistory" | "pendingNoticeIndexes"> {
 	if (compactionItem.type !== "compaction" || typeof compactionItem.encrypted_content !== "string") {
 		throw new Error("OpenAI Codex did not return a valid compaction item.");
@@ -739,9 +769,9 @@ export function buildReplacementHistory(
 	const checkpoint = lookup.status === "valid" ? lookup.checkpoint : undefined;
 	const { users, sampledThrough } = projectedUsers(checkpoint ? branch.slice(checkpoint.entryIndex + 1) : branch);
 	// Pi can put developer instructions and tool declarations before the checkpoint.
-	const history = checkpoint?.details.replacementHistory ?? [];
-	const summary = history.findIndex(item => item.type === "compaction");
-	const start = checkpoint ? preCompactionInput.findIndex(item => item.type === "compaction") - summary : 0;
+	const history = replayHistory ?? checkpoint?.details.replacementHistory ?? [];
+	const summary = checkpoint?.details.replacementHistory.findIndex(item => item.type === "compaction") ?? -1;
+	const start = checkpoint ? preCompactionInput.findIndex(item => isDeepStrictEqual(item, history[summary])) - summary : 0;
 	const end = start + history.length - 1;
 	if (checkpoint && (start < 0 || !isDeepStrictEqual(preCompactionInput.slice(start, end + 1), history))) {
 		throw new Error("Could not locate prior native checkpoint in Codex input.");

@@ -6,6 +6,23 @@ export function isCodexSelection(model: ExtensionContext["model"]): boolean {
 	return isOpenAICodexModel(model) || (model?.provider === "codex-auto" && model.api === "pi-virtual");
 }
 
+/** A compaction is a new request. The last route is a preference, not permission to spend. */
+export async function selectCompactionAccount(pi: Pick<ExtensionAPI, "events">, ctx: ExtensionContext, signal: AbortSignal) {
+	const preferred = resolveCodexModel(pi, ctx, "compact");
+	if (ctx.model?.provider !== "codex-auto") return { model: preferred, validUntil: Infinity };
+	const request: {
+		model: Model<Api>;
+		select?: (registry: ExtensionContext["modelRegistry"], id: string, signal: AbortSignal, prefer: string) =>
+			Promise<{ model: Model<Api>; credits: boolean; validUntil: number }>;
+	} = { model: ctx.model };
+	pi.events.emit("codex-accounts:branch-compaction", request);
+	if (!request.select) throw new Error("Update codex-accounts.ts and reload Pi before automatic compaction.");
+	const { model, credits, validUntil } = await request.select(ctx.modelRegistry, preferred.id, signal, preferred.provider);
+	if (!isOpenAICodexModel(model) || model.id !== preferred.id) throw new Error("Invalid Codex compaction route.");
+	if (credits) ctx.ui.notify(`All Codex subscriptions exhausted. Using credits on ${model.provider} for compaction.`, "warning");
+	return { model, validUntil };
+}
+
 /** Resolve credentials and checkpoint keys against the physical provider, never the virtual selection. */
 export function resolveCodexModel(
 	pi: Pick<ExtensionAPI, "events">,

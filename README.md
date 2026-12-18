@@ -46,7 +46,7 @@ This repository also contains the [Herdr App mods and layout](packages/herdr-app
 
 ## Codex native compaction
 
-The [standalone Codex compaction extension](packages/codex-compaction/README.md) uses OpenAI's native checkpoints for `openai-codex`, `openai-codex-2` and `codex-auto` with the matching account router. A checkpoint stays bound to its physical provider and model. Install it separately and remove the upstream extension before loading this fork; neither Grok entrypoint loads it automatically.
+The [standalone Codex compaction extension](packages/codex-compaction/README.md) uses OpenAI's native checkpoints for `openai-codex`, `openai-codex-2` and `codex-auto` with the matching account router. A checkpoint stays bound to its physical provider and model. When the login changes for the same model, Pi continues with retained messages and recent visible replies instead of sending the encrypted checkpoint to another account. Install it separately and remove the upstream extension before loading this fork; neither Grok entrypoint loads it automatically.
 
 ## Agent issue log
 
@@ -242,6 +242,8 @@ With `integrations/subagents.ts`, configure each agent's defaults under `subagen
 `model` accepts `inherit`, a model alias such as `sonnet`, or `provider/model-id`. `effort` accepts `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`; the selected model may clamp unsupported levels. Either field is optional; remove it to restore the agent definition's default. Custom agent types can use the same mapping. Invalid entries report a configuration error instead of silently ignoring misspelled fields.
 
 Run `/reload` after editing. New launches use the changed defaults; existing agent conversations retain their model and effort. These preferences override agent-definition defaults, while explicit launch parameters still win. `PI_SUBAGENT_MODEL_FORCE` and `PI_SUBAGENT_EFFORT` retain their forced-override behavior for in-process agents and local Pi panes. Conversation forks always inherit the parent's model and effort. Remote Pi panes receive an explicitly launched or configured model name; without one, they use the remote Pi default. The standalone Herdr extension does not read these Grok settings.
+
+When the [Codex account extension](packages/codex-accounts/README.md) is installed on the worker machine, Pi subagents use `codex-auto` even if their launch specifies `openai-codex` or `openai-codex-2`. The requested model ID and effort stay the same. This applies to Herdr panes and in-process workers, including forks.
 
 `claudeModels` in the same file lists the Claude models subagents may run, default `["claude-opus-5-5", "claude-sonnet-5-5"]`. `opus` or `sonnet` names the first listed model of that family, and spellings such as `opus-5.5` or `Claude Opus 5.5` name `claude-opus-5-5`; Claude Code panes without a model run the first entry. Other Claude models are refused. Update the list when new models land, then `/reload`.
 

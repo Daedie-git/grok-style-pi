@@ -9,7 +9,7 @@ import {
 	createAgentSession, createEventBus, DefaultResourceLoader, ModelRegistry, ModelRuntime, SessionManager, SettingsManager,
 	VIRTUAL_MODEL_STATE_ENTRY, type ExtensionAPI, type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { accountPool, cloneProvider } from "../../codex-accounts/codex-accounts.ts";
+import { accountPool, cloneProvider, VIRTUAL_SEARCH_FAILED, type VirtualSearchFailure } from "../../codex-accounts/codex-accounts.ts";
 import { isCodexSelection, resolveCodexModel } from "../accounts.ts";
 import { registerCodexCompactionExtension } from "../index.ts";
 import { modelKey, NATIVE_COMPACTION_KIND, NATIVE_COMPACTION_VERSION, usableNativeCheckpoint } from "../native-compaction.ts";
@@ -20,8 +20,12 @@ test("shared runtime keeps Codex compaction and replay on the requesting session
 	const accounts = ["openai-codex", "openai-codex-2"];
 	const authPath = join(root, "auth.json");
 	const token = (id: string) => `h.${Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: id } })).toString("base64url")}.s`;
-	const requestUsage = async () => Response.json({ rate_limit: { allowed: true, limit_reached: false,
-		primary_window: { used_percent: 5, limit_window_seconds: 604800, reset_at: Date.now() / 1000 + 3600 } } });
+	let secondUsed = 5;
+	const requestUsage: typeof fetch = async (_, init) => {
+		const used = new Headers(init?.headers).get("ChatGPT-Account-Id") === accounts[1] ? secondUsed : 5;
+		return Response.json({ rate_limit: { allowed: true, limit_reached: false,
+			primary_window: { used_percent: used, limit_window_seconds: 604800, reset_at: Date.now() / 1000 + 3600 } } });
+	};
 	writeFileSync(authPath, JSON.stringify(Object.fromEntries(accounts.map(id => [id, {
 		type: "oauth", access: token(id), refresh: "unused", expires: Date.now() + 3600000, accountId: id,
 	}]))));
@@ -126,6 +130,16 @@ test("shared runtime keeps Codex compaction and replay on the requesting session
 	}
 	manager.appendCustomEntry(VIRTUAL_MODEL_STATE_ENTRY, { ...selection, state: "unknown" });
 	assert.throws(() => resolveCodexModel(pi, ctx, "replay"), /Cannot verify/);
+	// The newest sibling owns routing, but search failures reach the original session's bus.
+	await runtime.resolveModel(model, [], { reason: "direct", thinkingLevel: "off" });
+	await openSession(first.provider);
+	secondUsed = 100;
+	await runtime.resolveModel(model, [], { reason: "direct", thinkingLevel: "off" });
+	let select: Parameters<NonNullable<VirtualSearchFailure["retryWith"]>>[0] | undefined;
+	b.pi.events.emit(VIRTUAL_SEARCH_FAILED, { model, target: first, httpStatus: 429,
+		retryWith: selector => { select = selector; } } satisfies VirtualSearchFailure);
+	assert.ok(select);
+	assert.equal(select(registry), undefined);
 	registry.unregisterVirtualModel(model.provider, model.id);
 	assert.throws(() => resolveCodexModel(b.pi, b.ctx, "replay"), /Cannot verify/);
 });

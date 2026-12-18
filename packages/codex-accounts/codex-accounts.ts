@@ -52,7 +52,7 @@ const THROTTLE_COOLDOWN_MS = 2 * 60_000;
 
 /** pi-web-search's report of a failed virtual-model search, on `pi.events`. */
 export const VIRTUAL_SEARCH_FAILED = "web_search:virtual_failed";
-type AccountRegistry = Pick<ExtensionContext["modelRegistry"], "find" | "hasConfiguredAuth">;
+type AccountRegistry = Pick<ExtensionContext["modelRegistry"], "find" | "hasConfiguredAuth" | "getProvider">;
 
 export interface VirtualSearchFailure {
 	model: { provider: string; id: string };
@@ -152,6 +152,11 @@ class LimitStore {
 	}
 }
 
+// The runtime's providers are shared by sibling registries, even when the
+// router and search event listener belong to different sessions. Never share
+// approvals by provider name alone.
+const searchChecks = new WeakMap<Provider, { until: number }>();
+
 /** Registers the router, failover and command; returns a function that syncs the virtual models. */
 export function accountPool(pi: ExtensionAPI, options: AccountPoolOptions): (models: readonly Model<Api>[]) => void {
 	const now = options.now ?? Date.now;
@@ -173,8 +178,6 @@ export function accountPool(pi: ExtensionAPI, options: AccountPoolOptions): (mod
 	const alternative = (registry: AccountRegistry, modelId: string, failed: string, t: number) =>
 		candidates(registry, modelId).find((c) => c.id !== failed && usable(c.id, t));
 
-	// Search retries must select synchronously. Check the spare during direct routing too.
-	const searchReadyUntil = new Map<string, number>();
 	const check = async (registry: ExtensionContext["modelRegistry"], id: string, signal: AbortSignal) => {
 		const token = await registry.getApiKeyForProvider(id);
 		if (!token) throw new Error("login required");
@@ -241,7 +244,10 @@ export function accountPool(pi: ExtensionAPI, options: AccountPoolOptions): (mod
 				let model: Model<Api> | undefined;
 				for (const candidate of open) {
 					signal.throwIfAborted();
-					searchReadyUntil.delete(candidate.id);
+					// A later check supersedes this one even if it finishes first.
+					const approval = { until: 0 };
+					const provider = ctx.modelRegistry.getProvider(candidate.id);
+					if (provider) searchChecks.set(provider, approval);
 					try {
 						await check(ctx.modelRegistry, candidate.id, signal);
 					} catch (error) {
@@ -253,7 +259,8 @@ export function accountPool(pi: ExtensionAPI, options: AccountPoolOptions): (mod
 					if (!usable(candidate.id, now())) continue;
 					model ??= candidate.model;
 					if (!direct) break;
-					searchReadyUntil.set(candidate.id, now() + 30_000);
+					// Search retries must select synchronously. Check the spare too.
+					approval.until = now() + 30_000;
 				}
 				if (!model || !usable(model.provider, now())) {
 					throw new Error(`No verified Codex allowance. ${errors.join("; ")} Check /codex-accounts.`);
@@ -291,7 +298,8 @@ export function accountPool(pi: ExtensionAPI, options: AccountPoolOptions): (mod
 		// The search invokes this selector after all listeners return and only when it can retry.
 		failure.retryWith?.((registry) => {
 			const next = alternative(registry, failure.model.id, failed, now());
-			return next && (searchReadyUntil.get(next.id) ?? 0) > now() ? next.model : undefined;
+			const provider = next && registry.getProvider(next.id);
+			return provider && (searchChecks.get(provider)?.until ?? 0) > now() ? next?.model : undefined;
 		});
 	});
 

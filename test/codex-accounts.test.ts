@@ -42,6 +42,7 @@ function setup(loggedIn = ACCOUNTS, options: { now?: () => number; requestUsage?
 		sessionManager: { getSessionId: () => "session" },
 		modelRegistry: {
 			getAll: () => models,
+			getProvider: (id: string) => models.find(model => model.provider === id),
 			getApiKeyForProvider: async (id: string) => token(id),
 			find: (provider: string, id: string) => models.find((m) => m.provider === provider && m.id === id),
 			hasConfiguredAuth: (model: { provider: string }) => loggedIn.includes(model.provider),

@@ -11,7 +11,7 @@ import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager
 
 import { installCodexMode } from "../../../src/extension/codex-mode.ts";
 
-async function compactionSession(t: TestContext, withModes = false) {
+async function compactionSession(t: TestContext, withModes = false, auto = false) {
 	const root = mkdtempSync(join(tmpdir(), "codex-compaction-issues-"));
 	for (const key of ["AGENT_ISSUES_TEST_STATE_HOME", "XDG_STATE_HOME", "LOCALAPPDATA"]) {
 		const previous = process.env[key];
@@ -27,7 +27,12 @@ async function compactionSession(t: TestContext, withModes = false) {
 	const loader = new DefaultResourceLoader({
 		cwd: root, agentDir, settingsManager: settings, noExtensions: true, noSkills: true, noThemes: true, noPromptTemplates: true, noContextFiles: true,
 		additionalExtensionPaths: [fileURLToPath(new URL("../index.ts", import.meta.url))],
-		extensionFactories: withModes ? [pi => { installCodexMode(pi, false); }] : [],
+		extensionFactories: [pi => {
+			if (withModes) installCodexMode(pi, false);
+			if (auto) pi.events.on("codex-accounts:branch-compaction", data => {
+				(data as { resolve: () => typeof model }).resolve = () => model;
+			});
+		}],
 	});
 	await loader.reload();
 	const manager = SessionManager.inMemory(root);
@@ -56,11 +61,26 @@ async function compactionSession(t: TestContext, withModes = false) {
 	manager.appendMessage(assistant);
 	manager.appendMessage({ role: "toolResult", toolName: "label", toolCallId: "call_test|ctc_test", content: [{ type: "text", text: "done" }], isError: false, timestamp: 6 });
 	manager.appendMessage({ role: "user", content: "Continue. ".repeat(50), timestamp: 7 });
-	const { session } = await createAgentSession({ cwd: root, agentDir, modelRuntime: runtime, model, thinkingLevel: "high", settingsManager: settings, sessionManager: manager, resourceLoader: loader });
+	if (auto) runtime.registerVirtualModel({ provider: "codex-auto", id: model.id, name: "Auto", thinkingLevels: ["high"],
+		route: () => ({ model, thinkingLevel: "high" }) });
+	const selected = auto ? runtime.getModel("codex-auto", model.id)! : model;
+	const { session } = await createAgentSession({ cwd: root, agentDir, modelRuntime: runtime, model: selected, thinkingLevel: "high", settingsManager: settings, sessionManager: manager, resourceLoader: loader });
 	t.after(() => session.dispose());
 	await session.bindExtensions({ mode: "json" });
 	return { session, manager, runtime, root, assistant };
 }
+
+test("auto compaction checks its pinned login and cancels before a paid checkpoint", async t => {
+	const { session } = await compactionSession(t, false, true);
+	const requests: string[] = [];
+	t.mock.method(globalThis, "fetch", async (url: unknown) => {
+		requests.push(String(url));
+		return Response.json({ rate_limit: { allowed: true, limit_reached: false,
+			primary_window: { used_percent: 100, limit_window_seconds: 604800, reset_at: Date.now() / 1000 + 3600 } } });
+	});
+	await assert.rejects(session.compact(), /Compaction cancelled/);
+	assert.deepEqual(requests, ["https://chatgpt.com/backend-api/wham/usage"]);
+});
 
 test("Pi encodes system updates, grammar calls and effort changes for native and repeated compaction", async t => {
 	const { session, manager } = await compactionSession(t);

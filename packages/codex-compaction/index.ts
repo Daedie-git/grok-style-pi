@@ -3,7 +3,7 @@ import { VERSION, VIRTUAL_MODEL_STATE_ENTRY, type ExtensionAPI, type ExtensionCo
 import type { Model } from "@earendil-works/pi-ai";
 import { Text } from "@earendil-works/pi-tui";
 import { loadLegacyConfig } from "./config.ts";
-import { isCodexSelection, resolveCodexModel } from "./accounts.ts";
+import { isCodexSelection, resolveCodexModel, selectCompactionAccount } from "./accounts.ts";
 import {
 	buildCodexHeaders,
 	buildCompactionRequestBody,
@@ -152,6 +152,7 @@ export function registerCodexCompactionExtension(pi: ExtensionAPI, hostVersion =
 		model: Model<"openai-codex-responses">;
 		branch: SessionEntry[];
 		basePayload?: JsonObject;
+		validUntil: number;
 		signal?: AbortSignal;
 	}): Promise<{ details: NativeCompactionDetails; usage?: Awaited<ReturnType<typeof callRemoteCompaction>>["usage"] }> => {
 		const auth = await params.ctx.modelRegistry.getApiKeyAndHeaders(params.model);
@@ -201,7 +202,7 @@ export function registerCodexCompactionExtension(pi: ExtensionAPI, hostVersion =
 		let result = replay(input);
 		if (!result && marker && checkpoint && Array.isArray(payload.input)) {
 			result = replay(payload.input);
-			if (result) result.input = spliceCheckpointHistory(result.input, marker, checkpoint.details.replacementHistory);
+			if (result) result.input = spliceCheckpointHistory(result.input, marker, checkpoint.replayHistory);
 		}
 		let requestInput = recall ? [recall, ...input] : [...input];
 		if (result) {
@@ -219,6 +220,7 @@ export function registerCodexCompactionExtension(pi: ExtensionAPI, hostVersion =
 			}
 		}
 		const body = buildCompactionRequestBody({ basePayload: payload, model, input: requestInput, sessionId });
+		if (Date.now() >= params.validUntil) throw new Error("Codex quota reset during serialization. Retry compaction.");
 		const remote = await callRemoteCompaction({
 			url: resolveCodexResponsesUrl(effectiveBaseUrl(params.model)),
 			headers: buildCodexHeaders({ apiKey: auth.apiKey, headers: auth.headers, sessionId }),
@@ -231,13 +233,15 @@ export function registerCodexCompactionExtension(pi: ExtensionAPI, hostVersion =
 				kind: NATIVE_COMPACTION_KIND,
 				version: NATIVE_COMPACTION_VERSION,
 				modelKey: modelKey(params.model),
-				...buildReplacementHistory(retention ?? input, remote.compactionItem, branch),
+				...buildReplacementHistory(retention ?? input, remote.compactionItem, branch, checkpoint?.replayHistory),
 			},
 			usage: remote.usage,
 		};
 	};
 
+	let announcedHandoff: string | undefined;
 	pi.on("session_start", () => {
+		announcedHandoff = undefined;
 		payloadShapeBySession.clear();
 		legacyCompaction = undefined;
 		pendingCheckpoint = undefined;
@@ -312,13 +316,17 @@ export function registerCodexCompactionExtension(pi: ExtensionAPI, hostVersion =
 			}
 			const checkpoint = usableNativeCheckpoint(branch, model);
 			if (!checkpoint) return undefined;
+			if (checkpoint.details.modelKey !== modelKey(model) && announcedHandoff !== checkpoint.entryId) {
+				ctx.ui.notify("Codex account switched. Using retained messages and recent replies instead of the previous login’s encrypted summary.", "info");
+				announcedHandoff = checkpoint.entryId;
+			}
 			let input;
 			if (hasFullContextHook) {
 				const pending = pendingCheckpoint;
 				if (pending?.sessionId !== sessionId || pending.entryId !== checkpoint.entryId) {
 					throw new Error("Pi's context for this request does not include the native compaction checkpoint.");
 				}
-				input = spliceCheckpointHistory(event.payload.input, pending.marker, checkpoint.details.replacementHistory);
+				input = spliceCheckpointHistory(event.payload.input, pending.marker, checkpoint.replayHistory);
 			} else {
 				input = effectiveInputForBranch({ branch, model, tools: pi.getAllTools() });
 			}
@@ -342,13 +350,14 @@ export function registerCodexCompactionExtension(pi: ExtensionAPI, hostVersion =
 		if (!isCodexSelection(ctx.model)) return undefined;
 
 		try {
-			const model = resolveCodexModel(pi, ctx, "compact");
+			const { model, validUntil } = await selectCompactionAccount(pi, ctx, event.signal);
 			const sessionId = ctx.sessionManager.getSessionId();
 			const branch = event.branchEntries as SessionEntry[];
 			const cached = payloadShapeBySession.get(sessionId);
 			const native = await withCompactionStatus(ctx, () => createNativeCheckpoint({
 				ctx,
 				model,
+				validUntil,
 				branch: event.reason === "overflow" && event.willRetry ? withoutOverflowResponse(branch) : branch,
 				basePayload: cached?.modelKey === modelKey(model) ? cached.payload : undefined,
 				signal: event.signal,

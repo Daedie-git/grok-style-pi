@@ -6,7 +6,7 @@ import { SessionManager, type ExtensionContext } from "@earendil-works/pi-coding
 import {
 	buildCodexHeaders, buildCompactionRequestBody, buildReplacementHistory, effectiveInputForBranch, isOpenAICodexModel,
 	modelKey, NATIVE_COMPACTION_KIND, NATIVE_COMPACTION_VERSION, parseNativeCompactionDetails, retainRecentUserMessages,
-	callRemoteCompaction, findNativeCheckpoint, serializeCodexBranch, spliceCheckpointHistory,
+	callRemoteCompaction, findNativeCheckpoint, serializeCodexBranch, spliceCheckpointHistory, usableNativeCheckpoint,
 } from "../packages/codex-compaction/native-compaction.ts";
 
 const model: Model<"openai-codex-responses"> = {
@@ -53,6 +53,31 @@ function compact(manager: SessionManager) {
 	manager.appendCompaction("marker", null, 1, details);
 	return details;
 }
+
+test("account handoff preserves user history and pending reports through the next native checkpoint", () => {
+	const manager = SessionManager.inMemory();
+	manager.appendMessage({ role: "user", content: "original task", timestamp: 1 });
+	answer(manager, "stop");
+	manager.appendCustomMessageEntry("subagent-notification", "still pending", true);
+	const saved = compact(manager);
+	manager.appendMessage({ role: "user", content: "continue", timestamp: 3 });
+	const branch = manager.getBranch();
+	const other = { ...model, provider: "openai-codex-2" };
+	const handoff = usableNativeCheckpoint(branch, other)!;
+	const input = effectiveInputForBranch({ branch, model: other, tools: [] });
+	assert.deepEqual(input[0], user("original task"));
+	assert.match(JSON.stringify(input[1]), /recent replies.*answer/);
+	assert.deepEqual(input.slice(2), [user("still pending"), prompt]);
+	assert.doesNotMatch(JSON.stringify(input), /opaque|encrypted_content/);
+	assert.deepEqual(usableNativeCheckpoint(branch, model)!.replayHistory, saved.replacementHistory);
+	const fresh = { type: "compaction", encrypted_content: "new login" };
+	const next = buildReplacementHistory(input, fresh, branch, handoff.replayHistory);
+	assert.deepEqual(next.replacementHistory, [user("original task"), fresh, user("still pending"), prompt]);
+	assert.deepEqual(next.pendingNoticeIndexes, [2]);
+	manager.appendCompaction("fresh", null, 1, { ...header, modelKey: modelKey(other), ...next });
+	assert.deepEqual(usableNativeCheckpoint(manager.getBranch(), other)!.replayHistory, next.replacementHistory);
+	assert.doesNotMatch(JSON.stringify(usableNativeCheckpoint(manager.getBranch(), model)!.replayHistory), /new login/);
+});
 
 test("consumed reports free the user budget without deleting identical user text or pending notices", () => {
 	const manager = SessionManager.inMemory();

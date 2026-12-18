@@ -6,7 +6,7 @@
  *   `/login` keeps a separate credential for it in auth.json.
  * - `codex-auto/<model>` is a virtual model per Codex model. It stays on the
  *   account that answered last (prompt cache), and moves to the other account
- *   when one hits its ChatGPT usage limit. The failed request is retried there.
+ *   when a subscription window is exhausted. Credits are a last resort.
  *
  * A spent account is recorded under `<agent dir>/codex-accounts/`, shared by
  * every Pi process, until its reset time. A quota error is held until the
@@ -19,12 +19,15 @@
  * `/codex-accounts` shows the state; `/codex-accounts reset` clears it.
  */
 import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { VIRTUAL_MODEL_STATE_ENTRY, type ExtensionAPI, type ExtensionContext, type VirtualModelStateData } from "@earendil-works/pi-coding-agent";
 import type { Api, AssistantMessage, Model, Provider } from "@earendil-works/pi-ai";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
+import { checkCodexAllowance } from "../../src/extension/subscription.ts";
+import { herdrSubagentRoot } from "../herdr-runner/src/store.ts";
+import { inChildContext } from "../subagent-engine/src/child-context.ts";
 
 export interface AccountPoolOptions {
 	/** Provider ids, in preference order. Each one is one account. */
@@ -38,6 +41,7 @@ export interface AccountPoolOptions {
 	/** Display names for messages, keyed by provider id. */
 	labels?: Record<string, string>;
 	now?: () => number;
+	requestUsage?: typeof fetch;
 }
 
 /** Codex errors that may mean the account is out of quota. */
@@ -50,7 +54,7 @@ const THROTTLE_COOLDOWN_MS = 2 * 60_000;
 
 /** pi-web-search's report of a failed virtual-model search, on `pi.events`. */
 export const VIRTUAL_SEARCH_FAILED = "web_search:virtual_failed";
-type AccountRegistry = Pick<ExtensionContext["modelRegistry"], "find" | "hasConfiguredAuth">;
+type AccountRegistry = Pick<ExtensionContext["modelRegistry"], "find" | "hasConfiguredAuth" | "getProvider">;
 
 export interface VirtualSearchFailure {
 	model: { provider: string; id: string };
@@ -150,6 +154,11 @@ class LimitStore {
 	}
 }
 
+// The runtime's providers are shared by sibling registries, even when the
+// router and search event listener belong to different sessions. Never share
+// approvals by provider name alone.
+const searchChecks = new WeakMap<Provider, { until: number }>();
+
 /** Registers the router, failover and command; returns a function that syncs the virtual models. */
 export function accountPool(pi: ExtensionAPI, options: AccountPoolOptions): (models: readonly Model<Api>[]) => void {
 	const now = options.now ?? Date.now;
@@ -171,29 +180,91 @@ export function accountPool(pi: ExtensionAPI, options: AccountPoolOptions): (mod
 	const alternative = (registry: AccountRegistry, modelId: string, failed: string, t: number) =>
 		candidates(registry, modelId).find((c) => c.id !== failed && usable(c.id, t));
 
-	const pick = (registry: AccountRegistry, modelId: string, prefer?: string, avoid?: string): Model<Api> => {
+	const check = async (registry: ExtensionContext["modelRegistry"], id: string, signal: AbortSignal) => {
+		const token = await registry.getApiKeyForProvider(id);
+		if (!token) throw new Error("login required");
+		return checkCodexAllowance(token, signal, options.requestUsage);
+	};
+
+	const ordered = (registry: AccountRegistry, modelId: string, prefer?: string, avoid?: string) => {
 		const all = candidates(registry, modelId);
 		if (all.length === 0) {
 			throw new Error(`No logged-in account has ${modelId}. Run /login for ${options.accounts.map(label).join(" or ")}.`);
 		}
 		const t = now();
 		const open = all.filter((c) => usable(c.id, t));
-		const choice =
-			open.find((c) => c.id === prefer && c.id !== avoid) ??
-			open.find((c) => c.id !== avoid) ??
-			open[0] ??
-			// Every account is spent: use the one that resets first.
-			[...all].sort((a, b) => store.until(a.id) - store.until(b.id))[0];
-		return choice.model;
+		if (!open.length) throw new Error("All Codex accounts are on cooldown. Check /codex-accounts.");
+		const rank = (id: string) => id === avoid ? 2 : id === prefer ? 0 : 1;
+		return open.sort((a, b) => rank(a.id) - rank(b.id));
 	};
+
+	const select = async (registry: ExtensionContext["modelRegistry"], modelId: string, signal: AbortSignal,
+		prefer?: string, avoid?: string, direct = false) => {
+		// A reset during a slower sibling lookup invalidates the entire decision.
+		for (let attempt = 0; attempt < 2; attempt++) {
+			const open = ordered(registry, modelId, prefer, avoid);
+			const errors: string[] = [];
+			let model: Model<Api> | undefined;
+			let paid: Model<Api> | undefined;
+			let validUntil = Infinity;
+			const exhausted = new Set<string>();
+			for (const candidate of open) {
+				signal.throwIfAborted();
+				const approval = { until: 0 };
+				const provider = registry.getProvider(candidate.id);
+				if (provider) searchChecks.set(provider, approval);
+				try {
+					const allowance = await check(registry, candidate.id, signal);
+					validUntil = Math.min(validUntil, allowance.validUntil);
+					if (allowance.kind !== "subscription") {
+						exhausted.add(candidate.id);
+						if (allowance.kind === "credits") paid ??= candidate.model;
+						continue;
+					}
+					if (!usable(candidate.id, now())) continue;
+					model ??= candidate.model;
+					if (!direct) break;
+					// Search retries must select synchronously. Check the spare too.
+					approval.until = Math.min(now() + 30_000, allowance.validUntil);
+				} catch (error) {
+					signal.throwIfAborted();
+					errors.push(`${label(candidate.id)}: ${error instanceof Error ? error.message : String(error)}`);
+				}
+			}
+			signal.throwIfAborted();
+			if (!model && paid && !errors.length) {
+				// A cooldown or missing model does not prove a signed-in account is empty.
+				for (const id of options.accounts) {
+					if (exhausted.has(id) || !registry.getProviderAuthStatus(id).configured) continue;
+					const other = await check(registry, id, signal);
+					validUntil = Math.min(validUntil, other.validUntil);
+					if (other.kind === "subscription") throw new Error(`${label(id)} still has subscription allowance but is unavailable. Refusing credits.`);
+				}
+				signal.throwIfAborted();
+				model = paid;
+			}
+			if (validUntil <= now()) continue;
+			if (!model || !usable(model.provider, now())) {
+				const reason = errors.length ? errors.join("; ") : "No usable account has subscription allowance or credits.";
+				throw new Error(`No verified Codex allowance. ${reason} Check /codex-accounts.`);
+			}
+			return { model, credits: model === paid, validUntil };
+		}
+		throw new Error("Codex quota changed during account selection. Retry the request.");
+	};
+
+	const account = (state: unknown) => typeof state === "string" ? state :
+		state && typeof state === "object" && "credits" in state && typeof state.credits === "string" ? state.credits : undefined;
 
 	// The event bus is session-local but the registered router can belong to a sibling.
 	pi.events.on("codex-accounts:branch-compaction", (data) => {
 		const request = data as {
 			model: Model<Api>;
+			select?: typeof select;
 			resolve?: (ctx: Pick<ExtensionContext, "modelRegistry" | "sessionManager">, operation: "compact" | "replay") => Model<Api> | undefined;
 		};
 		if (request?.model?.provider !== options.virtualProvider) return;
+		request.select = select;
 		request.resolve = ({ modelRegistry, sessionManager }, operation) => {
 			const { provider, id } = request.model;
 			if (modelRegistry.find(provider, id)?.api !== "pi-virtual") return undefined;
@@ -205,13 +276,14 @@ export function accountPool(pi: ExtensionAPI, options: AccountPoolOptions): (mod
 				if (entry.type === "custom" && entry.customType === VIRTUAL_MODEL_STATE_ENTRY) {
 					const route = entry.data as VirtualModelStateData | undefined;
 					if (route?.provider !== provider || route.modelId !== id) continue;
-					if (typeof route.state !== "string" || !options.accounts.includes(route.state)) return undefined;
-					return modelRegistry.find(route.state, id);
+					const owner = account(route.state);
+					if (!owner || !options.accounts.includes(owner)) return undefined;
+					return modelRegistry.find(owner, id);
 				}
 				if (!previous && entry.type === "message" && entry.message.role === "assistant"
 					&& entry.message.stopReason !== "error" && entry.message.stopReason !== "aborted") previous = entry.message.provider;
 			}
-			return operation === "compact" ? pick(modelRegistry, id, previous) : undefined;
+			return operation === "compact" ? ordered(modelRegistry, id, previous)[0].model : undefined;
 		};
 	});
 
@@ -224,22 +296,16 @@ export function accountPool(pi: ExtensionAPI, options: AccountPoolOptions): (mod
 			contextWindow: source.contextWindow,
 			maxTokens: source.maxTokens,
 			input: source.input,
-			route(request, ctx) {
-				const modelId = request.model.id;
-				const thinkingLevel = request.thinkingLevel;
-				let model: Model<Api>;
-				if (request.reason === "retry" && request.failed) {
-					const failed = request.failed.model.provider;
-					// Only a limit moves accounts; other failures retry where they were.
-					const moved = request.failed.message.errorMessage?.includes(SWITCH_MARK);
-					model = moved ? pick(ctx.modelRegistry, modelId, undefined, failed) : pick(ctx.modelRegistry, modelId, failed);
-				} else {
-					// Stay on the account that answered last, so its prompt cache stays warm.
-					const previous = request.previous?.model.provider ?? (typeof request.state === "string" ? request.state : undefined);
-					model = pick(ctx.modelRegistry, modelId, previous);
-				}
-				// Pi persists agent routes on the requesting branch before streaming and ignores direct state.
-				return { model, thinkingLevel, state: model.provider };
+			async route(request, ctx) {
+				const failed = request.failed?.model.provider;
+				const moved = request.failed?.message.errorMessage?.includes(SWITCH_MARK);
+				const previous = request.previous?.model.provider ?? account(request.state);
+				const { model, credits, validUntil } = await select(ctx.modelRegistry, request.model.id, request.signal ?? new AbortController().signal,
+					failed ?? previous, moved ? failed : undefined, request.reason === "direct");
+				const prior = request.state;
+				const unchanged = prior && typeof prior === "object" && "validUntil" in prior && prior.validUntil === validUntil && account(prior) === model.provider;
+				const state = !credits ? model.provider : unchanged ? prior : { credits: model.provider, validUntil };
+				return { model, thinkingLevel: request.thinkingLevel, state };
 			},
 		});
 	};
@@ -270,7 +336,38 @@ export function accountPool(pi: ExtensionAPI, options: AccountPoolOptions): (mod
 		if (limit === undefined) return;
 		store.mark(failed, limit.until);
 		// The search invokes this selector after all listeners return and only when it can retry.
-		failure.retryWith?.((registry) => alternative(registry, failure.model.id, failed, now())?.model);
+		failure.retryWith?.((registry) => {
+			const next = alternative(registry, failure.model.id, failed, now());
+			const provider = next && registry.getProvider(next.id);
+			return provider && (searchChecks.get(provider)?.until ?? 0) > now() ? next?.model : undefined;
+		});
+	});
+
+	// Pi persists the route on the requesting branch, not necessarily the registering session.
+	let warnedCredits: string | undefined;
+	pi.on("before_provider_request", (_event, ctx) => {
+		if (ctx.model?.provider !== options.virtualProvider) return;
+		const branch = ctx.sessionManager.getBranch();
+		for (let i = branch.length - 1; i >= 0; i--) {
+			const entry = branch[i]!;
+			if (entry.type !== "custom" || entry.customType !== VIRTUAL_MODEL_STATE_ENTRY) continue;
+			const route = entry.data as VirtualModelStateData | undefined;
+			if (route?.provider !== options.virtualProvider || route.modelId !== ctx.model.id) continue;
+			const id = account(route.state);
+			if (!id || typeof route.state === "string") {
+				warnedCredits = undefined;
+				return;
+			}
+			const expiry = (route.state as { validUntil?: number }).validUntil;
+			if (!expiry || expiry <= now()) {
+				ctx.abort();
+				ctx.ui.notify("Codex quota reset before dispatch. Retry to use the renewed subscription.", "warning");
+				return;
+			}
+			if (warnedCredits !== id) ctx.ui.notify(`All Codex subscriptions exhausted. Using credits on ${label(id)}.`, "warning");
+			warnedCredits = id;
+			return;
+		}
 	});
 
 	pi.on("provider_stream_event", (event) => {
@@ -318,17 +415,22 @@ export function accountPool(pi: ExtensionAPI, options: AccountPoolOptions): (mod
 				return;
 			}
 			const t = now();
-			const lines = options.accounts.map((id) => {
+			const lines = await Promise.all(options.accounts.map(async (id) => {
 				const probe = ctx.modelRegistry.getAll().find((m) => m.provider === id);
 				const loggedIn = probe ? ctx.modelRegistry.hasConfiguredAuth(probe) : false;
 				const until = store.until(id);
-				const state = !loggedIn
-					? "not logged in"
-					: until > t
-						? `on cooldown until ~${new Date(until).toLocaleTimeString()}`
-						: "available";
+				let state = "not logged in";
+				if (loggedIn && until > t) state = `on cooldown until ~${new Date(until).toLocaleTimeString()}`;
+				else if (loggedIn) {
+					try {
+						const { kind: allowance } = await check(ctx.modelRegistry, id, new AbortController().signal);
+						state = allowance === "subscription" ? "subscription available" : allowance === "credits" ? "subscription exhausted, credits available" : "exhausted";
+					} catch (error) {
+						state = error instanceof Error ? error.message : String(error);
+					}
+				}
 				return `${label(id)} (${id}): ${state}`;
-			});
+			}));
 			ctx.ui.notify(lines.join("\n"), "info");
 		},
 	});
@@ -368,10 +470,24 @@ export default function (pi: ExtensionAPI) {
 	});
 	// Registered now so `codex-auto/...` works for startup model selection.
 	syncVirtualModels(catalog);
-	pi.on("session_start", (_event, ctx) => {
+	pi.on("session_start", async (event, ctx) => {
 		const live = ctx.modelRegistry.getAll().filter((m) => m.provider === "openai-codex");
-		if (JSON.stringify(live) === JSON.stringify(catalog)) return;
-		catalog = live;
-		pi.registerProvider(account2);
+		if (JSON.stringify(live) !== JSON.stringify(catalog)) {
+			catalog = live;
+			pi.registerProvider(account2);
+		}
+		// Pi restores the recorded physical selection instead of the new default.
+		const current = ctx.model;
+		if (!current || (current.provider !== codex.id && current.provider !== account2.id)) return;
+		// A worker's explicit --model selects the model, not the billing account.
+		// Herdr reserves a session file before the pane starts, even on its first turn.
+		const file = ctx.sessionManager.getSessionFile();
+		const worker = inChildContext() || (file && dirname(resolve(file)) === resolve(herdrSubagentRoot(), "sessions"));
+		if (!worker && event.reason !== "reload" && !ctx.sessionManager.getBranch().some(entry => entry.type === "message")) return;
+		const auto = ctx.modelRegistry.find("codex-auto", current.id);
+		const thinking = pi.getThinkingLevel();
+		if (!auto || !await pi.setModel(auto)) throw new Error(`Cannot restore codex-auto/${current.id}`);
+		if (pi.getThinkingLevel() !== thinking) pi.setThinkingLevel(thinking);
+		ctx.ui.notify(`Using ${current.id} with automatic Codex account selection.`, "info");
 	});
 }

@@ -4,6 +4,7 @@ import type { Model } from "@earendil-works/pi-ai";
 import { Text } from "@earendil-works/pi-tui";
 import { loadLegacyConfig } from "./config.ts";
 import { isCodexSelection, resolveCodexModel } from "./accounts.ts";
+import { checkCodexAllowance } from "../../src/extension/subscription.ts";
 import {
 	buildCodexHeaders,
 	buildCompactionRequestBody,
@@ -219,6 +220,10 @@ export function registerCodexCompactionExtension(pi: ExtensionAPI, hostVersion =
 			}
 		}
 		const body = buildCompactionRequestBody({ basePayload: payload, model, input: requestInput, sessionId });
+		// Native checkpoints use a physical login directly, bypassing virtual routing.
+		if (ctx.model?.provider === "codex-auto") {
+			await checkCodexAllowance(auth.apiKey, params.signal ?? new AbortController().signal);
+		}
 		const remote = await callRemoteCompaction({
 			url: resolveCodexResponsesUrl(effectiveBaseUrl(params.model)),
 			headers: buildCodexHeaders({ apiKey: auth.apiKey, headers: auth.headers, sessionId }),

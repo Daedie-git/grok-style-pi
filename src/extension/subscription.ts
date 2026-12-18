@@ -61,6 +61,13 @@ export async function fetchMemoryQuota(token: string, signal: AbortSignal, reque
 	return windows;
 }
 
+/** Leave a one percentage point reserve in every reported subscription window. */
+export async function checkCodexAllowance(token: string, signal: AbortSignal, request: typeof fetch = fetch): Promise<void> {
+	const windows = await fetchMemoryQuota(token, signal, request);
+	const low = windows.find(window => window.usedPercent >= 99);
+	if (low) throw new Error(`${low.label} allowance at or below 1% remaining`);
+}
+
 /** Poll off the input/render path, with one request at a time and disposal guards. */
 export function startCodexUsagePolling(
 	getToken: () => Promise<string | undefined>,

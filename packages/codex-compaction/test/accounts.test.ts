@@ -19,8 +19,11 @@ test("shared runtime keeps Codex compaction and replay on the requesting session
 	t.after(() => rmSync(root, { force: true, recursive: true }));
 	const accounts = ["openai-codex", "openai-codex-2"];
 	const authPath = join(root, "auth.json");
+	const token = (id: string) => `h.${Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: id } })).toString("base64url")}.s`;
+	const requestUsage = async () => Response.json({ rate_limit: { allowed: true, limit_reached: false,
+		primary_window: { used_percent: 5, limit_window_seconds: 604800, reset_at: Date.now() / 1000 + 3600 } } });
 	writeFileSync(authPath, JSON.stringify(Object.fromEntries(accounts.map(id => [id, {
-		type: "oauth", access: `test-${id}`, refresh: "unused", expires: Date.now() + 3600000, accountId: id,
+		type: "oauth", access: token(id), refresh: "unused", expires: Date.now() + 3600000, accountId: id,
 	}]))));
 	const runtime = await ModelRuntime.create({ authPath, modelsPath: null, modelsStorePath: join(root, "models"), refreshOnCreate: false });
 	const registry = new ModelRegistry(runtime);
@@ -46,7 +49,7 @@ test("shared runtime keeps Codex compaction and replay on the requesting session
 			extensionFactories: [api => {
 				pi = api;
 				registerCodexCompactionExtension(pi);
-				accountPool(pi, { accounts, sourceProvider: codex.id, virtualProvider: "codex-auto", stateDir: root })([first]);
+				accountPool(pi, { accounts, sourceProvider: codex.id, virtualProvider: "codex-auto", stateDir: root, requestUsage })([first]);
 				pi.on("session_start", (_event, context) => { ctx = context; });
 			}],
 		});
@@ -95,7 +98,7 @@ test("shared runtime keeps Codex compaction and replay on the requesting session
 	const target = resolveCodexModel(pi, ctx, "compact");
 	assert.equal(target.provider, second.provider);
 	const auth = await registry.getApiKeyAndHeaders(target);
-	assert.ok(auth.ok && auth.apiKey === "test-openai-codex-2");
+	assert.ok(auth.ok && auth.apiKey === token(second.provider));
 	await a.session.prompt("First session");
 	await b.session.prompt("Sibling");
 	assert.deepEqual(a.dispatched, [second.provider, second.provider]);

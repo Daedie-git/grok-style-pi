@@ -6,7 +6,7 @@
  *   `/login` keeps a separate credential for it in auth.json.
  * - `codex-auto/<model>` is a virtual model per Codex model. It stays on the
  *   account that answered last (prompt cache), and moves to the other account
- *   when one hits its ChatGPT usage limit. The failed request is retried there.
+ *   before either allowance runs out. A rejected request can also retry there.
  *
  * A spent account is recorded under `<agent dir>/codex-accounts/`, shared by
  * every Pi process, until its reset time. A quota error is held until the
@@ -25,6 +25,7 @@ import { VIRTUAL_MODEL_STATE_ENTRY, type ExtensionAPI, type ExtensionContext, ty
 import type { Api, AssistantMessage, Model, Provider } from "@earendil-works/pi-ai";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
+import { checkCodexAllowance } from "../../src/extension/subscription.ts";
 
 export interface AccountPoolOptions {
 	/** Provider ids, in preference order. Each one is one account. */
@@ -38,6 +39,7 @@ export interface AccountPoolOptions {
 	/** Display names for messages, keyed by provider id. */
 	labels?: Record<string, string>;
 	now?: () => number;
+	requestUsage?: typeof fetch;
 }
 
 /** Codex errors that may mean the account is out of quota. */
@@ -171,20 +173,24 @@ export function accountPool(pi: ExtensionAPI, options: AccountPoolOptions): (mod
 	const alternative = (registry: AccountRegistry, modelId: string, failed: string, t: number) =>
 		candidates(registry, modelId).find((c) => c.id !== failed && usable(c.id, t));
 
-	const pick = (registry: AccountRegistry, modelId: string, prefer?: string, avoid?: string): Model<Api> => {
+	// Search retries must select synchronously. Check the spare during direct routing too.
+	const searchReadyUntil = new Map<string, number>();
+	const check = async (registry: ExtensionContext["modelRegistry"], id: string, signal: AbortSignal) => {
+		const token = await registry.getApiKeyForProvider(id);
+		if (!token) throw new Error("login required");
+		await checkCodexAllowance(token, signal, options.requestUsage);
+	};
+
+	const ordered = (registry: AccountRegistry, modelId: string, prefer?: string, avoid?: string) => {
 		const all = candidates(registry, modelId);
 		if (all.length === 0) {
 			throw new Error(`No logged-in account has ${modelId}. Run /login for ${options.accounts.map(label).join(" or ")}.`);
 		}
 		const t = now();
 		const open = all.filter((c) => usable(c.id, t));
-		const choice =
-			open.find((c) => c.id === prefer && c.id !== avoid) ??
-			open.find((c) => c.id !== avoid) ??
-			open[0] ??
-			// Every account is spent: use the one that resets first.
-			[...all].sort((a, b) => store.until(a.id) - store.until(b.id))[0];
-		return choice.model;
+		if (!open.length) throw new Error("All Codex accounts are on cooldown. Check /codex-accounts.");
+		const rank = (id: string) => id === avoid ? 2 : id === prefer ? 0 : 1;
+		return open.sort((a, b) => rank(a.id) - rank(b.id));
 	};
 
 	// The event bus is session-local but the registered router can belong to a sibling.
@@ -211,7 +217,7 @@ export function accountPool(pi: ExtensionAPI, options: AccountPoolOptions): (mod
 				if (!previous && entry.type === "message" && entry.message.role === "assistant"
 					&& entry.message.stopReason !== "error" && entry.message.stopReason !== "aborted") previous = entry.message.provider;
 			}
-			return operation === "compact" ? pick(modelRegistry, id, previous) : undefined;
+			return operation === "compact" ? ordered(modelRegistry, id, previous)[0].model : undefined;
 		};
 	});
 
@@ -224,22 +230,35 @@ export function accountPool(pi: ExtensionAPI, options: AccountPoolOptions): (mod
 			contextWindow: source.contextWindow,
 			maxTokens: source.maxTokens,
 			input: source.input,
-			route(request, ctx) {
-				const modelId = request.model.id;
-				const thinkingLevel = request.thinkingLevel;
-				let model: Model<Api>;
-				if (request.reason === "retry" && request.failed) {
-					const failed = request.failed.model.provider;
-					// Only a limit moves accounts; other failures retry where they were.
-					const moved = request.failed.message.errorMessage?.includes(SWITCH_MARK);
-					model = moved ? pick(ctx.modelRegistry, modelId, undefined, failed) : pick(ctx.modelRegistry, modelId, failed);
-				} else {
-					// Stay on the account that answered last, so its prompt cache stays warm.
-					const previous = request.previous?.model.provider ?? (typeof request.state === "string" ? request.state : undefined);
-					model = pick(ctx.modelRegistry, modelId, previous);
+			async route(request, ctx) {
+				const failed = request.failed?.model.provider;
+				const moved = request.failed?.message.errorMessage?.includes(SWITCH_MARK);
+				const previous = request.previous?.model.provider ?? (typeof request.state === "string" ? request.state : undefined);
+				const open = ordered(ctx.modelRegistry, request.model.id, failed ?? previous, moved ? failed : undefined);
+				const signal = request.signal ?? new AbortController().signal;
+				const direct = request.reason === "direct";
+				const errors: string[] = [];
+				let model: Model<Api> | undefined;
+				for (const candidate of open) {
+					signal.throwIfAborted();
+					searchReadyUntil.delete(candidate.id);
+					try {
+						await check(ctx.modelRegistry, candidate.id, signal);
+					} catch (error) {
+						signal.throwIfAborted();
+						errors.push(`${label(candidate.id)}: ${error instanceof Error ? error.message : String(error)}`);
+						continue;
+					}
+					signal.throwIfAborted();
+					if (!usable(candidate.id, now())) continue;
+					model ??= candidate.model;
+					if (!direct) break;
+					searchReadyUntil.set(candidate.id, now() + 30_000);
 				}
-				// Pi persists agent routes on the requesting branch before streaming and ignores direct state.
-				return { model, thinkingLevel, state: model.provider };
+				if (!model || !usable(model.provider, now())) {
+					throw new Error(`No verified Codex allowance. ${errors.join("; ")} Check /codex-accounts.`);
+				}
+				return { model, thinkingLevel: request.thinkingLevel, state: model.provider };
 			},
 		});
 	};
@@ -270,7 +289,10 @@ export function accountPool(pi: ExtensionAPI, options: AccountPoolOptions): (mod
 		if (limit === undefined) return;
 		store.mark(failed, limit.until);
 		// The search invokes this selector after all listeners return and only when it can retry.
-		failure.retryWith?.((registry) => alternative(registry, failure.model.id, failed, now())?.model);
+		failure.retryWith?.((registry) => {
+			const next = alternative(registry, failure.model.id, failed, now());
+			return next && (searchReadyUntil.get(next.id) ?? 0) > now() ? next.model : undefined;
+		});
 	});
 
 	pi.on("provider_stream_event", (event) => {
@@ -318,17 +340,22 @@ export function accountPool(pi: ExtensionAPI, options: AccountPoolOptions): (mod
 				return;
 			}
 			const t = now();
-			const lines = options.accounts.map((id) => {
+			const lines = await Promise.all(options.accounts.map(async (id) => {
 				const probe = ctx.modelRegistry.getAll().find((m) => m.provider === id);
 				const loggedIn = probe ? ctx.modelRegistry.hasConfiguredAuth(probe) : false;
 				const until = store.until(id);
-				const state = !loggedIn
-					? "not logged in"
-					: until > t
-						? `on cooldown until ~${new Date(until).toLocaleTimeString()}`
-						: "available";
+				let state = "not logged in";
+				if (loggedIn && until > t) state = `on cooldown until ~${new Date(until).toLocaleTimeString()}`;
+				else if (loggedIn) {
+					try {
+						await check(ctx.modelRegistry, id, new AbortController().signal);
+						state = "available";
+					} catch (error) {
+						state = error instanceof Error ? error.message : String(error);
+					}
+				}
 				return `${label(id)} (${id}): ${state}`;
-			});
+			}));
 			ctx.ui.notify(lines.join("\n"), "info");
 		},
 	});

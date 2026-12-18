@@ -70,19 +70,20 @@ function setup(loggedIn = ACCOUNTS, options: { now?: () => number; requestUsage?
 const quotaEvent = { type: "response.failed", response: { error: { code: "usage_limit_reached", resets_at: Math.floor(Date.now() / 1000) + 3600 } } };
 
 test("every turn checks the sticky login and stops if neither allowance is safe", async t => {
-	let weekly = 98;
-	let short = 0;
+	let weekly = 99;
+	let short = 99;
 	const pool = setup(ACCOUNTS, { requestUsage: async (_, init) => {
 		const id = new Headers(init?.headers).get("ChatGPT-Account-Id");
 		return id === ACCOUNTS[0] ? usage(weekly) : usage(10, short);
 	} });
 	t.after(pool.cleanup);
 	assert.equal(await pool.route("user"), ACCOUNTS[0]);
-	weekly = 99;
-	assert.equal(await pool.route("continuation", ACCOUNTS[0]), ACCOUNTS[1]);
+	weekly = 99.9;
+	assert.equal(await pool.route("continuation", ACCOUNTS[0]), ACCOUNTS[0]);
 	weekly = 100;
+	assert.equal(await pool.route("continuation", ACCOUNTS[0]), ACCOUNTS[1]);
 	assert.equal(await pool.route(), ACCOUNTS[1]);
-	short = 99;
+	short = 100;
 	await assert.rejects(pool.route("retry", ACCOUNTS[1]), /No verified Codex allowance/);
 	weekly = 0;
 	assert.equal(await pool.route("user", ACCOUNTS[1]), ACCOUNTS[0]);

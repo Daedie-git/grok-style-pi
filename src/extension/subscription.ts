@@ -61,11 +61,11 @@ export async function fetchMemoryQuota(token: string, signal: AbortSignal, reque
 	return windows;
 }
 
-/** Leave a one percentage point reserve in every reported subscription window. */
+/** Use the full allowance, checking the unrounded usage in every reported window. */
 export async function checkCodexAllowance(token: string, signal: AbortSignal, request: typeof fetch = fetch): Promise<void> {
 	const windows = await fetchMemoryQuota(token, signal, request);
-	const low = windows.find(window => window.usedPercent >= 99);
-	if (low) throw new Error(`${low.label} allowance at or below 1% remaining`);
+	const exhausted = windows.find(window => window.usedPercent >= 100);
+	if (exhausted) throw new Error(`${exhausted.label} allowance exhausted`);
 }
 
 /** Poll off the input/render path, with one request at a time and disposal guards. */

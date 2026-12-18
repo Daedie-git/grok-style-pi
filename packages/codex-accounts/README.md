@@ -4,9 +4,9 @@ A Pi extension that checks subscription allowance before routing OpenAI Codex re
 
 - `openai-codex` is account 1, Pi's built-in login.
 - `openai-codex-2` is account 2. Log in with `/login` → "OpenAI (ChatGPT Plus/Pro) — OpenAI Codex (account 2)", in a browser signed in to the second account (a private window works).
-- `codex-auto/<model>` mirrors each Codex model. It prefers the account that answered last. Before each request (including tool follow-ups and retries), it checks the live Codex usage endpoint, not the cached footer. It skips logins with 1% or less remaining in any reported window, unverified allowance, or an active cooldown. If none qualify it stops. A provider rejection can still trigger a retry on the other account.
+- `codex-auto/<model>` mirrors each Codex model. It prefers the account that answered last. Before each request (including tool follow-ups and retries), it checks the live Codex usage endpoint, not the cached footer. It skips logins with 100% or more used in any reported window (before rounding), unverified allowance, or an active cooldown. If none qualify it stops. A provider rejection can still trigger a retry on the other account.
 
-This is not a spending cap. Usage reporting can lag, and concurrent or large in-flight requests can use more than the reserve. Explicit physical provider selections bypass the check.
+This is not a spending cap. Usage reporting can lag, and concurrent or large in-flight requests can exceed the remaining allowance. Explicit physical provider selections bypass the check.
 
 A spent account is recorded under `~/.pi/agent/codex-accounts/`, shared by every Pi process, until the reset time ChatGPT reports (15 minutes for a quota code without a reset time, 2 minutes for a 429 or other rate limit). `/codex-accounts` shows each account's state; `/codex-accounts reset` clears it.
 

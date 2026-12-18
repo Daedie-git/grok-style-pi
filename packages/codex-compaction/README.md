@@ -38,7 +38,7 @@ Use the actual installed version in the `pi remove` command. For managed Pi sett
 
 ## Behavior
 
-Native compaction supports `openai-codex`, `openai-codex-2` and `codex-auto`. For automatic routing, install the matching [account extension](../codex-accounts/README.md) and reload Pi. In `codex-auto` mode the extension checks the physical login's subscription allowance before remote compaction and stops if it cannot verify more than 1% remaining in every reported window. The router identifies the physical provider; a checkpoint cannot be replayed on another provider or model, including after a quota switch. Switch back to the original provider to continue with that checkpoint. The extension performs no text-summary model call.
+Native compaction supports `openai-codex`, `openai-codex-2` and `codex-auto`. For automatic routing, install the matching [account extension](../codex-accounts/README.md) and reload Pi. In `codex-auto` mode the extension checks the physical login's subscription allowance before remote compaction and stops if it cannot verify more than 0% remaining in every reported window. The router identifies the physical provider; a checkpoint cannot be replayed on another provider or model, including after a quota switch. Switch back to the original provider to continue with that checkpoint. The extension performs no text-summary model call.
 
 When Grok work modes are loaded, compaction replays the mode changes and pinned effort at their original positions if the reconstructed input matches the last sampling prefix. For a new or edited history it uses the current mode instructions and effort. The integration also replays the engine's listing order and compatible Codex memory recall, without saving recall as verbatim history.
 

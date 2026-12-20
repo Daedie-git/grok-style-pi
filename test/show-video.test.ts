@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -41,6 +41,31 @@ test("PNG frame parser handles split and joined ffmpeg chunks", () => {
 	const both = Buffer.concat([frame, frame]);
 	for (let offset = 0; offset < both.length; offset += 7) accept(both.subarray(offset, offset + 7));
 	assert.deepEqual(found, [frame.toString("base64"), frame.toString("base64")]);
+});
+
+test("ffmpeg runs outside the build shell's library path", { skip: process.platform !== "linux" }, async () => {
+	const dir = mkdtempSync(join(tmpdir(), "grok-video-env-"));
+	const saved = { PATH: process.env.PATH, LD_LIBRARY_PATH: process.env.LD_LIBRARY_PATH };
+	writeFileSync(join(dir, "frame.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lXcAAAAASUVORK5CYII=", "base64"));
+	writeFileSync(join(dir, "ffmpeg"), `#!/bin/sh
+[ -z "$LD_LIBRARY_PATH" ] || { echo "build-shell libraries leaked" >&2; exit 5; }
+cat "\${0%/*}/frame.png"
+exec sleep 5
+`, { mode: 0o755 });
+	process.env.PATH = `${dir}:${saved.PATH}`;
+	process.env.LD_LIBRARY_PATH = dir;
+	let stop = () => {};
+	try {
+		const frame = await new Promise<string>((resolve, reject) => { stop = playVideoFrames(join(dir, "clip.mp4"), resolve, error => reject(new Error(error))); });
+		assert.ok(frame.startsWith("iVBORw0"));
+		assert.equal(process.env.LD_LIBRARY_PATH, dir, "Pi retains the build shell environment");
+	} finally {
+		stop();
+		process.env.PATH = saved.PATH;
+		if (saved.LD_LIBRARY_PATH === undefined) delete process.env.LD_LIBRARY_PATH;
+		else process.env.LD_LIBRARY_PATH = saved.LD_LIBRARY_PATH;
+		rmSync(dir, { recursive: true, force: true });
+	}
 });
 
 test("video diamond plays real frames, closes its process, and keeps media out of model content", { skip: spawnSync("ffmpeg", ["-version"], { stdio: "ignore" }).status !== 0 }, async () => {

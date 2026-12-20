@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { hostEnv } from "../navigation/open-media.ts";
 
 const SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const MAX_FRAME = 2 * 1024 * 1024;
@@ -40,7 +41,7 @@ export function playVideoFrames(path: string, onFrame: (data: string) => void, o
 		"-nostdin", "-v", "error", "-stream_loop", "-1", "-i", path,
 		"-vf", "fps=15,scale=320:180:force_original_aspect_ratio=decrease", "-an",
 		"-f", "image2pipe", "-vcodec", "png", "pipe:1",
-	], { stdio: ["pipe", "pipe", "pipe"] });
+	], { stdio: ["pipe", "pipe", "pipe"], env: hostEnv() });
 	const frames: string[] = [];
 	const receive = createPngStream(data => { frames.push(data); if (frames.length >= 3) child.stdout.pause(); });
 	let stopped = false;

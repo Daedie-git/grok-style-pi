@@ -66,7 +66,7 @@ const WORKFLOW_DESCRIPTION = [
 	"Run a JavaScript workflow script that orchestrates several subagents in the background. Before writing or editing a script, load the workflow-authoring skill (its rules and worked examples prevent common mistakes).",
 	"Use it only when the user explicitly asks for a workflow or multi-agent orchestration, names a saved workflow, or a skill or command instructs it. The chance to parallelize work is not by itself a reason; use Agent for ordinary delegation.",
 	"Present the intended work, agent count and maximum concurrency briefly before calling Workflow. Supply the script directly through Workflow.script; the tool saves it, so a separate write call is unnecessary. Declare maxAgents and maxConcurrency in meta to show and enforce the planned limits.\n\nThe script must start with `export const meta = { name, description, maxAgents, maxConcurrency, phases }` (a pure literal), followed by a body that uses agent(prompt, opts), parallel([...callbacks]), pipeline(items, ...stages), phase(title), workflow(name | {scriptPath}, args), log(value) and budget. agent() returns the agent's final text, or validated data when opts.schema is set; failures return null. Date.now(), argumentless new Date() and Math.random() are unavailable so runs replay deterministically.",
-	"The result is a launch receipt; you will be notified when the workflow finishes. The script is saved, and the receipt gives its path: edit it and pass scriptPath to re-run, or pass resumeFromRunId (after stopping the earlier run with TaskStop) to reuse completed agent() results whose prompt and options did not change.",
+	"The result is a launch receipt. Workflow reports follow the same delivery rules as background agents. The script is saved, and the receipt gives its path: edit it and pass scriptPath to re-run, or pass resumeFromRunId (after stopping the earlier run with TaskStop) to reuse completed agent() results whose prompt and options did not change.",
 ].join("\n\n");
 
 export class WorkflowTasks {
@@ -348,7 +348,7 @@ function receipt(value: Record<string, unknown>): ToolText {
 	const { notLaunched, ...shape } = value;
 	const lines = [JSON.stringify(shape, null, 2)];
 	if (notLaunched) lines.push("The workflow was NOT launched: fix the script and try again.");
-	else lines.push("The workflow is running in the background; you will be notified when it finishes. Do not poll or predict its results.");
+	else lines.push("The workflow is running in the background. Its report wakes an idle conversation. Do not poll or predict its results.");
 	return { text: lines.join("\n\n"), details: shape };
 }
 

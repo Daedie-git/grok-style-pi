@@ -57,6 +57,8 @@ test("queued tasks wait for completion, run one per run in order, and stay edita
 	const conversation = harness.engine.control.get(id)!;
 	await until(() => seen.some((text) => text.includes("task A")));
 	assert.equal(conversation.meta.runs.length, 2, "the queued task starts its own run");
+	await until(() => !harness.parent.isStreaming && !harness.engine.hasPendingRootInput());
+	assert.equal(harness.engine.canYield(), true, "the previous run's receipt does not close the queued assignment");
 	assert.match(harness.engine.editQueue({ to: "worker", action: "replace", id: a.envelopeId, message: "too late" }, ROOT_CALLER).text, /already started/);
 	taskA.release();
 	await until(() => conversation.meta.runs.length === 3 && !conversation.active);
@@ -79,6 +81,8 @@ test("needs_answer holds the queue until a steer resumes the agent and that run 
 	const held = await harness.engine.sendMessage({ to: "worker", message: "queued even later", queue: true }, ROOT_CALLER, "q2");
 	assert.match(held.message, /did not complete/);
 	assert.equal(conversation.meta.runs.length, 1, "the queue did not answer the question");
+	await until(() => !harness.parent.isStreaming && !harness.engine.hasPendingRootInput());
+	assert.equal(harness.engine.canYield(), false, "a queue held for an answer cannot wake the root");
 	await harness.engine.sendMessage({ to: "worker", message: "Use B" }, ROOT_CALLER, "answer");
 	await until(() => conversation.meta.runs.length === 4 && !conversation.active);
 	assert.ok(seen[1].includes("Use B") && !seen[1].includes("queued"));
@@ -374,6 +378,9 @@ test("a parked foreground child's queued tasks still report to its owner", { tim
 		const messages = JSON.stringify(harness.children.get(owner)!.messages);
 		return ["REPORT_RESUMED", "REPORT_A", "REPORT_B"].every((report) => messages.includes(report));
 	});
+	await until(() => harness.engine.control.activeRuns() === 0 && !harness.parent.isStreaming);
+	assert.equal(harness.engine.control.get(owner)?.disposition, "evictable", "the worker's initial park left no extra child to wait for");
+	assert.equal(harness.engine.canYield(), false);
 });
 
 test("a task queued while the agent is parked on its own child waits for that child", { timeout: 20_000 }, async (t) => {
@@ -433,7 +440,10 @@ test("an idle owner's queue starts even while one of its finished children is st
 	await until(() => !c.active && c.meta.runs[0]?.status === "completed" && !o.active && o.disposition === "evictable");
 	await o.exiting;
 	await c.exiting;
+	await until(() => !harness.parent.isStreaming && !harness.engine.hasPendingRootInput());
+	assert.equal(harness.engine.canYield(), false);
 	await harness.engine.sendMessage({ to: child, message: "STEER C" }, ROOT_CALLER, "s");
+	assert.equal(harness.engine.canYield(), true, "the former owner's child now owes its report to the root");
 	await harness.engine.sendMessage({ to: owner, message: "QUEUED O", queue: true }, ROOT_CALLER, "q");
 	steered.release();
 	await until(() => (seen.get(owner) ?? []).some((text) => text.includes("QUEUED O")));

@@ -25,7 +25,7 @@ test("needs_answer is a lifecycle tool for all children except forks", () => {
 	for (const background of [false, true]) {
 		assert.deepEqual(surface({ available: tools, background }, { tools: [], isolated: true }).active, ["needs_answer"]);
 	}
-	assert.deepEqual(surface({ available: tools, isFork: true, parentTools: ["read", "needs_answer"] }).active, ["read"]);
+	assert.deepEqual(surface({ available: tools, isFork: true, parentTools: ["read", "needs_answer", "YieldToAgents"] }).active, ["read"]);
 });
 
 test("background researchers inherit an available web_search tool without widening read-only denies", () => {

@@ -59,7 +59,10 @@ export interface Conversation {
 	exiting?: Promise<void>;
 	/** Edges where this conversation is the owner. */
 	edges: Map<string, OwnerEdge>;
-	wakePending?: string;
+	/** Direct background assignment owed to the root, including while parked and during cleanup. */
+	rootReport?: RunId;
+	/** A continuation scheduled on slot release or teardown, not yet assigned a run id. */
+	wakePending?: true;
 	/** Parked only until a run slot frees for its next queued task (no report or child is outstanding). */
 	queueParked?: boolean;
 	evictAt?: number;
@@ -147,6 +150,7 @@ export class Control {
 		conversation.active = { runId, phase: "reserved", invocation: summary?.invocation ?? "spawn", startedAt: summary?.startedAt ?? this.now(), background: true, envelopeIds: [] };
 		conversation.disposition = "active";
 		conversation.notified = false;
+		this.expectReport(conversation);
 		this.running++;
 		return conversation;
 	}
@@ -172,6 +176,7 @@ export class Control {
 			meta: input.meta, revision: 1, epoch: 1, disposition: "active", edges: new Map(), notified: false,
 			active: { runId, phase: "reserved", invocation: "spawn", startedAt: this.now(), background: input.background, envelopeIds: [] },
 		};
+		this.expectReport(conversation);
 		input.meta.runs.push({ runId, invocation: "spawn", startedAt: conversation.active!.startedAt, status: "running" });
 		this.conversations.set(input.meta.agentId, conversation);
 		this.running++;
@@ -207,10 +212,37 @@ export class Control {
 	}
 
 	setBackground(agentId: AgentId, runId: RunId): boolean {
-		const active = this.conversations.get(agentId)?.active;
-		if (!active || active.runId !== runId) return false;
-		active.background = true;
+		const conversation = this.conversations.get(agentId);
+		if (!conversation?.active || conversation.active.runId !== runId) return false;
+		conversation.active.background = true;
+		this.expectReport(conversation);
 		return true;
+	}
+
+	reportOwner(meta: AgentMeta): Conversation | undefined {
+		const owner = meta.ownerAgentId ? this.get(meta.ownerAgentId) : undefined;
+		return owner && !owner.meta.stoppedByUser && (owner.active || owner.disposition === "parked") ? owner : undefined;
+	}
+
+	private expectReport(conversation: Conversation): void {
+		const { active, meta } = conversation;
+		if (active?.background && !meta.workflow && !this.reportOwner(meta)) conversation.rootReport = active.runId;
+	}
+
+	/** An earlier run's delivery cannot release its successor. Foreground callers already have
+	 * their result before asynchronous cleanup records the passive notice. Don't park them for it. */
+	finishReport(conversation: Conversation, runId: RunId): void {
+		if (conversation.rootReport === runId) conversation.rootReport = undefined;
+		const { ownerAgentId, agentId } = conversation.meta;
+		const edge = ownerAgentId && this.get(ownerAgentId)?.edges.get(edgeKey(ownerAgentId, agentId, runId));
+		if (edge) edge.state = "released";
+	}
+
+	hasRootAssignment(conversation: Conversation): boolean {
+		if (conversation.rootReport) return true;
+		if (!conversation.wakePending || conversation.meta.workflow || this.reportOwner(conversation.meta)) return false;
+		// A sender can withdraw the scheduled task before its slot or checkout is free.
+		return nextRunInput(this.inboxOf(conversation.meta.agentId).undelivered(), this.queueOpen(conversation)).length > 0;
 	}
 
 	/**
@@ -257,7 +289,7 @@ export class Control {
 			// The report still goes out; its notice says another run follows (plan §7, §8).
 			const reserved = this.reserveRun(conversation, "continue", undelivered.map((envelope) => envelope.id));
 			if (reserved.kind === "reserved") return finish("active", report, reserved.runId);
-			conversation.wakePending = "undelivered inbox";
+			conversation.wakePending = true;
 			return finish("parked", report);
 		}
 		// An owner still waiting on its own children parks and withholds its report (plan §4.3).
@@ -266,7 +298,7 @@ export class Control {
 		if (outcome.status === "completed" && pending.some((envelope) => envelope.queued)) {
 			const reserved = this.reserveRun(conversation, "continue", []);
 			if (reserved.kind === "reserved") return finish("active", report, reserved.runId);
-			conversation.wakePending = "queued task";
+			conversation.wakePending = true;
 			conversation.queueParked = true;
 			return finish("parked", report);
 		}
@@ -284,7 +316,7 @@ export class Control {
 		if (conversation.active) return { kind: "live", runId: conversation.active.runId };
 		if (conversation.meta.stoppedByUser) return { kind: "refused", reason: "This agent was stopped by the user. Treat its work as cancelled." };
 		if (conversation.exiting) {
-			conversation.wakePending = "previous run still exiting";
+			conversation.wakePending = true;
 			return { kind: "deferred", reason: "The previous run is still shutting down; the message will be delivered when it finishes." };
 		}
 		return this.reserveRun(conversation, cause, envelopeIds);
@@ -316,7 +348,14 @@ export class Control {
 				conversation.wakePending = undefined;
 				if (!conversation.active) {
 					// A parked owner's withheld report is cancelled by the stop, so nothing remains to acknowledge (RR10 follow-up).
-					if (conversation.disposition === "parked") conversation.notified = true;
+					if (conversation.disposition === "parked") {
+						conversation.notified = true;
+						conversation.rootReport = undefined;
+						// Cancellation releases the dependency even if the owner can't receive a notice now.
+						const { ownerAgentId, runs } = conversation.meta;
+						const run = runs.at(-1);
+						if (ownerAgentId && run) this.get(ownerAgentId)?.edges.delete(edgeKey(ownerAgentId, id, run.runId));
+					}
 					conversation.disposition = "stopped";
 					// A parked or idle stop never finalizes, so it starts its release grace here (re-review RR10).
 					conversation.evictAt ??= this.now() + EVICTION_GRACE_MS;
@@ -363,13 +402,12 @@ export class Control {
 	/** Mark the edge for a child's run as routing; returns the owner if one is still eligible to receive the report. */
 	beginRouting(childAgentId: AgentId, childRunId: RunId): { owner?: Conversation; edge?: OwnerEdge } {
 		const child = this.conversations.get(childAgentId);
-		const ownerId = child?.meta.ownerAgentId;
-		const owner = ownerId ? this.conversations.get(ownerId) : undefined;
+		if (!child?.meta.ownerAgentId) return {};
+		const owner = this.get(child.meta.ownerAgentId);
 		if (!owner) return {};
-		const edge = owner.edges.get(edgeKey(owner.meta.agentId, childAgentId, childRunId)) ?? this.anyEdge(owner, childAgentId);
+		const edge = owner.edges.get(edgeKey(owner.meta.agentId, childAgentId, childRunId));
 		if (edge?.state === "held") edge.state = "routing";
-		const eligible = !owner.meta.stoppedByUser && (owner.active || owner.disposition === "parked");
-		return { owner: eligible ? owner : undefined, edge };
+		return { owner: edge?.state === "released" ? owner : this.reportOwner(child.meta), edge };
 	}
 
 	/** Release an edge once its report is committed to a destination. Idempotent and epoch-checked. */
@@ -380,20 +418,8 @@ export class Control {
 		owner.edges.delete(edge.key);
 	}
 
-	/** A child moving to a new run (continuation) re-points its owner's edge without changing ancestry. */
-	reattachEdge(childAgentId: AgentId, newRunId: RunId): void {
-		const child = this.conversations.get(childAgentId);
-		if (!child?.meta.ownerAgentId) return;
-		this.acquireEdge(child.meta.ownerAgentId, childAgentId, newRunId);
-	}
-
 	heldEdges(conversation: Conversation): OwnerEdge[] {
 		return [...conversation.edges.values()].filter((edge) => edge.state !== "released");
-	}
-
-	private anyEdge(owner: Conversation, childAgentId: AgentId): OwnerEdge | undefined {
-		for (const edge of owner.edges.values()) if (edge.childAgentId === childAgentId) return edge;
-		return undefined;
 	}
 
 	// ---- Names (plan §8) ----
@@ -440,6 +466,7 @@ export class Control {
 		const index = this.waiting.indexOf(agentId);
 		if (index >= 0) this.waiting.splice(index, 1);
 		if (conversation.disposition === "parked" && this.heldEdges(conversation).length === 0) {
+			conversation.rootReport = undefined;
 			conversation.disposition = "evictable";
 			conversation.evictAt = this.now() + EVICTION_GRACE_MS;
 			conversation.meta.finished = true;
@@ -459,10 +486,14 @@ export class Control {
 
 	private reserveRun(conversation: Conversation, invocation: InvocationKind, envelopeIds: string[]): ReserveResult {
 		if (this.running >= this.limits.maxConcurrent) {
-			conversation.wakePending = "admission limit";
+			conversation.wakePending = true;
 			if (!this.waiting.includes(conversation.meta.agentId)) this.waiting.push(conversation.meta.agentId);
 			return { kind: "deferred", reason: "Too many subagents are running; the agent will resume when a slot frees." };
 		}
+		// A parked child withheld its report. Move that same dependency to the resumed run;
+		// adding another would leave the owner waiting for a report that will never be sent.
+		const { ownerAgentId, agentId } = conversation.meta;
+		const parkedRun = conversation.disposition === "parked" ? conversation.meta.runs.at(-1)?.runId : undefined;
 		const runId = this.newRunId();
 		conversation.epoch++;
 		conversation.revision++;
@@ -481,7 +512,6 @@ export class Control {
 		if (envelopeIds.some((id) => !steers.has(id))) conversation.active.queuedTask = true;
 		conversation.meta.runs.push({ runId, invocation, startedAt: conversation.active.startedAt, status: "running" });
 		this.running++;
-		this.reattachEdge(conversation.meta.agentId, runId);
 		try {
 			this.persist(conversation.meta);
 		} catch (persistError) {
@@ -489,9 +519,15 @@ export class Control {
 			this.releaseSlot(conversation);
 			conversation.active = undefined;
 			conversation.disposition = "evictable";
-			conversation.wakePending = "metadata write failed";
+			// No run was admitted and no retry is scheduled. Already routed reports remain in the outbox.
+			conversation.rootReport = undefined;
 			return { kind: "deferred", reason: `Could not record the continuation: ${(persistError as Error).message}` };
 		}
+		if (ownerAgentId) {
+			if (parkedRun) this.get(ownerAgentId)?.edges.delete(edgeKey(ownerAgentId, agentId, parkedRun));
+			this.acquireEdge(ownerAgentId, agentId, runId);
+		}
+		this.expectReport(conversation);
 		return { kind: "reserved", runId };
 	}
 

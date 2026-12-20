@@ -114,6 +114,43 @@ async function setup(t: TestContext, parent: Script, options: { attach?: boolean
 const assignment = { backend: "pane", description: "Inspect pane code", prompt: "Inspect pane routing", name: "worker" };
 const launchScript: Script = ({ index }) => index === 0 ? { tools: [{ name: "Agent", args: assignment }] } : { text: "Parent useful work" };
 
+test("busy root answers questions and receives direct messages without collecting other pane reports until yield", { timeout: 20_000 }, async t => {
+	let finishWork!: () => void, yieldNow!: () => void;
+	const working = new Promise<void>(resolve => { finishWork = resolve; });
+	const collect = new Promise<void>(resolve => { yieldNow = resolve; });
+	t.after(() => { finishWork(); yieldNow(); });
+	const requests: string[] = [];
+	const { harness, fake } = await setup(t, ({ index, messages }) => {
+		requests.push(JSON.stringify(messages));
+		if (index === 0) return { tools: ["first", "second", "third"].map(name => ({ name: "Agent", args: { ...assignment, name } })) };
+		if (index === 1) return { wait: working, then: { tools: [{ name: "TaskList", args: {} }] } };
+		if (index === 2) return { tools: [{ name: "TaskList", args: {} }] };
+		if (index === 3) return { wait: collect, then: { tools: [{ name: "YieldToAgents", args: {} }] } };
+		return { text: "Done" };
+	});
+	const prompt = harness.parent.prompt("Work in parallel", { source: "extension" });
+	await until(() => requests.length === 2);
+	fake.notice("pane-1", "completed", "alpha-report");
+	fake.notice("pane-2", "failed", "beta-report");
+	const question = fake.notice("pane-3", "needs-answer", "Which dataset?");
+	await harness.engine.sendMessage({ to: "main", message: "Check the manifest" }, { ...ROOT_CALLER, agentId: firstProxy(harness).meta.agentId, depth: 1 }, "note");
+	await until(() => harness.engine.agentSnapshots().every(agent => !agent.running));
+	finishWork();
+	await until(() => requests.length === 4 && fake.acknowledgements.length > 0);
+	assert.match(requests[2], /Which dataset/);
+	assert.match(requests[2], /Check the manifest/);
+	assert.doesNotMatch(requests[3], /alpha-report|beta-report/);
+	assert.deepEqual(fake.acknowledgements, [{ noticeId: question.noticeId, rootHasNotice: true }]);
+	yieldNow();
+	await prompt;
+	await until(() => fake.acknowledgements.length === 3);
+	assert.equal(requests.length, 5);
+	assert.match(requests[4], /alpha-report/);
+	assert.match(requests[4], /beta-report/);
+	assert.equal(rootNotices(harness).length, 2, "one question and one batch of reports");
+	assert.equal(harness.engine.hasPendingRootInput(), false);
+});
+
 test("the next parent request can answer two panes while a third keeps running", { timeout: 20_000 }, async (t) => {
 	const names = ["build", "lane", "mesh"];
 	let release!: () => void;
@@ -203,6 +240,7 @@ test("pane needs-answer notice shows the question and SendMessage resumes the sa
 	fake.notice("pane-1", "needs-answer", question);
 	await until(() => rootNotices(harness).length === 1 && !proxy.active);
 	assert.equal(proxy.meta.runs[0].status, "needs-answer");
+	assert.equal(harness.engine.canYield(), false, "the root owes the next answer");
 	const notice = rootNotices(harness)[0];
 	assert.ok(notice.type === "custom_message" && String(notice.content).startsWith(question));
 	assert.match(JSON.stringify(notice), /Reply with SendMessage/);
@@ -211,8 +249,10 @@ test("pane needs-answer notice shows the question and SendMessage resumes the sa
 	await until(() => fake.resumes.length === 1);
 	assert.equal(fake.resumes[0].agentId, "pane-1");
 	assert.match(fake.resumes[0].prompt, /Choose B/);
+	assert.equal(harness.engine.canYield(), true, "the reply opened a new assignment");
 	fake.notice("pane-1", "completed", "Used B");
-	await until(() => !proxy.active);
+	await until(() => fake.acknowledgements.length === 2);
+	assert.equal(harness.engine.canYield(), false);
 	assert.equal(proxy.meta.runs.length, 2);
 });
 

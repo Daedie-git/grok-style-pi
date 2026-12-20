@@ -905,12 +905,26 @@ export class Engine {
 	async userStop(agentId: AgentId): Promise<void> {
 		const affected = [...this.control.descendants(agentId), agentId];
 		const parked = affected.filter((id) => this.control.get(id)?.disposition === "parked");
+		// Snapshot the recipient before requestStop releases the parked child's dependency.
+		const target = parked.includes(agentId) ? this.control.get(agentId) : undefined;
+		const owner = target && this.control.reportOwner(target.meta);
+		const runId = target?.meta.runs.at(-1)?.runId;
+		const notifyOwner = owner && this.control.heldEdges(owner).some(edge => edge.childAgentId === agentId && edge.childRunId === runId);
 		const fresh = this.control.requestStop(agentId, "user");
 		// Idle agents never settle again, so their queues are dropped and parked checkouts released here.
 		for (const id of affected) this.dropQueue(id);
 		for (const id of parked) this.releaseIdleWorktree(id);
 		for (const id of fresh) this.cancelRun(id, "user");
 		this.resendFailedStops(agentId, fresh);
+		// A parked child has no active run to report this stop. Its surviving owner still needs
+		// that handback, just as when the user stops a running child.
+		if (target && runId && notifyOwner) {
+			const { meta } = target;
+			this.route(target, runId, "stopped", {
+				agentId, name: meta.name, description: meta.description, status: "killed", classification: "killed", killedBy: "user",
+				resultText: "Stopped by the user while waiting for children.", resultTruncated: false, transcriptPath: meta.sessionFile, resumable: false,
+			}, this.foregroundWaiters.has(agentId));
+		}
 		this.emit({ type: "stopped", agentId });
 	}
 
@@ -1132,7 +1146,10 @@ export class Engine {
 			if (!notice) continue;
 			// Every successful destination acknowledgement (root history or an owner's inbox) makes the run evictable.
 			const conversation = this.control.get(notice.agentId);
-			if (conversation) conversation.notified = true;
+			if (conversation) {
+				conversation.notified = true;
+				this.control.finishReport(conversation, notice.runId);
+			}
 			this.paneRuns.acknowledgeDestination(notice.agentId, notice.runId);
 		}
 	}
@@ -1323,7 +1340,11 @@ export class Engine {
 		const attempted = this.stopHookAttempted.delete(runId);
 		// While a foreground caller is still waiting for this conversation, its reports stay passive (the caller receives them).
 		const passive = Boolean(record?.deliveredSynchronously) || (this.foregroundWaiters.has(agentId) && !queuedTask);
-		const exiting = this.afterSettle(conversation, runId, outcome, result, finalized, passive, attempted).catch(() => undefined);
+		if (passive && finalized.report) this.control.finishReport(conversation, runId);
+		const exiting = this.afterSettle(conversation, runId, outcome, result, finalized, passive, attempted).catch(error => {
+			this.control.finishReport(conversation, runId);
+			this.reportDiagnostics(agentId, [`Could not finish reporting run ${runId}: ${String(error)}`]);
+		});
 		if (!finalized.continuation) {
 			// reserveContinuation defers while this is set, so a new run never starts against a checkout being cleaned up.
 			const fence = exiting.then(() => {
@@ -1434,7 +1455,9 @@ export class Engine {
 	/** Deliver an accepted envelope: into the live run, or by reserving a continuation (plan §8, §16.1). */
 	private async dispatchEnvelope(agentId: AgentId, envelope: Envelope): Promise<SendReceipt> {
 		const conversation = this.control.get(agentId);
-		if (conversation && !conversation.active) {
+		// An internal child report has no sender to handle a refusal. Reserve its owner's wake first:
+		// startContinuation revalidates it before launch and reports any refusal as a failed run.
+		if (conversation && !conversation.active && !envelope.noticeKey) {
 			const refusal = await this.continuationRefusal(conversation);
 			if (refusal) {
 				this.inbox(agentId).setState(envelope.id, "refused", { refusedReason: refusal });
@@ -1708,10 +1731,11 @@ export class Engine {
 
 	// ---- Root delivery (plan §7, §16.10) ----
 
-	private pendingRoot() {
+	private pendingRoot(deferReports = false) {
 		const root = this.root;
 		if (!root?.ready || root.generation !== this.generation || root.uiPromptOpen > 0 || !this.outbox) return;
-		const notices = this.outbox.pending("root");
+		const notices = this.outbox.pending("root").filter(notice =>
+			!deferReports || notice.passive || notice.payload.status === "needs-answer");
 		const messages = this.mainInbox().undelivered().filter((envelope) => envelope.state === "pending");
 		if (!notices.length && !messages.length) return;
 		const entries: CustomMessageEntryDraft[] = messages.map((envelope) => ({
@@ -1736,12 +1760,28 @@ export class Engine {
 		return this.pendingRoot()?.wake === true;
 	}
 
+	/** Do not end the conversation on an empty yield with nothing left to wake it. */
+	canYield(): boolean {
+		if (!this.root?.ready || this.root.uiPromptOpen) return false;
+		if (this.hasPendingRootInput()) return true;
+		for (const agent of this.control.conversations.values()) {
+			if (agent.meta.backend === "herdr" && !this.herdrAvailable()) continue;
+			if (this.control.hasRootAssignment(agent)) return true;
+		}
+		return this.workflowSnapshots().some(task => task.status === "running");
+	}
+
 	/** Keep busy-root deliveries in the journal, not Pi's discardable steering queue. A draft isn't a receipt. */
 	rootBoundary(event: TurnEndEvent | AgentBeforeSettleEvent): BoundaryResult | undefined {
 		this.observeReceipts();
 		// An error ends the low-level loop. Let Pi retry first, then deliver at the next successful turn or before settlement.
 		if (event.type === "turn_end" && event.outcome === "error") return;
-		const batch = this.pendingRoot();
+		// A tool round is independent work unless the coordinator explicitly yielded or went to sleep.
+		// With a restricted tool loadout, don't withhold reports the model has no way to collect.
+		const deferReports = event.type === "turn_end" && event.outcome === "completed" && event.toolResults.length > 0
+			&& !event.toolResults.some(result => !result.isError && (result.toolName === "YieldToAgents" || result.toolName === "clock__sleep"))
+			&& this.root?.pi.getActiveTools().includes("YieldToAgents");
+		const batch = this.pendingRoot(deferReports);
 		if (!batch) return;
 		return {
 			entries: [...event.entries, ...batch.entries],
@@ -1874,7 +1914,7 @@ export interface AgentSnapshot {
 }
 
 export type EngineEvent =
-	/** A message or non-passive report is ready for the root's next turn boundary. */
+	/** A message or non-passive report is ready; wake a sleeping root. */
 	| { type: "root-message"; agentId: AgentId; runId?: RunId }
 	| { type: "spawned"; agentId: AgentId; runId: RunId; meta: AgentMeta; effortLabel?: string }
 	| { type: "run-event"; agentId: AgentId; runId: RunId; event: import("./types.ts").BackendEvent }

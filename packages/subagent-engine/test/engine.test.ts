@@ -116,6 +116,85 @@ test("background Agent returns at once and its completion wakes the idle parent"
 	assert.match(String(notice.content), /Y is in lib\/y\.ts/);
 });
 
+test("yield with no ready report leaves Pi idle, accepts a user prompt, and wakes on completion", { timeout: 20_000 }, async t => {
+	let release!: () => void;
+	const worker = new Promise<void>(resolve => { release = resolve; });
+	const requests: string[] = [];
+	const h = await createHarness({
+		parent: ({ index, messages }) => {
+			requests.push(JSON.stringify(messages));
+			if (index === 0) return { tools: [{ name: "Agent", args: { description: "Research", prompt: "Check" } }] };
+			if (index === 1) return { tools: [{ name: "YieldToAgents", args: {} }] };
+			return { text: "Done" };
+		},
+		child: () => () => ({ wait: worker, then: { text: "late-report" } }),
+	});
+	t.after(() => { release(); return h.close(); });
+	await h.parent.prompt("Delegate", { source: "extension" });
+	assert.equal(requests.length, 2);
+	assert.equal(h.parent.isStreaming, false);
+	await h.parent.prompt("Separate user question");
+	assert.match(requests[2], /Separate user question/);
+	release();
+	await until(() => requests.length === 4 && !h.parent.isStreaming);
+	assert.match(requests[3], /late-report/);
+	assert.equal(h.engine.hasPendingRootInput(), false);
+});
+
+for (const enabled of [true, false]) test(`uncollected reports reach the root ${enabled ? "at settlement" : "after a tool round without YieldToAgents"}`, async t => {
+	const requests: string[] = [];
+	const h = await createHarness({
+		parent: ({ index, messages }) => {
+			requests.push(JSON.stringify(messages));
+			if (index === 0) {
+				h.engine.recordWorkflowCompletion({ taskId: "task", runId: "run", name: "check", status: "completed", journalFile: "journal",
+					result: { status: "completed", result: "workflow-verdict", agentCount: 1, failures: [], logs: [], durationMs: 1 } });
+				return { tools: [{ name: "TaskList", args: {} }] };
+			}
+			return { text: "Done" };
+		},
+		child: () => () => ({ text: "unused" }),
+	});
+	t.after(() => h.close());
+	if (!enabled) h.parent.setActiveToolsByName(h.parent.getActiveToolNames().filter(name => name !== "YieldToAgents"));
+	await h.parent.prompt("Work", { source: "extension" });
+	assert.equal(requests.length, enabled ? 3 : 2);
+	assert.equal(requests.filter(request => request.includes("workflow-verdict")).length, 1);
+	assert.match(requests.at(-1)!, /workflow-verdict/);
+});
+
+test("a yield batched with another tool collects reports without ending the turn", async t => {
+	const requests: string[] = [];
+	const h = await createHarness({
+		parent: ({ index, messages }) => {
+			requests.push(JSON.stringify(messages));
+			if (index === 0) {
+				h.engine.recordWorkflowCompletion({ taskId: "task", runId: "run", name: "check", status: "completed", journalFile: "journal",
+					result: { status: "completed", result: "mixed-verdict", agentCount: 1, failures: [], logs: [], durationMs: 1 } });
+				return { tools: [{ name: "YieldToAgents", args: {} }, { name: "TaskList", args: {} }] };
+			}
+			return { text: "Done" };
+		},
+		child: () => () => ({ text: "unused" }),
+	});
+	t.after(() => h.close());
+	await h.parent.prompt("Collect", { source: "extension" });
+	assert.equal(requests.length, 2);
+	assert.match(requests[1], /mixed-verdict/);
+	assert.equal(toolResultText(h.parent, "TaskList").length, 1);
+});
+
+test("an empty yield without outstanding work does not strand the coordinator", async t => {
+	const h = await createHarness({
+		parent: ({ index }) => index === 0 ? { tools: [{ name: "YieldToAgents", args: {} }] } : { text: "Nothing left" },
+		child: () => () => ({ text: "unused" }),
+	});
+	t.after(() => h.close());
+	await h.parent.prompt("Check", { source: "extension" });
+	assert.equal(h.requests.parent, 2);
+	assert.equal(h.parent.getLastAssistantText(), "Nothing left");
+});
+
 test("maxTurns ends a tool loop after the last allowed batch without another model request", { timeout: 20_000 }, async (t) => {
 	t.mock.method(globalThis, "fetch", async () => { throw new Error("Network access forbidden"); });
 	const harness = await createHarness({

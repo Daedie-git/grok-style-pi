@@ -45,7 +45,7 @@ export function compileToolSurface(input: SurfaceInput): ToolSurface {
 	const names = new Set(available.map((tool) => tool.name));
 	const result: ToolSurface = { active: [], excluded: [], invalid: [], unavailable: [] };
 	if (input.isFork) {
-		result.active = [...(input.parentTools ?? [])].filter((name) => name !== "needs_answer");
+		result.active = [...(input.parentTools ?? [])].filter((name) => name !== "needs_answer" && name !== "YieldToAgents");
 		result.unavailable = unique(result.active.filter((name) => !names.has(name)));
 		result.excluded = unique([...names].filter((name) => !result.active.includes(name)));
 		return result;

@@ -275,6 +275,44 @@ function seedRepository(root: string): void {
 	git("commit", "-qm", "seed");
 }
 
+for (const scenario of ["foreground", "foreground with withdrawn task", "background"]) test(`yield during cleanup: ${scenario}`, { timeout: 15_000 }, async t => {
+	noNetwork(t);
+	const background = scenario === "background";
+	const cleaning = deferred(), yieldNow = deferred(), release = deferred();
+	const h = await createHarness({
+		parent: ({ index }) => {
+			if (index === 0) return { tools: [{ name: "Agent", args: { description: "Isolated", prompt: "Check", isolation: "worktree", run_in_background: background } }] };
+			if (index === 1) return { wait: yieldNow.promise, then: { tools: [{ name: "YieldToAgents", args: {} }] } };
+			return { text: "Final answer" };
+		},
+		child: () => () => ({ text: "Finished" }),
+	});
+	t.after(() => { yieldNow.resolve(); release.resolve(); return h.close(); });
+	seedRepository(h.root);
+	const engine = h.engine as unknown as { releaseWorktree(meta: AgentMeta): Promise<boolean> };
+	const cleanup = engine.releaseWorktree.bind(engine);
+	engine.releaseWorktree = async meta => {
+		cleaning.resolve();
+		await release.promise;
+		return cleanup(meta);
+	};
+	const prompt = h.parent.prompt("Delegate", { source: "extension" });
+	await cleaning.promise;
+	const [to] = h.children.keys();
+	if (scenario === "foreground with withdrawn task") {
+		const queued = await h.engine.sendMessage({ to, message: "Follow up", queue: true }, ROOT_CALLER, "queue");
+		assert.ok(queued.envelopeId);
+		assert.ok(!h.engine.editQueue({ to, action: "withdraw", id: queued.envelopeId }, ROOT_CALLER).isError);
+	}
+	yieldNow.resolve();
+	await prompt;
+	assert.equal(h.requests.parent, background ? 2 : 3);
+	release.resolve();
+	await h.engine.teardown(to);
+	await until(() => h.requests.parent === 3 && !h.parent.isStreaming);
+	assert.equal(h.parent.getLastAssistantText(), "Final answer");
+});
+
 test("a continuation requested at settlement cannot lose its active worktree to prior-run cleanup", { timeout: 15_000 }, async t => {
 	noNetwork(t);
 	const holdContinuation = deferred(), continuationStarted = deferred();
@@ -472,6 +510,113 @@ test("failed foreground Agent results still bill all child usage exactly once", 
 	await harness.engine.readResult(id, ROOT_CALLER, {});
 	await harness.engine.readResult(id, ROOT_CALLER, {});
 	assert.equal(harness.parent.getSessionStats().tokens.total, before, "result reads do not charge child usage again");
+});
+
+for (const revoke of [false, true]) test(`yield during a parked owner's eligibility check (revoked: ${revoke})`, { timeout: 15_000 }, async t => {
+	noNetwork(t);
+	const child = deferred(), checking = deferred(), resume = deferred();
+	const requests: string[] = [];
+	let owner = "";
+	const h = await createHarness({
+		agentFiles: { "owner.md": "---\nname: owner\ndescription: owner\n---\nDelegate." },
+		parent: ({ index, messages }) => {
+			requests.push(JSON.stringify(messages));
+			if (index === 0) return { tools: [{ name: "Agent", args: { description: "Owner", prompt: "Delegate", subagent_type: "owner" } }] };
+			if (index === 1) return { wait: checking.promise, then: { tools: [{ name: "YieldToAgents", args: {} }] } };
+			return { text: "Done" };
+		},
+		child: id => {
+			owner ||= id;
+			return ({ index }) => id !== owner ? { wait: child.promise, then: { text: "child report" } }
+				: index === 0 ? { tools: [{ name: "Agent", args: { description: "Child", prompt: "Check" } }] }
+				: { text: index === 1 ? "parking" : "owner verdict" };
+		},
+	});
+	t.after(() => { child.resolve(); checking.resolve(); resume.resolve(); return h.close(); });
+	const prompt = h.parent.prompt("Delegate", { source: "extension" });
+	await until(() => h.engine.control.get(owner)?.disposition === "parked");
+	await h.engine.teardown(owner);
+	const definitions = await h.engine.definitions();
+	t.mock.method(h.engine, "definitions", async () => {
+		checking.resolve();
+		await resume.promise;
+		return revoke ? { ...definitions, active: new Map() } : definitions;
+	}, { times: 1 });
+	child.resolve();
+	await prompt;
+	assert.equal(requests.length, 2, "yield must not issue another request while the owner resumes");
+	resume.resolve();
+	await until(() => requests.length === 3 && !h.parent.isStreaming);
+	assert.match(requests[2], revoke ? /no longer available/ : /owner verdict/);
+	assert.equal(h.engine.canYield(), false);
+});
+
+for (const asking of [false, true]) test(`stopping a parked nested worker releases its owner's assignment (awaiting answer: ${asking})`, { timeout: 15_000 }, async t => {
+	noNetwork(t);
+	const gate = deferred(), ids: string[] = [];
+	const delegate = () => ({ tools: [{ name: "Agent", args: { description: "Nested", prompt: "Check" } }] });
+	const h = await createHarness({
+		parent: ({ index }) => index === 0 ? delegate() : { text: "Done" },
+		child: id => {
+			const depth = ids.push(id);
+			return ({ index }) => {
+				if (depth === 3) return { wait: gate.promise, then: { text: "unused" } };
+				if (index === 0) return delegate();
+				if (depth === 1 && index === 1 && asking) return { tools: [{ name: "needs_answer", args: { question: "Proceed?" } }] };
+				return { text: index === 1 ? "parking" : "owner finished" };
+			};
+		},
+	});
+	t.after(() => { gate.resolve(); return h.close(); });
+	await h.parent.prompt("Delegate", { source: "extension" });
+	await until(() => ids.length === 3 && h.engine.control.get(ids[1])?.disposition === "parked"
+		&& h.engine.control.get(ids[0])?.disposition === (asking ? "evictable" : "parked"));
+	await h.engine.userStop(ids[1]);
+	if (asking) {
+		assert.equal(h.requests.children.get(ids[0]), 2, "a stop must not answer the question");
+		await h.engine.sendMessage({ to: ids[0], message: "Proceed" }, ROOT_CALLER, "reply");
+	}
+	await until(() => h.engine.control.activeRuns() === 0 && !h.parent.isStreaming);
+	assert.equal(h.requests.children.get(ids[1]), 2, "the stopped worker never resumes");
+	assert.match(JSON.stringify(h.parent.messages), /owner finished/);
+	assert.equal(h.engine.canYield(), false);
+});
+
+test("a nested foreground report cannot park its owner behind worktree cleanup", { timeout: 15_000 }, async t => {
+	noNetwork(t);
+	const cleaning = deferred(), release = deferred(), collect = deferred();
+	let owner = "", child = "";
+	const requests: string[] = [];
+	const h = await createHarness({
+		parent: ({ index, messages }) => {
+			requests.push(JSON.stringify(messages));
+			if (index === 0) return { tools: [{ name: "Agent", args: { description: "Owner", prompt: "Delegate" } }] };
+			if (index === 1) return { wait: collect.promise, then: { tools: [{ name: "YieldToAgents", args: {} }] } };
+			return { text: "Done" };
+		},
+		child: id => {
+			if (!owner) owner = id;
+			else child = id;
+			return ({ index }) => id === owner && index === 0
+				? { tools: [{ name: "Agent", args: { description: "Child", prompt: "Check", run_in_background: false, isolation: "worktree" } }] }
+				: { text: id === owner ? "owner verdict" : "nested result" };
+		},
+	});
+	t.after(() => { release.resolve(); collect.resolve(); return h.close(); });
+	seedRepository(h.root);
+	const engine = h.engine as unknown as { releaseWorktree(meta: AgentMeta): Promise<boolean> };
+	const cleanup = engine.releaseWorktree.bind(engine);
+	engine.releaseWorktree = async meta => { cleaning.resolve(); await release.promise; return cleanup(meta); };
+	const prompt = h.parent.prompt("Delegate", { source: "extension" });
+	await cleaning.promise;
+	await until(() => !h.engine.control.get(owner)?.active);
+	release.resolve();
+	await h.engine.teardown(child);
+	collect.resolve();
+	await prompt;
+	assert.equal(requests.length, 3);
+	assert.match(requests[2], /owner verdict/);
+	assert.equal(h.engine.canYield(), false);
 });
 
 test("a nested foreground child's passive notice never queues input or relaunches its owner", { timeout: 10_000 }, async t => {
@@ -738,13 +883,16 @@ test("a restart after a pane accepted a continuation does not run its input agai
 	harness.engine.detachRoot();
 	recovered = new Engine({ ...internals.deps, agentDir: snapshot });
 	await recovered.bindRoot(root.pi, root.ctx);
+	assert.equal(recovered.canYield(), false, "a detached pane cannot wake the coordinator");
 	recovered.attachHerdr(port as never);
+	assert.equal(recovered.canYield(), true, "the restored pane owns its outstanding report");
 	assert.equal(recovered.inbox(id).undelivered().length, 0);
 	port.complete(recovered.control.get(id)!.meta);
 	const conversation = recovered.control.get(id)!;
 	await until(() => !conversation.active);
 	await new Promise(resolve => setTimeout(resolve, 200));
 	assert.deepEqual(port.prompts, ["execute exactly once"]);
+	assert.equal(recovered.canYield(), false);
 });
 
 test("withdrawing the task a finished worktree agent was parked for still removes its unchanged worktree", { timeout: 20_000 }, async t => {
@@ -878,7 +1026,9 @@ test("a user stop of an owner parked on its running child removes the owner's wo
 	const original = engine.releaseWorktree.bind(engine);
 	let childActiveAtRelease: boolean | undefined;
 	engine.releaseWorktree = async (meta: unknown) => { if (meta === ownerConversation.meta) childActiveAtRelease = Boolean(child.active); return original(meta); };
+	assert.equal(harness.engine.canYield(), true);
 	await harness.engine.userStop(owner);
+	assert.equal(harness.engine.canYield(), false, "the stopped owner no longer owes a report");
 	await until(() => ownerConversation.meta.worktreeCleanlyRemoved === true && !ownerConversation.exiting && !child.active, 8000);
 	assert.equal(childActiveAtRelease, false);
 	assert.equal(ownerConversation.meta.worktreeCleanlyRemoved, true);

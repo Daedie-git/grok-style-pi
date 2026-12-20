@@ -301,9 +301,11 @@ for (const message of [false, true]) test(`persistent sleep wakes for a backgrou
 	let release!: () => void, finish!: () => void;
 	const awake = new Promise<void>(resolve => { finish = resolve; });
 	const sleeping = new Promise<void>(resolve => { release = resolve; });
-	const h = await setup(t, ({ index }) => {
+	let afterSleep = "";
+	const h = await setup(t, ({ index, messages }) => {
 		if (index === 0) return { tools: [agent({ run_in_background: true })] };
 		if (index === 1) return { tools: [{ name: "clock__sleep", args: { duration_ms: 3000 } }] };
+		if (index === 2) afterSleep = JSON.stringify(messages);
 		return { text: "Done" };
 	}, () => async ({ index }) => {
 		await sleeping;
@@ -318,5 +320,5 @@ for (const message of [false, true]) test(`persistent sleep wakes for a backgrou
 	await h.parent.prompt("/codex-mode persistent");
 	await h.parent.prompt("Delegate and sleep");
 	assert.match(toolResultText(h.parent, "clock__sleep")[0], /interrupted/);
-	assert.match(JSON.stringify(h.parent.messages), message ? /Progress/ : /Final report/);
+	assert.match(afterSleep, message ? /Progress/ : /Final report/);
 });

@@ -236,6 +236,8 @@ test("real Grok integration dispatches Agent in a Pi tool loop and records compl
 	assert.match(h.activity[0].output, /Child report/);
 	assert.match(h.activity[0].model!, /claude-sonnet/);
 	assert.equal(h.activity[0].stop, undefined);
+	assert.ok(h.session.getActiveToolNames().includes("YieldToAgents"));
+	assert.ok(!h.children[0].getAllTools().some(tool => tool.name === "YieldToAgents"));
 	for (const name of ["Agent", "SendMessage", "TaskStop", "TaskCreate", "TaskGet", "TaskList", "TaskUpdate"]) assert.ok(h.session.getAllTools().some((tool) => tool.name === name));
 	for (const session of [h.session, h.children[0]]) {
 		assert.ok(!session.getAllTools().some((tool) => ["get_subagent_result", "steer_subagent"].includes(tool.name)));

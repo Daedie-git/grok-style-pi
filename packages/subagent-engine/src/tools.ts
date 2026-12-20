@@ -5,7 +5,7 @@ import { allowedModelsHint, DEFAULT_CLAUDE_MODELS } from "./context/claude-model
 import type { AgentParams, Caller, Engine, ToolText } from "./engine.ts";
 import { agentToolDescription, MESSAGE_QUEUE_DESCRIPTION, SEND_MESSAGE_DESCRIPTION, TASK_STOP_DESCRIPTION, type PolicyInput } from "./policy/text.ts";
 
-export const ENGINE_TOOL_NAMES = ["Agent", "SendMessage", "MessageQueue", "TaskStop"] as const;
+export const ENGINE_TOOL_NAMES = ["Agent", "YieldToAgents", "SendMessage", "MessageQueue", "TaskStop"] as const;
 
 export interface ToolOptions {
 	policy: () => PolicyInput;
@@ -20,6 +20,22 @@ export interface ToolOptions {
 /** `engine` is resolved per call: after a reload the root's tools route to the adopted engine (plan §17.11). */
 export function registerEngineTools(pi: ExtensionAPI, engine: Engine | (() => Engine), caller: Caller, options: ToolOptions): void {
 	const current = typeof engine === "function" ? engine : () => engine;
+	if (!caller.agentId) pi.registerTool(defineTool({
+		name: "YieldToAgents",
+		label: "Yield to agents",
+		exposure: "model-only",
+		description: "Collect all ready background agent and workflow reports. If none are ready and work is confirmed outstanding, end this turn without blocking; a report, question or user input wakes you. Call alone, not alongside other tools.",
+		promptGuidelines: ["In the root conversation, routine background reports stay silent while you work. Continue independent work, then call YieldToAgents alone when you need results, before giving a final answer. Questions and direct messages arrive automatically."],
+		parameters: Type.Object({}, { additionalProperties: false }),
+		async execute() {
+			const owner = current();
+			if (!owner.canYield) throw new Error("This session retained an older agent engine on reload. Start a new session to use YieldToAgents.");
+			const pending = owner.canYield();
+			// The boundary appends reports through the normal receipt path and continues if any are ready.
+			const text = pending ? "Collecting background reports." : "No confirmed outstanding background reports. Continue without waiting.";
+			return { content: [{ type: "text" as const, text }], details: {}, terminate: pending };
+		},
+	}));
 	if (caller.agentId && !caller.isFork && !current().control.get(caller.agentId)?.meta.workflow) pi.registerTool(defineTool({
 		name: "needs_answer",
 		label: "Needs Answer",

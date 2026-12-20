@@ -42,10 +42,10 @@ test("a close never reopens, and Ctrl-click without a target is consumed without
 });
 
 test("tool headers and bodies follow one gesture table", () => {
-	for (const name of ["bash", "read", "grep", "edit", "write", "ls", "find"]) {
+	for (const name of ["bash", "read", "grep", "edit", "write", "ls", "find", "YieldToAgents"]) {
 		const opened: OpenTarget[] = [];
 		const tool = wrapWithDiamondRenderer(original(name), { onModifierOpen: (target) => opened.push(target) });
-		const args = name === "bash" ? { command: "ls" } : { path: "src/a.ts" };
+		const args = name === "bash" ? { command: "ls" } : name === "YieldToAgents" ? {} : { path: "src/a.ts" };
 		const context = { args, state: {} as any, expanded: true, cwd: "/repo", invalidate() {} };
 		const header = tool.renderCall(args, theme, context) as any;
 		const result = { content: [{ type: "text", text: "one\ntwo" }] };
@@ -54,7 +54,7 @@ test("tool headers and bodies follow one gesture table", () => {
 			header: (event) => header.handleMouse(event), body: (event) => body().handleMouse(event),
 			isOpen: () => /one/.test(plain(body())),
 			closeNeedsAlt: name === "edit",
-			opened: name === "bash" ? undefined : () => opened,
+			opened: args.path ? () => opened : undefined,
 		});
 	}
 });

@@ -6,6 +6,7 @@ import { childCodexRequest } from "../src/extension/codex/child.ts";
 import type { ToolTransform } from "../src/tools/register-extension.ts";
 import { createHerdrSubagents, type HerdrSubagentOptions } from "../packages/herdr-subagents/src/herdr/extension.ts";
 import type { HerdrBackendHandle } from "../packages/herdr-runner/src/backend.ts";
+import { installSkillPrompt } from "../packages/subagent-engine/src/skill-prompt.ts";
 import { HerdrBackendAdapter } from "../packages/subagent-engine/src/backends/herdr.ts";
 import type { Engine } from "../packages/subagent-engine/src/engine.ts";
 import { createSubagentEngine, inChildContext, type SubagentEngineOptions } from "../packages/subagent-engine/src/extension.ts";
@@ -94,6 +95,8 @@ export function createGrokSubagents(options: {
 			},
 		});
 		await loadSubagentExtension(pi, withoutTerminalHost(env), { herdr: unavailable, current: engine }, features.toolStyling, runtime.styleTool);
+		// Run after Herdr's pane child has narrowed its active tools.
+		installSkillPrompt(pi);
 		if (inHerdr && features.toolStyling) pi.registerMessageRenderer("herdr-subagent-notification", createHerdrNotificationRenderer());
 	};
 }

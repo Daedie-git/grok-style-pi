@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai";
 import { createSubagentEngine } from "../src/extension.ts";
 import { createHarness, toolResultText, until } from "./fixtures/harness.ts";
 
@@ -245,6 +246,7 @@ test("SendMessage steers a running agent and resumes a finished one with the sam
 test("SendMessage to a finished agent resumes the same conversation in a new run", { timeout: 20_000 }, async (t) => {
 	t.mock.method(globalThis, "fetch", async () => { throw new Error("Network access forbidden"); });
 	const childSeen: string[] = [];
+	const childPrompts: string[] = [];
 	let agentId = "";
 	const harness = await createHarness({
 		parent: ({ index, messages }) => {
@@ -257,6 +259,7 @@ test("SendMessage to a finished agent resumes the same conversation in a new run
 		},
 		child: () => ({ index, messages }) => {
 			childSeen.push(JSON.stringify(messages));
+			childPrompts.push(getCurrentSystemPrompt(messages as { role: string }[]));
 			return { text: index === 0 ? "3 files" : "2 directories" };
 		},
 	});
@@ -266,6 +269,8 @@ test("SendMessage to a finished agent resumes the same conversation in a new run
 	await until(() => harness.parent.messages.some((message) => /2 directories/.test(JSON.stringify(message))), 10_000);
 	assert.equal(harness.children.size, 1);
 	assert.match(childSeen[1], /3 files/, "the resumed run keeps the earlier conversation");
+	assert.equal(childPrompts[1].match(/Delegation policy/g)?.length, 1);
+	assert.equal(childSeen[1].match(/Available agent types/g)?.length, 1);
 	const runs = harness.engine.control.get(agentId)!.meta.runs;
 	assert.deepEqual(runs.map((run) => [run.invocation, run.status]), [["spawn", "completed"], ["continue", "completed"]]);
 });
@@ -331,6 +336,47 @@ test("an earlier forced system prompt retains explicit-only delegation guidance"
 	assert.match((head as { content: string }).content, /^Prior instructions\n\nDelegation policy[\s\S]*Delegate only when the user explicitly requests/);
 });
 
+for (const start of ["idle notification", "early enable", "late enable", "late forced prompt"] as const) {
+	test(`explicit-only guard follows the callable Agent declaration: ${start}`, async (t) => {
+		let notify!: () => void;
+		let active: string[] = [];
+		const requests: { role: string }[][] = [];
+		const harness = await createHarness({
+			env: { PI_SUBAGENT_AUTONOMY: "explicit" },
+			install: options => async pi => {
+				notify = () => pi.sendMessage({ customType: "notify", content: "hi", display: false }, { triggerTurn: true });
+				const enable = () => { if (active.length) pi.setActiveTools(active); };
+				if (start === "early enable") pi.on("before_agent_start", enable);
+				await createSubagentEngine(options)(pi);
+				if (start === "late enable") pi.on("before_agent_start", enable);
+				if (start === "late forced prompt") pi.on("before_agent_start", () => ({ systemPrompt: "Replacement" }));
+			},
+			parent: ({ messages }) => { requests.push(messages as { role: string }[]); return { text: "ok" }; },
+			child: () => () => ({ text: "unused" }),
+		});
+		t.after(() => harness.close());
+		if (start === "idle notification") {
+			notify();
+			await until(() => requests.length > 0 && !harness.parent.isStreaming);
+		} else {
+			if (start !== "late forced prompt") {
+				const all = harness.parent.getActiveToolNames();
+				harness.parent.setActiveToolsByName(["ls"]);
+				await harness.parent.prompt("Restricted");
+				assert.doesNotMatch(JSON.stringify(requests[0]), /Delegate only when|Delegation policy|Available agent types/);
+				active = all;
+			}
+			await harness.parent.prompt("Now enabled");
+		}
+		const request = requests.at(-1)!;
+		const agent = getCurrentTools(request).find(tool => tool.name === "Agent");
+		assert.ok(agent);
+		assert.match(agent.description, /Delegate only when the user explicitly requests agents or names an offered agent type/);
+		assert.doesNotMatch(agent.description, /Delegation heuristics|known-file or known-symbol/);
+		assert.match(JSON.stringify(request), /Available agent types/);
+	});
+}
+
 test("a delegating child gets structured guidance and only its granted agent types", async (t) => {
 	let request: unknown[] = [];
 	const harness = await createHarness({
@@ -345,8 +391,44 @@ test("a delegating child gets structured guidance and only its granted agent typ
 	await harness.parent.prompt("Launch limited", { source: "extension" });
 	const head = request[0] as { sections?: { delegation?: string } };
 	assert.match(head.sections?.delegation ?? "", /Delegate only when the user explicitly requests/);
+	assert.doesNotMatch(JSON.stringify(request), /A fork inherits|prefer an offered fork|more than 3 queries/);
 	assert.match(JSON.stringify(request[1]), /explore:/);
 	assert.doesNotMatch(JSON.stringify(request[1]), /general-purpose:|review:/);
+});
+
+test("a live tool restriction suppresses delegation until enabled and retracts earlier offers", async (t) => {
+	const requests: { role: string }[][] = [];
+	let restricted = true;
+	const harness = await createHarness({
+		install: options => pi => {
+			// Herdr pane restrictions are applied before the engine's handler, not at registration.
+			pi.on("before_agent_start", () => {
+				if (restricted) pi.setActiveTools(pi.getActiveTools().filter(name => name !== "Agent"));
+			});
+			return createSubagentEngine(options)(pi);
+		},
+		parent: ({ messages }) => { requests.push(messages as { role: string }[]); return { text: "ok" }; },
+		child: () => () => ({ text: "unused" }),
+	});
+	t.after(() => harness.close());
+	const active = harness.parent.getActiveToolNames();
+	await harness.parent.prompt("Restricted");
+	assert.doesNotMatch(JSON.stringify(requests[0]), /Delegation policy|Available agent types|Agent type changes/);
+	restricted = false;
+	harness.parent.setActiveToolsByName(active);
+	await harness.parent.prompt("Enabled");
+	assert.match(getCurrentSystemPrompt(requests[1]), /Delegation policy/);
+	assert.match(JSON.stringify(requests[1]), /Available agent types/);
+	const agent = getCurrentTools(requests[1]).find(tool => tool.name === "Agent")!;
+	assert.doesNotMatch(agent.description, /Delegation heuristics|prefer an offered fork/);
+	assert.match(agent.description, /batch Agent calls/);
+	const { prompt, run_in_background } = (agent.parameters as { properties: Record<string, { description: string }> }).properties;
+	assert.match(prompt.description, /no parent conversation.*what you already ruled out/);
+	assert.match(run_in_background.description, /no useful independent work remains/);
+	restricted = true;
+	await harness.parent.prompt("Restricted again");
+	assert.doesNotMatch(getCurrentSystemPrompt(requests[2]), /Delegation policy/);
+	assert.match(JSON.stringify(requests[2]), /Removed; no longer executable:/);
 });
 
 test("committing a listing and changing tools preserve the first request's prompt and input order", async (t) => {

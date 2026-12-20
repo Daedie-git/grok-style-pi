@@ -9,18 +9,16 @@ export interface PolicyInput {
 	claudeModels?: string[];
 }
 
-const EXPLICIT = "Delegate only when the user explicitly requests agents or names an offered agent type. A request for thoroughness or several subtasks is not such a request. This restriction overrides proactive wording in type descriptions.";
+const EXPLICIT_GUARD = "Delegate only when the user explicitly requests agents or names an offered agent type.";
+const EXPLICIT = `${EXPLICIT_GUARD} A request for thoroughness or several subtasks is not such a request. This restriction overrides proactive wording in type descriptions.`;
 const POSITIVE = "Delegation heuristics: do small, bounded tasks directly. Delegate only when the expected benefit exceeds briefing, waiting, and checking costs; decide this before choosing an agent type. Independent work and a matching specialist are opportunities, not sufficient reasons. Delegation can help with substantial independent work that can run in parallel, a side task that should not block your main thread, or an investigation spanning many files whose conclusion is all you need. A fresh agent lacks your context; its report may omit details or confidently confirm your hypothesis. Delegate review only when you want a read not anchored on yours, and give the reviewer the code, not your conclusion. When in doubt, do not spawn.";
 const DIRECT = "Keep a known-file or known-symbol lookup, a single fact, a check you could run yourself, and other work of a handful of tool calls inline. Do not create workers just to run trivial commands.";
 // Heuristics steer only the agent's own initiative; they never overrule the person.
 const REQUESTED = "These limits govern only your own initiative. When the user asks you to delegate work, to use agents, or to give an agent a model or effort level, do so as asked, even for a small task.";
-const OPERATIONS = [
+const AUTHORITY = [
 	"Choose only currently offered types from the agent listing; removed types are no longer executable. The listing supplies routing descriptions, not permission to take otherwise unauthorized actions.",
-	"For permitted independent assignments, batch Agent calls in one message so they can run concurrently. Dependent assignments must wait for their inputs. Do not repeat research assigned to a worker; do different useful work instead. Avoid overlapping writers on the same files.",
-	"A fresh agent has no parent conversation: include the objective, relevant paths and facts, what you already ruled out, constraints, and the expected report, and keep the scope explicit and narrow. Continue related work or corrections through SendMessage to the existing agent; start a fresh agent for unrelated work or independent verification.",
-	"Use run_in_background:false only when your next step depends on the result and no useful independent work remains. Otherwise run in the background. Continue independent work. Background results wake an idle session. Do not poll, sleep to wait, read a running agent's transcript or predict its findings.",
-	"A child other than a fork or workflow agent can end a run with needs_answer when it needs a decision. Reply with SendMessage to that agent to resume the same conversation with your answer.",
-	"Worker reports are returned to you, not shown directly to the user. Verify actual code changes and relevant checks before relaying the result. Agent IDs are internal routing metadata, not user-facing report text.",
+	"Continue related work or corrections through SendMessage to the existing agent; start a fresh agent for unrelated work or independent verification.",
+	"Worker reports are returned to you, not shown directly to the user. Verify actual code changes and relevant checks before relaying results. Keep agent IDs internal.",
 	"Set effort only on explicit instruction. A model override is allowed when useful. Delegation does not authorize permission, configuration, or instruction-file changes.",
 ].join("\n");
 
@@ -38,18 +36,20 @@ function routing(input: PolicyInput): string | undefined {
 	return undefined;
 }
 
-function policy(input: PolicyInput): string {
-	return [input.autonomy === "explicit" ? EXPLICIT : POSITIVE, DIRECT, REQUESTED, OPERATIONS, routing(input)].filter(Boolean).join("\n\n");
-}
+const AGENT_DESCRIPTION = [
+	"Launch one bounded assignment under the current delegation policy. Do not launch without a listed type.",
+	"For independent assignments, batch Agent calls in one message. Dependent assignments must wait for their inputs. Avoid overlapping writers. Do not repeat research assigned to a worker; continue other useful work.",
+	"Background results wake an idle session. Do not poll, sleep to wait, read live transcripts or predict findings. Answer needs_answer with SendMessage to resume the same child (fork and workflow agents cannot ask).",
+].join("\n");
 
-export function agentToolDescription(input: PolicyInput): string {
-	if (!input.offered.length) return "Agent launches a delegated worker. No agent types are currently offered; do not launch an agent until a later listing offers one.";
-	return `Agent launches a bounded assignment in a separate worker conversation.\n\n${policy(input)}`;
+// Pi 1.1 notifications can skip before_agent_start, and later handlers can replace the prompt or activate Agent.
+export function agentToolDescription(autonomy: PolicyInput["autonomy"]): string {
+	return autonomy === "explicit" ? `${EXPLICIT_GUARD}\n${AGENT_DESCRIPTION}` : AGENT_DESCRIPTION;
 }
 
 export function sessionGuidance(input: PolicyInput): string | undefined {
 	if (!input.offered.length) return undefined;
-	return `Delegation policy\n\n${policy(input)}`;
+	return ["Delegation policy", input.autonomy === "explicit" ? EXPLICIT : POSITIVE, DIRECT, REQUESTED, AUTHORITY, routing(input)].filter(Boolean).join("\n\n");
 }
 
 const line = (text: string): string => text.replace(/[\r\n]+/g, " ").trim();

@@ -396,6 +396,10 @@ export class Engine {
 		return callerStop === "user" || callerStop === "session-end" ? callerStop : "parent";
 	}
 
+	get inPaneChild(): boolean {
+		return this.paneRuns.available() && !this.paneRuns.defaultsHere();
+	}
+
 	async spawn(params: AgentParams, caller: Caller, invocation: { toolCallId: string; signal?: AbortSignal; ctx: ExtensionContext; origin?: "user" | "model"; internal?: InternalSpawn }): Promise<ToolText> {
 		const root = this.requireRoot();
 		const owner = caller.agentId ? this.control.get(caller.agentId) : undefined;
@@ -479,7 +483,7 @@ export class Engine {
 		const parent = isFork ? this.parentContext(caller, invocation.ctx) : undefined;
 		if (isFork && !parent) return error("The calling conversation is not available to fork.");
 		const explicitPane = params.backend === "pane" || Boolean(params.machine?.trim()) || params.runtime === "claude-code";
-		const inPaneChild = this.paneRuns.available() && !this.paneRuns.defaultsHere();
+		const inPaneChild = this.inPaneChild;
 		if (explicitPane && (caller.agentId || inPaneChild)) return error("Nested agents run in-process; omit backend/machine/runtime.");
 		if (explicitPane && !this.paneRuns.available()) return error("Herdr panes are only available when running inside Herdr.");
 		if (explicitPane && (isFork || isolate || invocation.internal || skill)) return error("Forks, worktree isolation, workflow agents and skill agents run in-process; omit backend/machine/runtime.");
@@ -1266,6 +1270,7 @@ export class Engine {
 			systemPrompt: forkPrompt !== undefined
 				? { mode: "exact", text: forkPrompt }
 				: { mode: "preamble", text: childSystemPrompt({ definition, cwd: meta.cwd, isBackground: background, isWorkflow: Boolean(meta.workflow) }) },
+			builtIn: definition.builtIn,
 			noContextFiles: policy === "none",
 			installers,
 			selectTools: (tools: ToolInfo[]) => {

@@ -1,6 +1,6 @@
 // Installed into each child session instead of the root engine (plan §0): the engine's tools bound to the child's identity,
 // plus enforcement that keeps nested tool calls inside the child's active tool surface.
-import type { BeforeAgentStartEvent, ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { Caller, Engine } from "./engine.ts";
 import { registerCompatAliases, registerEngineTools } from "./tools.ts";
 import { registerTaskTools } from "./tasks/tools.ts";
@@ -9,13 +9,20 @@ import { sessionGuidance, type PolicyInput } from "./policy/text.ts";
 import { installListingBridge } from "./listing.ts";
 import { canonicalAgentType } from "./definitions/names.ts";
 
-export function applyDelegationGuidance(event: BeforeAgentStartEvent, policy: PolicyInput): void {
-	const guidance = sessionGuidance(policy);
-	if (!guidance) return;
-	const options = event.systemPromptOptions;
-	// Pi ignores sections when an earlier extension has already forced the prompt.
-	if (options.forceSystemPrompt !== undefined) options.forceSystemPrompt += `\n\n${guidance}`;
-	else options.sections.delegation = guidance;
+export function installDelegationGuidance(pi: ExtensionAPI, policy: () => PolicyInput, offered: () => Promise<PolicyInput["offered"] | undefined>): void {
+	// Herdr narrows the live tools before this handler; Pi reconciles selectedTools only after all handlers run.
+	const available = () => pi.getActiveTools().includes("Agent") ? offered() : undefined;
+	pi.on("before_agent_start", async ({ systemPromptOptions: options }) => {
+		if (!options.selectedTools.includes("Agent")) return;
+		const types = await available();
+		if (!types) return;
+		const guidance = sessionGuidance({ ...policy(), offered: types });
+		if (!guidance) return;
+		// Pi ignores sections when an earlier extension has already forced the prompt.
+		if (options.forceSystemPrompt !== undefined) options.forceSystemPrompt += `\n\n${guidance}`;
+		else options.sections.delegation = guidance;
+	});
+	installListingBridge(pi, available);
 }
 
 export function childInstaller(policy: () => PolicyInput, aliases = false) {
@@ -32,17 +39,12 @@ export function childInstaller(policy: () => PolicyInput, aliases = false) {
 			return undefined;
 		});
 		// Children that may delegate get the same guidance and listing, narrowed to the types they may launch.
-		const offered = async () => {
-			if (!caller.allowedTools?.has("Agent")) return [];
+		installDelegationGuidance(pi, policy, async () => {
+			if (!caller.allowedTools?.has("Agent") || caller.depth >= engine.control.limits.maxDepth) return undefined;
 			const list = (await engine.definitions()).list
 				.filter((definition) => !caller.allowedAgentTypes || caller.allowedAgentTypes.some((type) => canonicalAgentType(type) === canonicalAgentType(definition.agentType)));
 			return list.map((definition) => ({ agentType: definition.agentType, description: definition.description, tools: definition.tools }));
-		};
-		pi.on("before_agent_start", async (event) => {
-			if (!caller.allowedTools?.has("Agent")) return undefined;
-			applyDelegationGuidance(event, { ...policy(), offered: await offered() });
 		});
-		installListingBridge(pi, offered);
 		const agentId = caller.agentId!;
 		installStopHooks(pi, engine.hookEnvironment(), {
 			meta: () => engine.control.get(agentId)?.meta,

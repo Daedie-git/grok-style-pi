@@ -402,25 +402,19 @@ Deliberate deviations:
 ## 14. Autonomy and delegation (A2, A3, A9, A10)
 
 - **Profile:** positive delegation (the default). A `/grok-style autonomy off` setting switches to explicit-request only. In that mode, a request that names an agent type counts as explicit.
-- **Guidance** (original prose, in the Agent description and a session-guidance section):
-  - Reach for an agent when the task matches a type, for genuinely independent parallel work, or when answering would mean reading across many files. Keep the conclusion rather than the file dumps.
-  - Do small or known work inline: a single lookup of a known file or symbol.
-  - Launch independent agents in one message.
-  - Don't duplicate delegated research.
-  - Brief a fresh agent fully, since it has no context; give a fork a directive instead.
-  - Continue an existing agent with `SendMessage` rather than launching a new one.
-  - The agent's report is not shown to the user, so relay it.
-  - Use `run_in_background:false` only when the next step genuinely depends on the result.
-  - Set `effort` only on explicit instruction. A `model` override is permitted when it is useful. The explicit-only rule for model choice is coordinator-only and is not part of this profile (A4').
-  - Once fork is enabled, prefer a fork for research or multi-step implementation that would fill the parent's context.
-  - The Explore route for broad research needing more than 3 queries applies only when fork is unavailable, and excludes reviews, audits, consistency checks and open-ended analysis.
-  - Labelled as heuristics.
+- **Session prompt — when and whom to delegate to:**
+  - In positive mode, weigh the benefit against briefing, waiting and checking costs before choosing a type. Keep small tasks and known lookups inline. Independent work or a matching specialist alone is not enough. These heuristics never override explicit user requests.
+  - Prefer an offered fork for research or multi-step implementation that would crowd the parent context. With forks disabled, consider an offered `explore` for broad code-location research likely to take more than three queries, not reviews, audits, consistency checks or open-ended analysis. Explicit mode omits proactive routing advice.
+  - Continue related work with `SendMessage`. Verify private reports against actual changes and checks before relaying results. Set `effort` only on explicit instruction; override `model` when useful (A4'). Delegating grants no additional permissions.
+- **`Agent` description and parameters — how to call the tool:**
+  - The description covers batching independent calls, waiting for dependencies, avoiding overlapping writes and duplicate research, and handling background results and questions. In explicit-only mode it repeats just the request requirement: notification runs may skip the prompt hook, and later handlers can activate the tool or replace the prompt.
+  - `prompt` describes the brief a fresh agent needs; a fork inherits context and needs one directive instead. `subagent_type` selects an offered type. `run_in_background` defaults to true; set it to false only when the next step depends on the result and no useful independent work remains.
 - **Dynamic agent listing** (A9):
   - The listing is specific to each caller: it filters definitions by the caller's current `Agent` availability and allowed types, and by required MCP tools.
   - It is emitted as a persistent `agent-listing` custom message with add and remove deltas.
   - It is refreshed on definition change, model change, tool-set change and trust change.
-  - It is computed before every model request through the `context` event (which also covers turns started by a notification), not only `before_agent_start`.
-  - The Agent tool description holds the stable part; the listing deltas carry the dynamic part.
+  - The engine checks availability before every model request, including notification-started turns.
+  - The listing reports type names, descriptions, declared tools and removals. It does not decide when to delegate or override policy or runtime restrictions.
 - **Removals:** `EXPLICIT_SUBAGENT_REQUEST` and `withoutSubagentInitiative` go away in positive mode.
 
 ## 15. Grok integration

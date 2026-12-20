@@ -209,9 +209,19 @@ File targets: `read`, `edit`, and `write` open their file at the offset, change 
 
 Both entrypoints load `src/extension/workflow.ts` into Pi's system prompt on every agent run through the existing `before_agent_start` instruction hook. This applies in normal package use, including outside this repository, independently of the communication or chrome toggles. It keeps one accountable Pi/Claude lead per branch/topic, preserves authorized isolated work and explicit reasoning choices, and covers task briefs, responsive delegation, concrete blockers, validation, and measurement discipline. It is workflow guidance, not additional permission to publish, destroy, or communicate externally.
 
-MEDIUM is an explicit launch preference in the guidance, not a runtime override: this package does not change an existing session's thinking level, launch arguments, user settings, tools, skills, extensions, or theme.
+When launching a separate Pi session, explicitly default to MEDIUM reasoning unless the user chooses otherwise. For an `Agent` call, override `effort` only on explicit instruction. This guidance does not change an existing session's thinking level, launch arguments, user settings, tools, skills, extensions, or theme.
+
+The optional communication guidance uses hyphen bullets by default and respects explicit numbering instructions.
 
 To pick this up on another Linux or Windows device, update its local clone to the reviewed revision, or update its configured Git package with `pi update --extensions`, then run `/reload` or restart Pi. A Git source pinned to a branch/tag/commit follows that configured ref; change the pin deliberately when adopting a different revision. Load exactly one entrypoint, as before. A device with this extension disabled does not receive the guidance. Confirm the `workflow` section in that device's next saved system prompt before claiming rollout; a PR or one updated clone does not synchronize devices automatically.
+
+## Skill discovery
+
+Both entrypoints list each automatically usable skill by name, absolute file path and description. Pi still loads skills from its configured locations and expands `/skill:name`, including manual-only skills. The default entrypoint works without the subagent engine. When neither `Workflow` nor `RunWorkflow` is available, the listing omits only this package’s bundled `workflow-authoring` file, not a same-named skill elsewhere.
+
+The combined entrypoint lists skills after Herdr filters pane tools. If another extension removes file access later in the same run, a listing can remain until Pi rebuilds the prompt. Its guidance is conditional on file access and names no particular reader. The listing grants no access and never includes skill bodies.
+
+Built-in read-only in-process specialists get shorter entries for unrelated user skills. Project skills keep their descriptions, as do all skills for general-purpose and custom agents, including a user `adversarial-review` override of `review`. Forks inherit the parent’s prompt unchanged. See [the engine’s skill rules](packages/subagent-engine/README.md#skill-discovery).
 
 ## Feature settings
 

@@ -652,8 +652,15 @@ test("a last-depth pane gets an allowlist without any delegation tool", { timeou
 });
 
 test("pane-child sessions cannot reset their depth by starting an in-process agent", { timeout: 20_000 }, async (t) => {
-	const { harness, fake } = await setup(t, ({ index }) => index === 0 ? { tools: [{ name: "Agent", args: { description: "nested", prompt: "work" } }] } : { text: "done" }, { paneChild: true, env: { PI_MAX_SUBAGENT_SPAWN_DEPTH: "1" } });
+	let request = "";
+	const { harness, fake } = await setup(t, ({ index, messages }) => {
+		if (index !== 0) return { text: "done" };
+		request = JSON.stringify(messages);
+		return { tools: [{ name: "Agent", args: { description: "nested", prompt: "work" } }] };
+	}, { paneChild: true, env: { PI_MAX_SUBAGENT_SPAWN_DEPTH: "1" } });
 	await harness.parent.prompt("Try another launch", { source: "extension" });
+	assert.ok(harness.parent.getActiveToolNames().includes("Agent"));
+	assert.doesNotMatch(request, /Delegation policy|Available agent types/);
 	assert.match(toolResultText(harness.parent, "Agent")[0], /depth limit/);
 	assert.equal(harness.children.size, 0);
 	assert.equal(fake.spawns.length, 0);

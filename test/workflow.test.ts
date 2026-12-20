@@ -138,8 +138,17 @@ test("normal local package discovery loads workflow outside the checkout without
 });
 
 test("workflow preserves the requested execution rules and portable permission boundaries", () => {
-	for (const rule of [/ONE lead Pi or Claude per branch\/topic/, /explicitly transfer responsibility/, /MEDIUM/, /preserve explicit user choices such as HIGH/, /current remote HEAD/, /submitted, received, acted on, and completed/, /clear them on evidence/, /resource contention/, /smallest useful end-to-end task/, /one performance measurement workload per machine/, /material limits/, /still require their own authorization/]) {
+	for (const rule of [
+		/ONE lead Pi or Claude per branch\/topic/, /explicitly transfer responsibility/, /current remote HEAD/,
+		/separate Pi sessions[^.]*MEDIUM/, /preserve explicit user choices such as HIGH/,
+		/“Pi boi” means Herdr Pi/, /“good boi” means a normal Codex task/, /“Claude boi” means Herdr Claude/,
+		/Never run native Codex CLI sessions in Herdr/,
+		/submitted, received, acted on, and completed/, /clear them on evidence/, /resource contention/,
+		/smallest useful end-to-end task/, /one performance measurement workload per machine/,
+		/material limits/, /still require their own authorization/,
+	]) {
 		assert.match(WORKFLOW, rule);
 	}
+	assert.doesNotMatch(WORKFLOW, /Override Agent effort/);
 	assert.doesNotMatch(WORKFLOW, /\/home\/|[A-Z]:\\|w\d+:p\d+|Daedie|Bjorn/);
 });

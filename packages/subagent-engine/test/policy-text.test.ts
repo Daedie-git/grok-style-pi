@@ -49,9 +49,6 @@ const fixtures: { name: string; input: PolicyInput; required: string[]; forbidde
 	},
 ];
 for (const fixture of fixtures) {
-	test(`Agent description golden: ${fixture.name}`, () => {
-		golden(agentToolDescription(fixture.input), fixture.required, fixture.forbidden);
-	});
 	test(`session guidance golden: ${fixture.name}`, () => {
 		const text = sessionGuidance(fixture.input);
 		if (!fixture.input.offered.length) assert.equal(text, undefined);
@@ -62,30 +59,33 @@ for (const fixture of fixtures) {
 	});
 }
 
-test("both policy channels cover useful work boundaries, briefing, continuation, execution and authority", () => {
-	for (const render of [agentToolDescription, sessionGuidance]) {
-		golden(render(positive)!, [
-			"known-file or known-symbol lookup", "batch Agent calls in one message", "Dependent assignments must wait",
-			"Do not repeat research", "Avoid overlapping writers", "no parent conversation", "objective, relevant paths and facts",
-			"what you already ruled out", "explicit and narrow", "a check you could run yourself", "SendMessage", "run_in_background:false only", "wake an idle session", "Do not poll, sleep", "not shown directly to the user",
-			"Verify actual code changes", "Set effort only on explicit instruction", "model override is allowed when useful",
-			"does not authorize permission, configuration, or instruction-file changes",
-		], ["always delegate", "use 20 agents", "Set model only on explicit instruction"]);
+test("the system owns delegation decisions and authority; Agent owns launch mechanics", () => {
+	const authority = ["known-file or known-symbol lookup", "a check you could run yourself", "only currently offered types",
+		"SendMessage to the existing agent", "independent verification", "not shown directly to the user", "Verify actual code changes", "Keep agent IDs internal",
+		"Set effort only on explicit instruction", "model override is allowed when useful",
+		"does not authorize permission, configuration, or instruction-file changes"];
+	const mechanics = ["batch Agent calls in one message", "Dependent assignments must wait", "Do not repeat research",
+		"Avoid overlapping writers", "wake an idle session", "Do not poll, sleep", "needs_answer with SendMessage"];
+	for (const fixture of fixtures) {
+		if (fixture.input.offered.length) golden(sessionGuidance(fixture.input)!, authority, mechanics);
 	}
+	const policyOnly = [...authority, "Delegation heuristics", "prefer an offered fork", "more than 3 queries", "thoroughness or several subtasks"];
+	golden(agentToolDescription("positive"), [...mechanics, "Do not launch without a listed type"], [...policyOnly, "Delegate only when"]);
+	golden(agentToolDescription("explicit"), [...mechanics, "Delegate only when the user explicitly requests agents or names an offered agent type"], policyOnly);
 });
 
 test("routing is conditional on real offered types and explicit mode keeps mechanics without recommendations", () => {
-	assert(!agentToolDescription({ ...positive, exploreAvailable: false }).includes("more than 3 queries"));
-	assert(!agentToolDescription({ ...positive, offered: [general] }).includes("more than 3 queries"));
-	assert(!agentToolDescription({ ...positive, forkEnabled: true }).includes("prefer an offered fork"));
-	const explicitFork = agentToolDescription({ ...positive, autonomy: "explicit", forkEnabled: true, offered: [fork] });
+	assert(!sessionGuidance({ ...positive, exploreAvailable: false })!.includes("more than 3 queries"));
+	assert(!sessionGuidance({ ...positive, offered: [general] })!.includes("more than 3 queries"));
+	assert(!sessionGuidance({ ...positive, forkEnabled: true })!.includes("prefer an offered fork"));
+	const explicitFork = sessionGuidance({ ...positive, autonomy: "explicit", forkEnabled: true, offered: [fork] })!;
 	golden(explicitFork, ["Delegate only when", "A fork inherits", "one directive", "must not delegate"], ["prefer an offered fork", "without a separate user request", "more than 3 queries"]);
-	assert(!agentToolDescription({ ...positive, forkEnabled: false, offered: [fork] }).includes("A fork inherits"));
+	assert(!sessionGuidance({ ...positive, forkEnabled: false, offered: [fork] })!.includes("A fork inherits"));
 });
 
 test("Agent description is stable prose; dynamic names and descriptions live only in listings", () => {
 	const input = { ...positive, offered: [{ agentType: "custom-agent", description: "SPECIAL-DYNAMIC-TEXT" }] };
-	assert(!agentToolDescription(input).includes("SPECIAL-DYNAMIC-TEXT"));
+	assert(!agentToolDescription(input.autonomy).includes("SPECIAL-DYNAMIC-TEXT"));
 	assert(!sessionGuidance(input)!.includes("custom-agent"));
 	golden(listingText(input.offered, [], true), ["custom-agent: SPECIAL-DYNAMIC-TEXT"], ["explore:"]);
 });
@@ -100,7 +100,7 @@ test("listings report additions, removals and declared tools without inventing e
 test("proactive custom descriptions reach the listing but cannot supersede explicit-only policy", () => {
 	const offered = [{ agentType: "custom", description: "Use proactively after edits" }];
 	assert(listingText(offered, [], true).includes("Use proactively after edits"));
-	assert(agentToolDescription({ ...positive, autonomy: "explicit", offered }).includes("restriction overrides proactive wording"));
+	assert(sessionGuidance({ ...positive, autonomy: "explicit", offered })!.includes("restriction overrides proactive wording"));
 });
 
 test("launch messages distinguish execution mode and prohibit monitoring or guessing", () => {

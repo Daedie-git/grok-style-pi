@@ -46,20 +46,21 @@ export function registerEngineTools(pi: ExtensionAPI, engine: Engine | (() => En
 			return { content: [{ type: "text" as const, text: question.trim() }], details: { question: question.trim() }, terminate: true };
 		},
 	}));
+	const policy = options.policy();
 	pi.registerTool(defineTool({
 		name: "Agent",
 		label: "Agent",
-		description: agentToolDescription(options.policy()) + (options.panes && options.paneGuidance ? `\n\n${options.paneGuidance}` : ""),
+		description: agentToolDescription(policy.autonomy) + (options.panes && options.paneGuidance ? `\n\n${options.paneGuidance}` : ""),
 		parameters: Type.Object({
 			description: Type.String({ description: "A short (3-5 word) description of the task." }),
-			prompt: Type.String({ description: "The task for the agent to perform." }),
-			subagent_type: Type.Optional(Type.String({ description: "The type of specialized agent to use. Omit for general-purpose." })),
+			prompt: Type.String({ description: "A fresh agent has no parent conversation. Give a narrow objective, relevant paths and facts, what you already ruled out, constraints and the expected report." }),
+			subagent_type: Type.Optional(Type.String({ description: "A currently listed type. Omit only if general-purpose is offered and intended." })),
 			model: Type.Optional(Type.String({ description: `Optional model override, such as sonnet or provider/model-id. An unavailable model refuses the launch, except that inside Herdr a Claude model Pi cannot run launches Claude Code. ${caller.agentId
 				// Children can outlive a /reload that changes the allowlist, so only the root, re-registered by it, names ids.
 				? "Only allowed Claude models run."
-				: allowedModelsHint(options.policy().claudeModels ?? DEFAULT_CLAUDE_MODELS)}` })),
-			effort: Type.Optional(Type.Union(["low", "medium", "high", "xhigh", "max"].map((level) => Type.Literal(level)), { description: "Reasoning effort. Set only when explicitly asked." })),
-			run_in_background: Type.Optional(Type.Boolean({ description: "Defaults to true. Set false only when your next step depends on the result." })),
+				: allowedModelsHint(policy.claudeModels ?? DEFAULT_CLAUDE_MODELS)}` })),
+			effort: Type.Optional(Type.Union(["low", "medium", "high", "xhigh", "max"].map((level) => Type.Literal(level)), { description: "Reasoning effort." })),
+			run_in_background: Type.Optional(Type.Boolean({ description: "Defaults to true. Set false only when your next step depends on the result and no useful independent work remains." })),
 			name: Type.Optional(Type.String({ description: "Optional name, so SendMessage can address this agent by name." })),
 			isolation: Type.Optional(Type.Literal("worktree", { description: "Run in an isolated git worktree." })),
 			...(options.panes ? {

@@ -4,10 +4,11 @@ import type { AgentSession, ExtensionFactory, ModelRuntime, ToolInfo } from "@ea
 import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { Model } from "@earendil-works/pi-ai";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
+import { installSkillPrompt } from "../skill-prompt.ts";
 import { runInChildScope } from "../child-context.ts";
 import { createAssistantMessageEventStream, type AssistantMessageEventStream } from "@earendil-works/pi-ai/compat";
 import { extractOutcome, retryableApiError, UsageTracker } from "../results.ts";
-import type { AgentId, BackendCapabilities, BackendEvent, DeliveryResult, Envelope, KilledBy, RunHandle, RunId, RunOutcome } from "../types.ts";
+import type { AgentId, BackendCapabilities, BackendEvent, BuiltInKind, DeliveryResult, Envelope, KilledBy, RunHandle, RunId, RunOutcome } from "../types.ts";
 
 export const IN_PROCESS_CAPABILITIES: BackendCapabilities = {
 	liveDelivery: true, continuation: true, blockedState: false, maxTurns: true, worktree: true, fork: true, sharedTasks: true,
@@ -25,6 +26,7 @@ export interface SessionSpec {
 	projectTrusted: boolean;
 	/** "preamble": the definition prompt replaces Pi's default preamble. "exact": a fork's inherited prompt, forced verbatim. */
 	systemPrompt: { mode: "preamble" | "exact"; text: string };
+	builtIn?: BuiltInKind;
 	noContextFiles: boolean;
 	/** Extension factories installed only in this child (the child installer). */
 	installers: ExtensionFactory[];
@@ -230,6 +232,8 @@ export class InProcessBackend {
 			// Registered last so it wins over other before_agent_start handlers (plan §2.2, v3 N3).
 			const text = spec.systemPrompt.text;
 			installers.push((pi) => { pi.on("before_agent_start", () => ({ systemPrompt: text })); });
+		} else {
+			installers.push(pi => installSkillPrompt(pi, spec.builtIn));
 		}
 		const loader = new DefaultResourceLoader({
 			cwd: spec.cwd, agentDir: spec.agentDir, settingsManager,

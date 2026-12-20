@@ -15,6 +15,11 @@ export function isMediaPath(path: string): boolean {
 	return isHtmlPath(path) || MEDIA_EXTENSIONS.has(extname(path).toLowerCase());
 }
 
+/** Build-shell libraries can be incompatible with host programs such as viewers and ffmpeg. */
+export function hostEnv(platform = process.platform): NodeJS.ProcessEnv {
+	return platform === "linux" ? { ...process.env, LD_LIBRARY_PATH: undefined } : process.env;
+}
+
 export function defaultOpenCommand(path: string, platform = process.platform): { command: string; args: string[] } {
 	if (platform === "win32") {
 		// Only Base64 data is interpolated into this fixed script; no file name reaches a shell command line.
@@ -42,11 +47,7 @@ export async function openMedia(target: OpenTarget & { signal?: AbortSignal }, l
 	const path = await checkedMediaPath(target);
 	await new Promise<void>((resolve, reject) => {
 		const { command, args } = defaultOpenCommand(path, platform);
-		const options = { detached: true, stdio: "ignore" } as const;
-		// Build-shell libraries can be incompatible with any desktop application.
-		const child = launch(command, args, platform === "linux"
-			? { ...options, env: { ...process.env, LD_LIBRARY_PATH: undefined } }
-			: options);
+		const child = launch(command, args, { detached: true, stdio: "ignore", env: hostEnv(platform) });
 		child.once("error", reject);
 		child.once("spawn", () => {
 			child.unref();

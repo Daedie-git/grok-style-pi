@@ -20,9 +20,12 @@ try {
 		const nativeFactory = agent.createCodemodeExtension({ models: false });
 		const settingsManager = agent.SettingsManager.inMemory({ packages: [], extensions: [] });
 		const manager = agent.SessionManager.inMemory(root);
-		const loader = new agent.DefaultResourceLoader({
+		const resources = {
 			cwd: root, agentDir: root, settingsManager,
 			noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
+		};
+		const loader = new agent.DefaultResourceLoader({
+			...resources,
 			extensionFactories: [
 				{ name: "codemode", factory: async (pi: any) => {
 					nativeExecutions++;
@@ -61,9 +64,12 @@ try {
 				assert.equal(tool.renderShell, "self");
 				assert.deepEqual(tool.renderCall({ code: 'text("test");' }, theme, {}).render(100), ["◆ codemode"]);
 			} else {
-				const native = agent.createCodemodeExtension({ models: false });
-				let definition: any;
-				await native({ registerTool(value: any) { definition = value; } });
+				const baseline = new agent.DefaultResourceLoader({ ...resources, extensionFactories: [nativeFactory] });
+				await baseline.reload();
+				const { extensions, errors } = baseline.getExtensions();
+				assert.deepEqual(errors, []);
+				const definition = extensions[0].tools.get("codemode")?.definition;
+				assert.ok(definition);
 				assert.equal(tool.renderCall, definition.renderCall);
 				assert.equal(tool.renderResult, definition.renderResult);
 			}

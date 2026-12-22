@@ -139,8 +139,8 @@ export function gateCheck(command: string, env: GateContext): string | undefined
 			const base = `base ${outgoing.base} from ${outgoing.integration}, tree ${outgoing.tree}`;
 			const outcomes = matches.map(({ file, record }) => ({ record, bySlot: reviewOutcomes(file, record) }));
 			const approved = outcomes.findIndex(({ record, bySlot }) => record.slots.every((slot) => bySlot.get(slot)?.verdict === "ship"));
-			// An older capture can still get a verdict, such as an answered question, after the approved one was made.
-			const since = outcomes[approved]?.record.created ?? 0;
+			// An older capture can still get a verdict, such as an answered question. It counts unless every approval was requested later.
+			const since = Math.min(...[...outcomes[approved]?.bySlot.values() ?? []].map(({ started }) => started));
 			const blockers = outcomes.flatMap(({ bySlot }, index) => [...bySlot.values()]
 				.filter(({ verdict, started }) => verdict !== "ship" && (approved < 0 || index < approved || started >= since))
 				.map(({ slot, verdict, report }) => `${slot} reported ${verdict ?? "no valid Verdict line"}; see ${report}`));

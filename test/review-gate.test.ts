@@ -321,7 +321,7 @@ test("a carried verdict needs the same old modes, ignores path order, and yields
 		return {
 			git, commit,
 			capture: (...slots: string[]) => captureDiff({ cwd, dir, base: "main", slots, warn() {} }),
-			vote: (file: string, slot: string, verdict: string) => recordOutcome({ file, started: Date.now() }, slot, `${slot}-${verdict}`, "pi", "report", `Verdict: ${verdict}\n`, ""),
+			vote: (file: string, slot: string, verdict: string, started = Date.now()) => recordOutcome({ file, started }, slot, `${slot}-${verdict}-${started}`, "pi", "report", `Verdict: ${verdict}\n`, ""),
 			gate: () => gateCheck("git push", { cwd, dir }),
 			advance(change: () => void) { git("switch", "-q", "main"); change(); git("switch", "-q", "work"); git("rebase", "-q", "main"); },
 		};
@@ -359,4 +359,16 @@ test("a carried verdict needs the same old modes, ignores path order, and yields
 	assert.match(answer.gate() ?? "", /c reported fix-first/, "on the approved base");
 	answer.git("switch", "-q", "old");
 	assert.match(answer.gate() ?? "", /c reported fix-first/, "and on its own");
+
+	const again = start("again");
+	const older = again.capture("p");
+	const newer = again.capture("p", "c"), at = Date.now();
+	again.vote(newer, "p", "ship", at + 5);
+	again.vote(newer, "c", "ship", at + 5);
+	again.vote(older, "p", "fix-first", at + 10);
+	assert.match(again.gate() ?? "", /p reported fix-first/);
+	again.vote(newer, "p", "ship", at + 20);
+	assert.match(again.gate() ?? "", /p reported fix-first/, "one approval still predates the blocker");
+	again.vote(newer, "c", "ship", at + 20);
+	assert.equal(again.gate(), undefined, "fresh approvals on the newest capture need no further capture");
 });

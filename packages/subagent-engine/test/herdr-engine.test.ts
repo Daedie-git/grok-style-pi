@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import type { HerdrBackendHandle, HerdrBackendNotice, HerdrBackendRequest } from "herdr-runner/backend.ts";
+import type { HerdrBackendHandle, HerdrBackendMessage, HerdrBackendNotice, HerdrBackendRequest } from "herdr-runner/backend.ts";
 import { HerdrBackendAdapter } from "../src/backends/herdr.ts";
 import { createHarness, toolResultText, until, type Harness, type Script } from "./fixtures/harness.ts";
 import { createSubagentEngine } from "../src/extension.ts";
@@ -72,6 +72,18 @@ class FakeHerdr implements HerdrBackendHandle {
 	}
 	onNotice(listener: (notice: HerdrBackendNotice) => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
 	paneChild() { return this.child; }
+	readonly parentMessages: string[][] = [];
+	parentRefuses?: string;
+	async messageParent(id: string, text: string) {
+		if (!this.child) return undefined;
+		if (this.parentRefuses) return { ok: false, message: this.parentRefuses };
+		this.parentMessages.push([id, text]);
+		return { ok: true, message: "Stored for your parent." };
+	}
+	private messageListener?: (message: HerdrBackendMessage) => boolean;
+	onMessage(listener: (message: HerdrBackendMessage) => boolean) { this.messageListener = listener; return () => { this.messageListener = undefined; }; }
+	/** Whether the engine stored it. */
+	message(agentId: string, messageId: string, text: string) { return this.messageListener?.({ messageId, agentId, runId: this.agents.get(agentId)!.runId, text }) ?? false; }
 	async acknowledge(noticeId: string) { this.acknowledgements.push({ noticeId, rootHasNotice: this.rootHasNotice() }); }
 	notice(agentId: string, status: "completed" | "failed" | "stopped" | "needs-answer" = "completed", text = "Pane notice: found src/panes.ts") {
 		const run = this.agents.get(agentId)!;
@@ -914,4 +926,36 @@ test("a resumed pane emits the new run start and the real activity adapter follo
 	assert.match(proxy.meta.runs[1].resultText!, /Second pane report/);
 	assert.equal(fake.spawns.length, 1);
 	assert.equal(fake.resumes.length, 1);
+});
+
+test("SendMessage to main goes to the launching agent only from a pane child's own conversation", async (t) => {
+	const child = await setup(t, () => ({ text: "done" }), { paneChild: true });
+	const send = (from: typeof child, queue?: boolean) => from.harness.engine.sendMessage({ to: "main", message: "Contract is ready", queue }, ROOT_CALLER, "call-1");
+	assert.deepEqual(await send(child), { success: true, message: "Stored for your parent.", delivery: "main" });
+	assert.deepEqual(child.fake.parentMessages, [["call-1", "Contract is ready"]]);
+	child.fake.parentRefuses = "This run is over.";
+	assert.deepEqual(await send(child), { success: false, message: "This run is over." });
+	assert.equal((await send(child, true)).success, false);
+	const root = await setup(t, () => ({ text: "done" }));
+	assert.match((await send(root)).message, /You are the main conversation/);
+	assert.deepEqual(root.fake.parentMessages, []);
+});
+
+test("a running pane's message wakes the idle root once, while the pane keeps running", { timeout: 20_000 }, async (t) => {
+	const requests: string[] = [];
+	const { harness, fake } = await setup(t, ({ index, messages }) => {
+		requests.push(JSON.stringify(messages));
+		return index === 0 ? { tools: [{ name: "Agent", args: assignment }] } : { text: "Noted" };
+	});
+	await harness.parent.prompt("Launch it", { source: "extension" });
+	const before = requests.length;
+	assert.equal(fake.message("pane-1", "run:t1", "Contract is ready"), true);
+	assert.equal(fake.message("pane-1", "run:t1", "Contract is ready"), true, "a repeat is stored already");
+	await until(() => requests.length === before + 1);
+	const from = firstProxy(harness).meta.agentId;
+	assert.ok(requests.at(-1)!.includes(`Message from agent ${from}:`), "named by the id SendMessage takes");
+	assert.equal(requests.at(-1)!.split("Contract is ready").length, 2);
+	assert.ok(firstProxy(harness).active, "the pane still runs");
+	await new Promise((done) => setTimeout(done, 200));
+	assert.equal(requests.length, before + 1);
 });

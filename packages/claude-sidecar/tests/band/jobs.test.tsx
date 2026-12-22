@@ -4,7 +4,7 @@ const TOOL = 'mcp__claude-sidecar__sidecar'
 const DIR = '/fake-home/.cache/claude-sidecar/jobs/sc-pane-1'
 
 // An in-memory state directory; scripts/sidecar-job is a recorded process.run.
-function setup(on) {
+function setup(on, faults: { read?: (path: string) => boolean; submit?: (text: string) => string | undefined; write?: (path: string) => boolean } = {}) {
   const files: Record<string, string> = {}
   const runs: string[][] = []
   const submitted: string[] = []
@@ -16,8 +16,9 @@ function setup(on) {
       .filter(path => path.startsWith(`${e.path}/`))
       .map(path => ({ name: path.slice(e.path.length + 1), kind: 'file', size: 0, mtimeMs: 0, isLink: false })),
   }))
-  on('fs.read', (_, e) => (e.path in files ? { value: files[e.path] } : { deny: 'missing' }))
+  on('fs.read', (_, e) => (e.path in files && !faults.read?.(e.path) ? { value: files[e.path] } : { deny: 'missing' }))
   on('fs.write', (_, e) => {
+    if (faults.write?.(e.path)) return { deny: 'full' }
     files[e.path] = e.text
     return { value: undefined }
   })
@@ -26,6 +27,8 @@ function setup(on) {
     return { value: { exitCode: 0, stdout: 'status: idle\n', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
   on('prompt.submit', (_, e) => {
+    const drop = faults.submit?.(e.text)
+    if (drop !== undefined) return { text: e.text, drop }
     submitted.push(e.text)
     return { text: e.text }
   })
@@ -274,4 +277,66 @@ test('orphaned requests are looked for every minute while a request over a minut
   s.files[request] = JSON.stringify({ id: '20261112-090000-ask-sc-pane-1-2.x', started, finished: started + 120 })
   await s.clock.advance(180000)
   expect(checks()).toBe(2)
+})
+
+test('a running sidecar\'s messages arrive at once and in order, each delivered once and before its report', async ($, on) => {
+  const s = setup(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: TOOL, args: ['ask', 'x'] })
+  const id = Object.keys(s.files).find(path => path.endsWith('.json'))!.slice(DIR.length + 1, -'.json'.length)
+  expect(JSON.parse(s.files[`${DIR}/${id}.json`]!).messages).toBe(true)
+  s.files[`${DIR}/message-0000000001-aaaaaaaa.txt`] = 'Contract ready\n'
+  s.files[`${DIR}/message-0000000002-aaaaaaaa.txt.tmp`] = 'half'
+  await s.clock.advance(3000)
+  expect(s.submitted).toEqual(['Contract ready'])
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  s.files[`${DIR}/message-0000000002-aaaaaaaa.txt`] = 'Schema changed\n'
+  s.finish(0, 'report body\n')
+  await s.clock.advance(3000)
+  const main = await $.tool.call({ tool: 'Read', file_path: 'a' })
+  expect(main.context?.length).toBe(2)
+  expect(main.context?.[0]).toBe('Schema changed')
+  expect(main.context?.[1]).toMatch(/exited 0[\s\S]*report body/)
+  await s.clock.advance(30000)
+  expect(s.submitted.length).toBe(1)
+})
+
+test('a message is marked only once Claude has it, and one that cannot be read is tried again', async ($, on) => {
+  const path = `${DIR}/message-0000000001-aaaaaaaa`
+  let unreadable = 1
+  let busy = true
+  const marked: boolean[] = []
+  const s = setup(on, {
+    read: file => file === `${path}.txt` && unreadable-- > 0,
+    submit: () => {
+      marked.push(`${path}.delivered` in s.files)
+      return busy ? 'busy' : undefined
+    },
+  })
+  s.files[`${path}.txt`] = 'Contract ready\n'
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  expect(marked).toEqual([])
+  await s.clock.advance(3000)
+  expect(marked).toEqual([false])
+  expect(`${path}.delivered` in s.files).toBe(false)
+  busy = false
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await $.turn.complete({ turnId: 't1', answer: 'done', durationMs: 1, isAborted: false, reason: 'completed' })
+  await s.clock.advance(0)
+  expect(marked).toEqual([false, false])
+  expect(s.submitted).toEqual(['Contract ready'])
+  expect(`${path}.delivered` in s.files).toBe(true)
+})
+
+test('a message whose marker could not be written is marked later, not delivered again after a reload', async ($, on) => {
+  const path = `${DIR}/message-0000000001-aaaaaaaa`
+  let full = 3
+  const s = setup(on, { write: file => file === `${path}.delivered` && full-- > 0 })
+  s.files[`${path}.txt`] = 'Contract ready\n'
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await s.clock.advance(12000)
+  expect(`${path}.delivered` in s.files).toBe(true)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await s.clock.advance(12000)
+  expect(s.submitted).toEqual(['Contract ready'])
 })

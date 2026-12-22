@@ -20,7 +20,7 @@ import { buildForkEntries, writeForkSession } from "./context/fork.ts";
 import { WorkflowTasks, type WorkflowSnapshot } from "./workflow-tool.ts";
 import type { WorkflowProgress } from "./workflow/host.ts";
 import type { WorkflowRunResult } from "./workflow/runtime.ts";
-import { HerdrRuns, type HerdrCapturedSummary, type HerdrRunsPort, type PaneRequest } from "./backends/herdr-runs.ts";
+import { HerdrRuns, type HerdrCapturedSummary, type HerdrRunsPort, type PaneMessage, type PaneRequest } from "./backends/herdr-runs.ts";
 import { FORK_DIRECTIVE } from "./definitions/builtins.ts";
 import { runInterruptedStopHooks, runStartHooks, type HookEnvironment } from "./hook-integration.ts";
 import { cleanupWorktree, createWorktree, restoreWorktree, translationNote } from "./worktree.ts";
@@ -668,7 +668,12 @@ export class Engine {
 		const summary = params.summary?.trim().slice(0, 200) || undefined;
 		if (to === "main") {
 			if (params.queue) return { success: false, message: "Only agents have a task queue; send to main without queue." };
-			if (!caller.agentId) return { success: false, message: "You are the main conversation; there is no one to send to as main." };
+			if (!caller.agentId) {
+				// In a pane child this conversation is the root, and "main" means the agent that launched the pane.
+				const sent = await this.paneRuns.messageParent(toolCallId, text);
+				if (!sent) return { success: false, message: "You are the main conversation; there is no one to send to as main." };
+				return { success: sent.ok, message: sent.message, ...(sent.ok ? { delivery: "main" as const } : {}) };
+			}
 			// Durable, deduplicated acceptance; delivery goes through the guarded root drain like notices (review R08).
 			const accepted = this.mainInbox().accept({ acceptanceKey: `main:${caller.agentId}:${toolCallId}`, from: caller.agentId, to: "main", text, summary });
 			if ("conflict" in accepted) return { success: false, message: "This tool call was already used for a different message." };
@@ -1061,13 +1066,26 @@ export class Engine {
 
 	/** Attach (or, after a reload, re-attach) the Herdr transport; identity routing is restored before notices flow. */
 	attachHerdr(port: HerdrRunsPort): () => void {
-		const detach = this.paneRuns.rebind(port);
+		const detachRuns = this.paneRuns.rebind(port);
+		const detachMessages = port.onMessage?.((message) => this.acceptPaneMessage(message));
+		const detach = () => { detachMessages?.(); detachRuns(); };
 		this.definitionCache = undefined;
 		// Re-send stops that were requested while no transport could carry them (restore, reload handover).
 		for (const conversation of this.control.conversations.values()) {
 			if (conversation.meta.backend === "herdr" && conversation.active?.cancelRequested) this.cancelRun(conversation.meta.agentId, conversation.active.cancelRequested);
 		}
 		return detach;
+	}
+
+	/** The pane's store holds a message until it is in the main inbox, whose key drops a repeat. */
+	private acceptPaneMessage({ messageId, agentId, text }: PaneMessage): boolean {
+		if (!this.sessionId) return false;
+		const accepted = this.mainInbox().accept({ acceptanceKey: `pane:${messageId}`, from: agentId, to: "main", text });
+		if (!("conflict" in accepted) && !accepted.duplicate) {
+			this.emit({ type: "root-message", agentId, runId: this.control.get(agentId)?.active?.runId });
+			void this.deliverRoot();
+		}
+		return true;
 	}
 
 	herdrAvailable(): boolean {

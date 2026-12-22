@@ -156,6 +156,8 @@ Done when every finding is fixed, withdrawn by the reviewer, or overruled, and t
 
 When the sidecar is blocked on a decision only you or the user can make, the command prints its report, then a `NEEDS_ANSWER: <question>` line, and exits with code 3 (the job's message shows this exit code). Decide, or ask the user, then reply with `sidecar --slot N answer "<decision and constraints>"` using the requesting sidecar's slot; the sidecar resumes the same task. Do not start a new `ask` for it. Exit code 4 means an identical request is already in flight; wait for it instead of resending. Exit code 5 means the sidecar is blocked on an approval in its own pane; ask the user to handle it there.
 
+A message that starts with `Message from sidecar <name>, sent while it works` needs no answer: the sidecar carries on, and its job result still follows. If it changes what the sidecar should do, `steer` that slot.
+
 ## When it misbehaves
 
 - Outside Herdr (`HERDR_ENV` is not `1` and `HC_TERMINAL_ID` is unset): explain that the sidecar requires an interactive Claude session inside Herdr, and continue without a sidecar review.

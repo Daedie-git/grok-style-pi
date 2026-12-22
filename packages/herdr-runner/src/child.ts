@@ -29,6 +29,8 @@ export interface ChildSession {
 	noteLive(): Promise<void>;
 	noteSettled(outcome: ChildOutcome): Promise<void>;
 	needsAnswer(question: string): Promise<void>;
+	/** Stores TEXT for the owner while this run continues. */
+	message(id: string, text: string): Promise<void>;
 	noteExit(): Promise<void>;
 	noteTurn(): Promise<void>;
 	allows(toolName: string): boolean;
@@ -39,7 +41,7 @@ export function taskMessage(task: Pick<HerdrTask, "type" | "description" | "prom
 	return [
 		`You are a subagent running in your own ${task.runtime === "claude-code" ? "Claude Code" : "Pi"} pane. Finish the task below and reply with the result.`,
 		"Do not start other subagents unless the task explicitly asks you to.",
-		task.runtime !== "claude-code" ? "When the task needs a decision beyond what it says, call needs_answer with one concrete question and the work state. This ends your run; the parent can resume you with its answer." : undefined,
+		task.runtime !== "claude-code" ? "When the task needs a decision beyond what it says, call needs_answer with one concrete question and the work state. This ends your run; the parent can resume you with its answer. To tell the parent something it should know now while you keep working, use SendMessage with to: \"main\" if you have it." : undefined,
 		`Type: ${task.type}`,
 		`Task: ${task.description}`,
 		task.instructions?.trim(),
@@ -191,6 +193,13 @@ export async function createChildSession(store: HerdrStore, paneId: string, iden
 				if (!ref || !armed) throw new Error("No active Herdr child run.");
 				await finish(ref, { type: "needs-answer", result: question.trim() });
 				messenger.abort();
+			});
+		},
+		message(id, text) {
+			const ref = capture();
+			return enqueue(async () => {
+				if (!ref || !armed) throw new Error("Your parent is not waiting on a run here, so it takes no messages.");
+				await store.postMessage(ref, token, `${ref.runId}:${id}`, text);
 			});
 		},
 		noteExit() {

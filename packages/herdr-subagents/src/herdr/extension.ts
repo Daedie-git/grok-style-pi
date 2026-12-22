@@ -33,6 +33,8 @@ export function remoteWorkerEntry(env: NodeJS.ProcessEnv): string {
 }
 
 const POLL_MS = 200;
+/** Marks a receipt of a running child's message, among those of completion notices. */
+const MESSAGE_RECEIPT = "message:";
 
 export interface HerdrSubagentOptions extends Partial<HerdrSubagentDeps> {
 	mode?: "backend";
@@ -82,6 +84,12 @@ export function createHerdrSubagents(overrides: HerdrSubagentOptions = {}): Exte
 			machineGuidance: savedMachines,
 			assertActive: () => parent.assertActive(),
 			paneChild: () => child !== undefined,
+			async messageParent(id, text) {
+				if (!child) return undefined;
+				try { await child.message(id, text); }
+				catch (error) { return { ok: false, message: `${error instanceof Error ? error.message : String(error)} Nothing was sent: put it in your final reply, or call needs_answer if you cannot continue without an answer.` }; }
+				return { ok: true, message: "Stored for your parent, which reads it while you keep working. If you cannot continue without its answer, call needs_answer instead." };
+			},
 			route: (agentId) => parent.routeLive(agentId),
 			caller: (ctx, current, cwd) => parent.caller(current, cwd, ctx.sessionManager.getSessionFile()),
 			async spawn(request, ctx, signal) {
@@ -284,7 +292,19 @@ export function createHerdrSubagents(overrides: HerdrSubagentOptions = {}): Exte
 					const ownerSession = ctx.sessionManager.getSessionFile();
 					const ownerMachine = source.machine ? current.machineId : undefined;
 					if (backend) return backend.deliver(source, parent.parentKey(source.machine), ownerSession, ownerMachine);
-					for (const notice of await source.store.notices(parent.parentKey(source.machine), ownerSession, ownerMachine)) {
+					// Read before the messages and delivered after them, so a run's last message precedes its report.
+					const notices = await source.store.notices(parent.parentKey(source.machine), ownerSession, ownerMachine);
+					for (const message of !source.machine && ownerSession ? await source.store.messages(ownerSession) : []) {
+						const receipt = `${MESSAGE_RECEIPT}${message.id}`;
+						if (parent.stopped || queuedNotices.has(receipt)) continue;
+						const { agentId } = message;
+						pi.sendMessage({
+							customType: "herdr-subagent-notification", content: `Message from subagent ${agentId}, sent while it works:\n\n${message.text}`, display: true,
+							details: { noticeId: receipt, agentId, runId: message.runId },
+						}, { deliverAs: "steer", triggerTurn: true });
+						queuedNotices.add(receipt);
+					}
+					for (const notice of notices) {
 						if (parent.stopped || queuedNotices.has(notice.id)) continue;
 						pi.sendMessage({
 							customType: "herdr-subagent-notification", content: completionNotice(notice, source.machine), display: true,
@@ -346,7 +366,8 @@ export function createHerdrSubagents(overrides: HerdrSubagentOptions = {}): Exte
 				const acknowledge = async (machine: string, source: HerdrRunner) => {
 					for (const [noticeId, owner] of pendingReceipts) {
 						if (owner !== machine) continue;
-						await source.store.acknowledgeNotice(noticeId);
+						if (noticeId.startsWith(MESSAGE_RECEIPT)) await source.store.acknowledgeMessage(noticeId.slice(MESSAGE_RECEIPT.length));
+						else await source.store.acknowledgeNotice(noticeId);
 						pendingReceipts.delete(noticeId);
 						queuedNotices.delete(noticeId);
 					}

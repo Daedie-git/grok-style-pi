@@ -6,6 +6,7 @@ export type PanePhase = "queued" | "starting" | "running" | "blocked" | "complet
 export type PaneTerminalPhase = Extract<PanePhase, "completed" | "failed" | "stopped" | "needs-answer">;
 export interface PaneRead { phase: PanePhase; resultText: string; text: string; status: string; runId?: string; selectedModel?: string; thinking?: string }
 export interface PaneNotice { noticeId: string; agentId: string; herdrAgentId: string; runId: string; phase: PaneTerminalPhase; text: string; machine?: string }
+export interface PaneMessage { messageId: string; agentId: string; runId: string; text: string }
 export interface PaneRequest {
 	prompt: string; description: string; subagentType: string; cwd: string; runInBackground: boolean;
 	runtime?: "pi" | "claude-code"; name?: string; model?: string; thinking?: string; maxTurns?: number;
@@ -23,8 +24,12 @@ export interface HerdrRunsPort {
 	cancel(meta: AgentMeta): Promise<{ acknowledged: boolean; message: string }>;
 	onNotice(listener: (notice: PaneNotice) => void): () => void;
 	acknowledge(noticeId: string): Promise<void>;
+	/** Messages from running panes; true once stored. */
+	onMessage?(listener: (message: PaneMessage) => boolean): () => void;
 	/** This Pi is itself a Herdr pane child. */
 	paneChild?(): boolean;
+	/** Stores a message for the agent that launched this pane child; undefined when this Pi is not one. */
+	messageParent?(id: string, text: string): Promise<{ ok: boolean; message: string } | undefined>;
 }
 export interface RunSettlingResult { ok: false; reason: "not-running"; settling: true; message: string }
 export interface HerdrRunHandle extends Omit<RunHandle, "cancel" | "deliver"> {
@@ -144,6 +149,7 @@ export class HerdrRuns {
 	available(): boolean { return Boolean(this.port) && !this.disposed; }
 	/** A pane child's own launches are nested agents, not top-level pane assignments. */
 	defaultsHere(): boolean { return this.available() && !this.port!.paneChild?.(); }
+	async messageParent(id: string, text: string) { return this.available() ? this.port!.messageParent?.(id, text) : undefined; }
 	pendingAcknowledgements(): number { return this.acks.size; }
 	getHandle(runId: string): HerdrRunHandle | undefined { return this.runs.get(runId)?.handle; }
 

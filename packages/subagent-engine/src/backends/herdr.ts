@@ -1,5 +1,5 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { HerdrBackendHandle, HerdrBackendNotice, HerdrBackendRequest } from "herdr-runner/backend.ts";
+import type { HerdrBackendHandle, HerdrBackendMessage, HerdrBackendNotice, HerdrBackendRequest } from "herdr-runner/backend.ts";
 import type { AgentMeta, BackendCapabilities, DeliveryResult, Envelope } from "../types.ts";
 
 export interface HerdrProxyNotice {
@@ -54,6 +54,12 @@ export class HerdrBackendAdapter {
 	}
 
 	paneChild(): boolean { return this.handle.paneChild?.() ?? false; }
+
+	messageParent(id: string, text: string) { return this.handle.messageParent?.(id, text) ?? Promise.resolve(undefined); }
+
+	onMessage(listener: (message: HerdrBackendMessage) => boolean): () => void {
+		return this.handle.onMessage?.((message) => listener({ ...message, agentId: this.proxies.get(message.agentId) ?? message.agentId })) ?? (() => {});
+	}
 
 	cancel(meta: AgentMeta) { return this.handle.cancel(this.identity(meta), { runId: meta.herdr?.runId }); }
 

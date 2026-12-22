@@ -46,7 +46,8 @@ export const INPUT_SCHEMA = {
 }
 
 // beats: the worker touches .alive (0.20.1+); a job from an older worker has none, and only .done ends it.
-export type Job = { argv: string[]; cwd?: string; started: number; beats?: true }
+// messages: the plugin that started it delivers the sidecar's messages from files beside the job.
+export type Job = { argv: string[]; cwd?: string; started: number; beats?: true; messages?: true }
 export type Done = { code: number; finished: number }
 export type Request = { args: string[]; cwd?: string; input?: string; slot: string; command: string; inline: boolean }
 
@@ -119,6 +120,8 @@ export function bashDenial(script: string): string | undefined {
 
 // A job's record: DIR/<id>.json. Slot and command in the id are only labels, reduced to what the record pattern takes.
 export const JOB_RECORD = /^(\d{14}-[a-z0-9-]+-[0-9a-f]{8})\.json$/
+// A message a sidecar sent while it runs: DIR/message-<sequence>-<run>.txt, the same file from every job on that run.
+export const MESSAGE_RECORD = /^(message-\d{10}-[0-9a-f]{8})\.txt$/
 const label = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24) || 'x'
 
 export const jobId = (ms: number, request: Request, random: string) =>

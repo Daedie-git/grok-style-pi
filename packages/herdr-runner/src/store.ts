@@ -104,6 +104,14 @@ export interface CompletionNotice extends RunRef {
 	run: RunSnapshot;
 }
 
+/** What a running child told its owner while it kept working. */
+export interface ChildMessage extends RunRef {
+	seq: number;
+	id: string;
+	text: string;
+	agent: AgentRecord;
+}
+
 /** Raised whenever the parent and a remote worker would disagree on store operations; both ends must match. */
 export const HERDR_REMOTE_PROTOCOL = 4;
 
@@ -383,6 +391,10 @@ export class HerdrStore {
 	failLaunch(ref: RunRef, owner: string, error: string, stopped: boolean, now: number) { return this.call("failLaunch", ref, owner, error, stopped, now); }
 	activePanes(herdrSession: string, parentPaneId: string, parentSessionFile?: string, parentMachine?: string) { return this.call("activePanes", herdrSession, parentPaneId, parentSessionFile, parentMachine); }
 	notices(parentPaneId: string, parentSessionFile?: string, parentMachine?: string) { return this.call("notices", parentPaneId, parentSessionFile, parentMachine); }
+	postMessage(ref: RunRef, token: string, id: string, text: string) { return this.call("postMessage", ref, token, id, text); }
+	messages(owner: string) { return this.call("messages", owner); }
+	runMessages(runId: string) { return this.call("runMessages", runId); }
+	acknowledgeMessage(id: string) { return this.call("acknowledgeMessage", id); }
 	claudeHookCommand() { return this.call("claudeHookCommand"); }
 	setKeep(agentId: string, keep: boolean) { return this.call("setKeep", agentId, keep); }
 	transferOwnership(parentPaneId: string, fromSessionFile: string, toSessionFile: string) { return this.call("transferOwnership", parentPaneId, fromSessionFile, toSessionFile); }

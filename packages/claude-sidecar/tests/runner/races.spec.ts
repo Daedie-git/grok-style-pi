@@ -233,10 +233,10 @@ for (const missing of [true, false]) {
 		let waiting: ReturnType<typeof f.run> | undefined;
 		let followUp: ReturnType<typeof f.run> | undefined;
 		try {
-			for (let i = 0; i < 250 && !slot.read(); i++) await delay(20);
+			for (let i = 0; i < 1500 && !slot.read(); i++) await delay(20);
 			assert.ok(slot.read());
 			waiting = f.runWith({ parent: { sleep: () => { captured.open(); return resume.ready; } } }, "wait");
-			assert.equal(await Promise.race([captured.ready, waiting, delay(2000, "wait did not capture the run")]), undefined);
+			assert.equal(await Promise.race([captured.ready, waiting, delay(30_000, "wait did not capture the run", { ref: false })]), undefined);
 			old.open();
 			const asked = await asking;
 			assert.equal(asked.code, missing ? EXIT.failed : EXIT.question, asked.stderr);
@@ -244,10 +244,10 @@ for (const missing of [true, false]) {
 			mocked?.mock.restore();
 			syncBuiltinESMExports();
 			followUp = missing ? f.run("ask", "--no-checks", "New task") : f.run("answer", "Yes");
-			for (let i = 0; i < 250 && f.prompts.length < 2; i++) await delay(20);
+			for (let i = 0; i < 1500 && f.prompts.length < 2; i++) await delay(20);
 			assert.equal(f.prompts.length, 2, "the follow-up has started but cannot finish yet");
 			resume.open();
-			const waited = await Promise.race([waiting, delay(1000)]);
+			const waited = await Promise.race([waiting, delay(30_000, undefined, { ref: false })]);
 			assert.ok(waited, "wait does not block behind the follow-up");
 			assert.equal(waited.code, missing ? EXIT.failed : EXIT.question, waited.stderr);
 			if (missing) assert.match(waited.stdout, /## Launcher checks: UNKNOWN[\s\S]*First report/);

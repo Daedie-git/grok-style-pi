@@ -6,6 +6,7 @@ export type HerdrTerminalPhase = "completed" | "failed" | "stopped" | "needs-ans
 
 export type HerdrBackendRequest = Omit<SpawnRequest, "paneId" | "tabId" | "workspaceId" | "sessionFile" | "agentDir"> & { machine?: string; machineCwd?: string };
 export interface HerdrBackendNotice { noticeId: string; agentId: string; runId: string; phase: HerdrTerminalPhase; content: string; machine?: string }
+export interface HerdrBackendMessage { messageId: string; agentId: string; runId: string; text: string }
 export interface HerdrBackendHandle {
 	/** Saved-machine selectors and host-specific launch guidance for the orchestrator's Agent tool. */
 	readonly machineGuidance?: string;
@@ -17,8 +18,12 @@ export interface HerdrBackendHandle {
 	capabilities(agentId: string): { liveDelivery: boolean; maxTurns: boolean; fork: false; sharedTasks: boolean };
 	onNotice(listener: (notice: HerdrBackendNotice) => void): () => void;
 	acknowledge(noticeId: string): Promise<void>;
+	/** Messages from running children on this machine. A listener returns true once it has stored one, which acknowledges it. */
+	onMessage?(listener: (message: HerdrBackendMessage) => boolean): () => void;
 	/** This Pi runs as a Herdr pane child. */
 	paneChild?(): boolean;
+	/** Stores text for the agent that launched this pane child, which keeps working; undefined when this Pi is not one. */
+	messageParent?(id: string, text: string): Promise<{ ok: boolean; message: string } | undefined>;
 }
 
 interface BackendHost {
@@ -29,11 +34,13 @@ interface BackendHost {
 	content(notice: CompletionNotice, machine?: string): string;
 	assertActive(): void;
 	paneChild(): boolean;
+	messageParent?: HerdrBackendHandle["messageParent"];
 }
 
 /** The store remains the outbox. Reading, waiting and listener delivery never acknowledge it. */
 export function createBackendController(host: BackendHost) {
 	const listeners = new Set<(notice: HerdrBackendNotice) => void>();
+	const messageListeners = new Set<(message: HerdrBackendMessage) => boolean>();
 	const queued = new Set<string>();
 	const sources = new Map<string, string>();
 	const acknowledged = new Set<string>();
@@ -52,6 +59,8 @@ export function createBackendController(host: BackendHost) {
 	const handle: HerdrBackendHandle = {
 		machineGuidance: host.machineGuidance,
 		paneChild: () => host.paneChild(),
+		messageParent: async (id, text) => host.messageParent?.(id, text),
+		onMessage(listener) { messageListeners.add(listener); return () => { messageListeners.delete(listener); }; },
 		async spawn(request, ctx, signal) {
 			host.assertActive();
 			const launched = await host.spawn(request, ctx, signal);
@@ -111,8 +120,16 @@ export function createBackendController(host: BackendHost) {
 		handle,
 		reset() { queued.clear(); sources.clear(); },
 		async deliver(source: HerdrRunner, parentPaneId: string, parentSessionFile?: string, parentMachine?: string) {
-			for (const notice of await source.store.notices(parentPaneId, parentSessionFile, parentMachine)) {
-				if (!listeners.size || queued.has(notice.id)) continue;
+			// Read first and delivered last: a run's messages are all stored before it ends, so they precede its report.
+			const notices = await source.store.notices(parentPaneId, parentSessionFile, parentMachine);
+			for (const message of messageListeners.size && !source.machine && parentSessionFile ? await source.store.messages(parentSessionFile) : []) {
+				host.assertActive();
+				const value = { messageId: message.id, agentId: message.agentId, runId: message.runId, text: message.text };
+				if ([...messageListeners].some((listener) => listener(value))) await source.store.acknowledgeMessage(message.id);
+			}
+			for (const notice of notices) {
+				// It may have been acknowledged while the messages were read.
+				if (!listeners.size || queued.has(notice.id) || acknowledged.has(notice.id)) continue;
 				const phase = notice.run.phase;
 				if (phase !== "completed" && phase !== "failed" && phase !== "stopped" && phase !== "needs-answer") continue;
 				host.assertActive();

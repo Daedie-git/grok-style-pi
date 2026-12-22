@@ -10,6 +10,7 @@ import { SlotState } from "../../src/state.ts";
 import { MachineSelectionError } from "../../herdr-runner/src/client.ts";
 import { HcError } from "../../herdr-runner/src/hc.ts";
 import { HerdrRunner } from "../../herdr-runner/src/runner.ts";
+import type { RunRef } from "../../herdr-runner/src/state.ts";
 import { workerChannel, type StoreChannel, type StoreEvents } from "../../herdr-runner/src/store.ts";
 
 test("ask starts a Pi sidecar owned by the Claude session and prints its report", async (t) => {
@@ -476,7 +477,7 @@ test("a running sidecar's messages are left beside a job that reads them, else p
 	assert.doesNotMatch((await f.run("wait")).stderr, /Contract ready/, "acknowledged, so never repeated");
 });
 
-test("messages of a run whose launcher died wait for its slot, also after Pi takes the agent over in the same pane", async (t) => {
+test("wait relays what a dead launcher left for its slot, also after Pi takes the agent over in the same pane", { timeout: 20_000 }, async (t) => {
 	const f = fixture(t, async (_prompt, n, message) => {
 		await message(`m${n}`, `Progress ${n}`);
 		return { type: "completed", result: "Final report" };
@@ -487,14 +488,15 @@ test("messages of a run whose launcher died wait for its slot, also after Pi tak
 
 	const store = f.store()!;
 	const [agent] = await store.listAgents();
+	const completed = async (ref: RunRef) => { while ((await store.read(ref)).phase !== "completed") await new Promise((resolve) => setTimeout(resolve, 10)); };
+	await completed({ agentId: agent.id, runId: agent.currentRunId });
 	const runner = new HerdrRunner({ client: f.client, root: join(f.root, "store"), herdrSession: agent.herdrSession });
 	t.after(() => runner.close());
-	const ref = await runner.resume(agent.id, "third", undefined, true, { paneId: agent.parentPaneId!, sessionFile: "/pi/session.jsonl" });
-	while ((await store.read(ref)).phase !== "completed") await new Promise((resolve) => setTimeout(resolve, 10));
+	await completed(await runner.resume(agent.id, "third", undefined, true, { paneId: agent.parentPaneId!, sessionFile: "/pi/session.jsonl" }));
 
-	const waited = await f.run("wait");
-	assert.match(waited.stderr, /Progress 2/);
-	assert.doesNotMatch(waited.stderr, /Progress [13]/);
+	const relayed = await f.run("wait");
+	assert.match(relayed.stderr, /Progress 2/);
+	assert.doesNotMatch(relayed.stderr, /Progress [13]/);
 	assert.doesNotMatch((await f.run("wait")).stderr, /Progress/);
 	assert.deepEqual((await store.messages("/pi/session.jsonl")).map(({ text }) => text), ["Progress 3"]);
 });

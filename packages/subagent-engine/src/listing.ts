@@ -64,7 +64,8 @@ export function installListingBridge(pi: ExtensionAPI, offered: (ctx: ExtensionC
 		({ customType: LISTING_TYPE, content: text, display: false, details: { listingId: id, offered } satisfies ListingDetails });
 	const refresh = async (ctx: ExtensionContext): Promise<void> => {
 		const committed = committedListing(ctx.sessionManager.getBranch() as never);
-		if (pending && committed.ids.has(pending.id)) pending = undefined;
+		// Only a listing on its way into history may serve as the baseline: an unsubmitted one can still be lost.
+		if (pending && (!pending.submitted || committed.ids.has(pending.id))) pending = undefined;
 		const current = await offered(ctx);
 		const base = pending?.offered ?? committed.offered;
 		const delta = listingDelta(base, current);

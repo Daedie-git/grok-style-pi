@@ -41,6 +41,35 @@ test("print mode projects a mid-run listing without appending it behind the repl
 	assert.equal(sent.length, 0);
 });
 
+test("a listing that never reached history does not count as advertised", async () => {
+	type Result = { messages?: Message[]; message?: Message } | undefined;
+	const start = (mode: string) => {
+		const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<Result>>();
+		const offered = [{ agentType: "Explore", description: "Locate code." }];
+		const branch: unknown[] = [];
+		const pi = { events: createEventBus(), on(name: string, fn: never) { handlers.set(name, fn); }, sendMessage() {} };
+		installListingBridge(pi as never, () => [...offered]);
+		const ctx = { mode, sessionManager: { getBranch: () => branch } };
+		return { offered, branch,
+			prepare: async () => (await handlers.get("before_agent_start")!({}, ctx))?.message,
+			request: async () => String((await handlers.get("context_with_system")!({ messages: [{ role: "user", content: "Go." }] }, ctx))?.messages?.[0].content) };
+	};
+	// The first start fails before its message is stored, and the offer changes before the retry.
+	const retried = start("tui");
+	await retried.prepare();
+	retried.offered.push({ agentType: "added", description: "New." });
+	const message = await retried.prepare();
+	assert.match(String(message?.content), /Available agent types[\s\S]*Explore[\s\S]*added/);
+	// Print mode only projects changes made during the run, so each projection repeats the earlier ones.
+	const printed = start("print");
+	printed.branch.push({ type: "custom_message", ...await printed.prepare() });
+	printed.offered.push({ agentType: "first", description: "New." });
+	assert.match(await printed.request(), /first/);
+	printed.offered.push({ agentType: "second", description: "New." });
+	assert.match(await printed.request(), /first[\s\S]*second/);
+	assert.match(String((await printed.prepare())?.content), /first[\s\S]*second/);
+});
+
 test("compaction replays only persisted listings, preserving grouped notices, tools and subsequent inputs", async () => {
 	const { run, project, sent } = bridge();
 	const head = { role: "system" };

@@ -63,7 +63,7 @@ export function captureDiff({ cwd, base: ref, slots, dir, parent, warn }: DiffOp
 		Buffer.from(`\n# Full diff: ${base}..${tree}\n`), full.stdout,
 		...(delta?.ok ? [Buffer.from(`\n# Follow-up delta: ${followup!.tree}..${tree}\n`), delta.stdout] : []),
 	]));
-	return createReview(dir, { repo, worktree, base, tree, label, diff, manifest: manifest.lines, slots, created: Date.now(), parent: followup ? parent : undefined, round: followup ? followup.round + 1 : 0 });
+	return createReview(dir, { repo, worktree, base, tree, label, diff, manifest: manifest.lines, change: manifest.change, slots, created: Date.now(), parent: followup ? parent : undefined, round: followup ? followup.round + 1 : 0 });
 }
 
 export function diffPrompt(record: ReviewRecord, context: string | undefined, rejections: string): string {

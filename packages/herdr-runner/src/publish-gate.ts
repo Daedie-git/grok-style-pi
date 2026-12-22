@@ -1,8 +1,8 @@
 // Best-effort publish preflight: accept only the reviewed HEAD of the resolved checkout.
 import { homedir } from "node:os";
 import { publishDirs, type Publication } from "./publish-dirs.ts";
-import { gitText } from "./review-git.ts";
-import { logOverride, reviewOutcomes, reviewRepo, reviews } from "./review-record.ts";
+import { gitText, treeManifest } from "./review-git.ts";
+import { logOverride, reviewOutcomes, reviewRepo, reviews, type ReviewRecord } from "./review-record.ts";
 
 export interface GateContext {
 	dir: string;
@@ -85,6 +85,16 @@ function comparison(cwd: string, branch: string) {
 	return { integration, base, tree };
 }
 
+const sameTree = ({ base, tree }: { base: string; tree: string }) => (record: ReviewRecord) => record.base === base && record.tree === tree;
+
+/** Selects reviews of the same base and tree, or of the same change on another base, as after a rebase or merge. */
+function coversChange(cwd: string, outgoing: { base: string; tree: string }): (record: ReviewRecord) => boolean {
+	const manifest = treeManifest(cwd, outgoing.base, outgoing.tree);
+	if (!manifest) throw new Error("Git cannot compare HEAD with its base, so earlier reviews of this change cannot be found");
+	const { change } = manifest, exact = sameTree(outgoing);
+	return (record) => exact(record) || (change !== undefined && record.change === change);
+}
+
 /** Why a supported publish should be denied, or undefined when preflight passes. */
 export function gateCheck(command: string, env: GateContext): string | undefined {
 	if (!/push|create|["'\\]/.test(command)) return undefined;
@@ -119,18 +129,24 @@ export function gateCheck(command: string, env: GateContext): string | undefined
 				continue;
 			}
 			const all = reviews(env.dir, repo);
-			const matches = all.filter(({ record }) => record.base === outgoing.base && record.tree === outgoing.tree);
-			if (reason) { logOverride(env.dir, repo, matches[0]?.file, { cwd, reason, ...outgoing }); continue; }
-			const base = `base ${outgoing.base} from ${outgoing.integration}, tree ${outgoing.tree}`;
-			let complete = false;
-			for (const { file, record } of matches) {
-				const outcomes = reviewOutcomes(file, record);
-				const blockers = [...outcomes.values()].flatMap(({ slot, verdict, report }) => verdict === "ship" ? [] : [`${slot} reported ${verdict ?? "no valid Verdict line"}; see ${report}`]);
-				if (blockers.length) return deny(`${blockers.join("; ")} (${base})`);
-				if (record.slots.every((slot) => outcomes.has(slot))) { complete = true; break; }
+			if (reason) {
+				const exact = sameTree(outgoing);
+				logOverride(env.dir, repo, all.find(({ record }) => exact(record))?.file, { cwd, reason, ...outgoing });
+				continue;
 			}
-			if (!complete) {
-				const why = matches.length ? "review pending" : all.length ? "stale review: no review matches the exact base and target tree" : "no review recorded";
+			const covers = coversChange(cwd, outgoing);
+			const matches = all.filter(({ record }) => covers(record));
+			const base = `base ${outgoing.base} from ${outgoing.integration}, tree ${outgoing.tree}`;
+			const outcomes = matches.map(({ file, record }) => ({ record, bySlot: reviewOutcomes(file, record) }));
+			const approved = outcomes.findIndex(({ record, bySlot }) => record.slots.every((slot) => bySlot.get(slot)?.verdict === "ship"));
+			// An older capture can still get a verdict, such as an answered question. It counts unless every approval was requested later.
+			const since = Math.min(...[...outcomes[approved]?.bySlot.values() ?? []].map(({ started }) => started));
+			const blockers = outcomes.flatMap(({ bySlot }, index) => [...bySlot.values()]
+				.filter(({ verdict, started }) => verdict !== "ship" && (approved < 0 || index < approved || started >= since))
+				.map(({ slot, verdict, report }) => `${slot} reported ${verdict ?? "no valid Verdict line"}; see ${report}`));
+			if (blockers.length) return deny(`${blockers.join("; ")} (${base})`);
+			if (approved < 0) {
+				const why = matches.length ? "review pending" : all.length ? "stale review: no review matches the outgoing change" : "no review recorded";
 				return deny(`${why} (${base})`);
 			}
 		} catch (error) { return deny(`${cwd}: ${error instanceof Error ? error.message : String(error)}`); }

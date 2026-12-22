@@ -78,6 +78,9 @@ export class SlotState {
 		mkdirSync(join(dir, "reports"), { recursive: true });
 	}
 
+	/** Its runs address their messages to Claude here. Unlike Claude's conversation, it survives /clear, and Pi never reads it. */
+	get inbox(): string { return join(this.dir, this.name); }
+
 	private path(suffix: string): string { return join(this.dir, `${this.name}${suffix}`); }
 
 	read(): SlotRecord | undefined {

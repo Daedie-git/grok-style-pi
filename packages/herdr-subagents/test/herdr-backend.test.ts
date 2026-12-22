@@ -470,7 +470,7 @@ for (const mode of ["backend", undefined] as const) test(`a running child's mess
 	let stored = false;
 	if (mode) owner.backend.onMessage!((message) => { received.push(message); return stored; });
 	await owner.start();
-	const pending = async () => (await f.observer.store.runMessages(ref.runId)).length;
+	const pending = async () => (await f.observer.store.messages("/parent/session.jsonl")).length;
 	if (mode) {
 		await until(() => received.length >= 2);
 		assert.equal(await pending(), 1, "offered again until the owner has stored it");

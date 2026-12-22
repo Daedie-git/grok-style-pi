@@ -390,11 +390,11 @@ export class SidecarCli {
 					throw new Error(`model ${agent.model} is not allowed; Claude sidecars run ${allowed.join(" or ") || "no Claude model"}`);
 				}
 				// A run left by a killed launcher finishes before this one starts.
-				const previous = await this.settle(local, runner, { agentId: routed.id, runId: agent.currentRunId });
+				const previous = await this.settle(slot, local, runner, { agentId: routed.id, runId: agent.currentRunId });
 				runner = previous.runner;
 				if (previous.snapshot.phase === "blocked") return this.blocked(agent.herdrName);
 				if (options.keep) await runner.store.setKeep(routed.id, true);
-				const caller = await this.parent.caller(runner, agent.cwd ?? this.cwd, this.ownerSession);
+				const caller = { ...await this.parent.caller(runner, agent.cwd ?? this.cwd, this.ownerSession), inbox: slot.inbox };
 				reviewStarted = Date.now();
 				ref = await runner.resume(routed.id, prompt, undefined, true, caller);
 			} else {
@@ -403,7 +403,7 @@ export class SidecarCli {
 				const machine = globals.machine;
 				runner = machine ? await this.parent.machine(machine) : local;
 				if (machine) this.parent.remember(machine);
-				ref = await runner.spawn(await this.spawnRequest(runner, role, agent, prompt, globals, options.keep));
+				ref = await runner.spawn({ ...await this.spawnRequest(runner, role, agent, prompt, globals, options.keep), inbox: slot.inbox });
 				record = { agentId: qualifiedAgentId(ref.agentId, runner.machine), role, agent, ...(machine ? { machine } : {}), ...(this.profile ? { profile: this.profile.hash } : {}) };
 			}
 			const id = requestId(kind, slot.name);
@@ -414,7 +414,7 @@ export class SidecarCli {
 			if (kind === "answer") slot.pending(slot.pendingId(), id, options.review);
 			try {
 				slot.saveRunReport(ref.runId, { id, validation: validation ? "pending" : undefined, review: options.review ? { file: options.review, started: reviewStarted } : undefined });
-				const settled = await this.settle(local, runner, ref, id);
+				const settled = await this.settle(slot, local, runner, ref, id);
 				return await this.deliver(slot, record, settled.runner, ref, settled.snapshot, id, kind, globals.slot, validation);
 			} finally {
 				await slot.completeRequest(record.agentId, id, Math.floor(Date.now() / 1000));
@@ -495,7 +495,7 @@ export class SidecarCli {
 	 * Maintains coordination until RUN ends or blocks; prints a progress line while it works. A dropped machine channel
 	 * is reopened while the run continues there; returns the runner that read the final snapshot.
 	 */
-	private async settle(local: HerdrRunner, runner: HerdrRunner, ref: RunRef, label?: string): Promise<{ snapshot: RunSnapshot; runner: HerdrRunner }> {
+	private async settle(slot: SlotState, local: HerdrRunner, runner: HerdrRunner, ref: RunRef, label?: string): Promise<{ snapshot: RunSnapshot; runner: HerdrRunner }> {
 		const poll = this.options.pollMs ?? 200;
 		const progress = this.options.progressMs ?? Number(this.env.SIDECAR_PROGRESS_S ?? 60) * 1000;
 		const started = this.parent.deps.now();
@@ -524,7 +524,7 @@ export class SidecarCli {
 			// After the snapshot: a run stores its messages before it ends, so none can follow its report.
 			if (!runner.machine && (settled || this.parent.deps.now() >= relayAt)) {
 				relayAt = this.parent.deps.now() + RELAY_MS;
-				await this.relayMessages(runner, ref, settled);
+				await this.relayMessages(slot, runner, settled);
 			}
 			if (settled) return { snapshot, runner };
 			await this.parent.tick(local, { service: async () => undefined, reportError: (error) => { if (error) this.io.stderr(`sidecar: ${messageOf(error)}\n`); } });
@@ -539,15 +539,13 @@ export class SidecarCli {
 	}
 
 	/**
-	 * Hands on what the running sidecar on this machine told its Claude. A job leaves each message as a file that the
+	 * Hands on what the slot's runs on this machine told Claude, also a run whose launcher died. A job leaves each message as a file that the
 	 * plugin delivers at once; without such a job it goes to stderr. Acknowledged only after that. The file is named after
-	 * the message, so another launcher on this run, or a repeat, writes the same one.
+	 * the message, so another launcher on this slot, or a repeat, writes the same one.
 	 */
-	private async relayMessages(runner: HerdrRunner, ref: RunRef, last: boolean): Promise<void> {
+	private async relayMessages(slot: SlotState, runner: HerdrRunner, last: boolean): Promise<void> {
 		try {
-			for (const message of await runner.store.runMessages(ref.runId)) {
-				// A run records the pane that started it, which /clear does not change. Another parent's messages stay for it.
-				if (message.agent.parentPaneId !== this.parent.parentKey()) return;
+			for (const message of await runner.store.messages(slot.inbox)) {
 				const text = `Message from sidecar ${message.agent.herdrName}, sent while it works:\n\n${message.text.trimEnd()}\n`;
 				const dir = this.messageDir();
 				if (dir) {
@@ -559,7 +557,7 @@ export class SidecarCli {
 				await runner.store.acknowledgeMessage(message.id);
 			}
 		} catch (error) {
-			// They stay stored, and the next pass or request on this run tries again.
+			// They stay stored, and the next pass or request on this slot tries again.
 			if (last) this.io.stderr(`sidecar: could not relay every message from the sidecar; run wait on its slot to retry: ${messageOf(error)}\n`);
 		}
 	}
@@ -879,7 +877,7 @@ export class SidecarCli {
 		const { id, runner } = await this.parent.routeLive(record.agentId);
 		const agent = await runner.resolve(id);
 		const ref = { agentId: id, runId: agent.currentRunId };
-		const { snapshot, runner: settledRunner } = await this.settle(local, runner, ref);
+		const { snapshot, runner: settledRunner } = await this.settle(slot, local, runner, ref);
 		if (snapshot.phase === "blocked") return this.blocked(agent.herdrName);
 		const saved = slot.runReport(ref.runId);
 		const path = saved && slot.reportPath(saved.id);

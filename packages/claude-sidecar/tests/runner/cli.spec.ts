@@ -476,7 +476,7 @@ test("a running sidecar's messages are left beside a job that reads them, else p
 	assert.doesNotMatch((await f.run("wait")).stderr, /Contract ready/, "acknowledged, so never repeated");
 });
 
-test("wait relays the messages of a run whose launcher died before it recorded the run", async (t) => {
+test("messages of a run whose launcher died wait for its slot, also after Pi takes the agent over in the same pane", async (t) => {
 	const f = fixture(t, async (_prompt, n, message) => {
 		await message(`m${n}`, `Progress ${n}`);
 		return { type: "completed", result: "Final report" };
@@ -484,10 +484,19 @@ test("wait relays the messages of a run whose launcher died before it recorded t
 	assert.equal((await f.run("ask", "first")).code, 0);
 	t.mock.method(SlotState.prototype, "saveRunReport", () => { throw new Error("killed"); }, { times: 1 });
 	assert.notEqual((await f.run("ask", "second")).code, 0);
+
+	const store = f.store()!;
+	const [agent] = await store.listAgents();
+	const runner = new HerdrRunner({ client: f.client, root: join(f.root, "store"), herdrSession: agent.herdrSession });
+	t.after(() => runner.close());
+	const ref = await runner.resume(agent.id, "third", undefined, true, { paneId: agent.parentPaneId!, sessionFile: "/pi/session.jsonl" });
+	while ((await store.read(ref)).phase !== "completed") await new Promise((resolve) => setTimeout(resolve, 10));
+
 	const waited = await f.run("wait");
 	assert.match(waited.stderr, /Progress 2/);
-	assert.doesNotMatch(waited.stderr, /Progress 1/);
+	assert.doesNotMatch(waited.stderr, /Progress [13]/);
 	assert.doesNotMatch((await f.run("wait")).stderr, /Progress/);
+	assert.deepEqual((await store.messages("/pi/session.jsonl")).map(({ text }) => text), ["Progress 3"]);
 });
 
 test("messages follow a cleared conversation, and those sent to another conversation are left for it", { timeout: 20_000 }, async (t) => {

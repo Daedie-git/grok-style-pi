@@ -1,5 +1,6 @@
 // Git views the launcher records and compares: the change manifest and the untracked-file diff.
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, statSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 
@@ -52,6 +53,8 @@ export interface Manifest {
 	lines: string[];
 	/** Escaped name to the real path. */
 	names: Map<string, string>;
+	/** Digest of every path with both modes, both ids and status, in any order; missing when nothing differs. */
+	change?: string;
 }
 
 /**
@@ -82,10 +85,13 @@ export function treeManifest(root: string, base: string, tree: string): Manifest
 	if (!raw.ok) return undefined;
 	const fields = raw.stdout.toString("latin1").split("\0");
 	const manifest: Manifest = { lines: [], names: new Map() };
+	const entries: string[] = [];
 	for (let i = 0; i + 1 < fields.length; i += 2) {
 		const key = bashQuote(fields[i + 1]);
 		manifest.lines.push(`${key}\t${fields[i].replace(/^:\S+ /, "")}`);
 		manifest.names.set(key, Buffer.from(fields[i + 1], "latin1").toString("utf8"));
+		entries.push(`${key}\t${fields[i]}`);
 	}
+	if (entries.length) manifest.change = createHash("sha256").update(entries.sort().join("\n")).digest("hex");
 	return manifest;
 }

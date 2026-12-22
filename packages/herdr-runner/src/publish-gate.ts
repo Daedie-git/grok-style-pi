@@ -85,13 +85,10 @@ function comparison(cwd: string, branch: string) {
 	return { integration, base, tree };
 }
 
-/**
- * Selects the reviews of this exact change: the same base and tree, or, after a rebase or merge, the same modes, blobs
- * and statuses for every changed path. The second case fails when the new base touched any of those files.
- */
+/** Selects reviews of the same base and tree, or of the same change on another base, as after a rebase or merge. */
 function coversChange(cwd: string, { base, tree }: { base: string; tree: string }): (record: ReviewRecord) => boolean {
-	const change = treeManifest(cwd, base, tree)?.lines.join("\n");
-	return (record) => (record.base === base && record.tree === tree) || (!!change && record.manifest.join("\n") === change);
+	const change = treeManifest(cwd, base, tree)?.change;
+	return (record) => (record.base === base && record.tree === tree) || (change !== undefined && record.change === change);
 }
 
 /** Why a supported publish should be denied, or undefined when preflight passes. */
@@ -132,14 +129,15 @@ export function gateCheck(command: string, env: GateContext): string | undefined
 			const matches = all.filter(({ record }) => covers(record));
 			if (reason) { logOverride(env.dir, repo, matches[0]?.file, { cwd, reason, ...outgoing }); continue; }
 			const base = `base ${outgoing.base} from ${outgoing.integration}, tree ${outgoing.tree}`;
-			let complete = false;
-			for (const { file, record } of matches) {
-				const outcomes = reviewOutcomes(file, record);
-				const blockers = [...outcomes.values()].flatMap(({ slot, verdict, report }) => verdict === "ship" ? [] : [`${slot} reported ${verdict ?? "no valid Verdict line"}; see ${report}`]);
-				if (blockers.length) return deny(`${blockers.join("; ")} (${base})`);
-				if (record.slots.every((slot) => outcomes.has(slot))) { complete = true; break; }
-			}
-			if (!complete) {
+			const outcomes = matches.map(({ file, record }) => ({ record, bySlot: reviewOutcomes(file, record) }));
+			const approved = outcomes.findIndex(({ record, bySlot }) => record.slots.every((slot) => bySlot.get(slot)?.verdict === "ship"));
+			// An older capture can still get a verdict, such as an answered question, after the approved one was made.
+			const since = outcomes[approved]?.record.created ?? 0;
+			const blockers = outcomes.flatMap(({ bySlot }, index) => [...bySlot.values()]
+				.filter(({ verdict, started }) => verdict !== "ship" && (approved < 0 || index < approved || started >= since))
+				.map(({ slot, verdict, report }) => `${slot} reported ${verdict ?? "no valid Verdict line"}; see ${report}`));
+			if (blockers.length) return deny(`${blockers.join("; ")} (${base})`);
+			if (approved < 0) {
 				const why = matches.length ? "review pending" : all.length ? "stale review: no review matches the outgoing change" : "no review recorded";
 				return deny(`${why} (${base})`);
 			}

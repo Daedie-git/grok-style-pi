@@ -6,7 +6,9 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { fixture } from "../packages/claude-sidecar/tests/runner/fixture.ts";
-import { reviewOutcomes, reviewRepo, reviews } from "../packages/herdr-runner/src/review-record.ts";
+import { captureDiff } from "../packages/claude-sidecar/src/review.ts";
+import { gateCheck } from "../packages/herdr-runner/src/publish-gate.ts";
+import { recordOutcome, reviewOutcomes, reviewRepo, reviews } from "../packages/herdr-runner/src/review-record.ts";
 import { installToolGuard } from "../src/extension/tool-guard.ts";
 
 const hook = fileURLToPath(new URL("../packages/claude-sidecar/scripts/push-gate", import.meta.url));
@@ -298,4 +300,61 @@ test("a verdict survives a rebase only while the new base leaves every changed f
 	advanceMain("shared.txt", lines("first", "main"));
 	local("merge", "-q", "--no-edit", "origin/main");
 	assert.match(denial() ?? "", /stale review/, "a clean merge inside a changed file needs a fresh verdict");
+});
+
+test("a carried verdict needs the same old modes, ignores path order, and yields to a later answer on an older capture", { skip: process.platform === "win32" }, (t) => {
+	const captures = fileURLToPath(new URL("../captures/", import.meta.url));
+	mkdirSync(captures, { recursive: true });
+	const root = mkdtempSync(join(captures, "rc-"));
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const start = (name: string) => {
+		const cwd = join(root, name), dir = join(root, `${name}-state`);
+		mkdirSync(cwd);
+		const git = (...args: string[]) => { const run = spawnSync("git", args, { cwd, encoding: "utf8" }); assert.equal(run.status, 0, run.stderr); };
+		const commit = (file: string, text: string) => { writeFileSync(join(cwd, file), text); git("add", "."); git("commit", "-qm", file); };
+		git("init", "-qb", "main");
+		for (const [key, value] of [["user.name", "T"], ["user.email", "t@example.test"], ["sidecar.reviewGate", "true"], ["branch.work.sidecarReviewBase", "main"], ["branch.old.sidecarReviewBase", "main"]]) git("config", key, value);
+		commit("f", "base\n");
+		git("switch", "-qc", "work");
+		commit("f", "changed\n");
+		commit("z", "added\n");
+		return {
+			git, commit,
+			capture: (...slots: string[]) => captureDiff({ cwd, dir, base: "main", slots, warn() {} }),
+			vote: (file: string, slot: string, verdict: string) => recordOutcome({ file, started: Date.now() }, slot, `${slot}-${verdict}`, "pi", "report", `Verdict: ${verdict}\n`, ""),
+			gate: () => gateCheck("git push", { cwd, dir }),
+			advance(change: () => void) { git("switch", "-q", "main"); change(); git("switch", "-q", "work"); git("rebase", "-q", "main"); },
+		};
+	};
+
+	const mode = start("mode");
+	mode.vote(mode.capture("p"), "p", "ship");
+	mode.advance(() => { mode.git("update-index", "--chmod=+x", "f"); mode.git("commit", "-qm", "Executable"); mode.git("reset", "-q", "--hard"); });
+	mode.git("update-index", "--chmod=-x", "f");
+	mode.git("commit", "-qm", "Drop the new mode");
+	mode.git("reset", "-q", "--hard");
+	assert.match(mode.gate() ?? "", /stale review/, "the branch now also reverts a mode the reviewer never saw");
+
+	const order = start("order");
+	order.vote(order.capture("p"), "p", "ship");
+	order.advance(() => order.commit("u", "1\n"));
+	assert.equal(order.gate(), undefined);
+	writeFileSync(join(root, "order-file"), "z\n");
+	order.git("config", "diff.orderFile", join(root, "order-file"));
+	order.vote(order.capture("p"), "p", "fix-first");
+	order.advance(() => order.commit("u", "2\n"));
+	order.git("config", "--unset", "diff.orderFile");
+	assert.match(order.gate() ?? "", /reported fix-first/, "Git's display order does not hide a newer blocker");
+
+	const answer = start("answer");
+	const coop = answer.capture("p", "c");
+	answer.vote(coop, "p", "ship");
+	answer.git("branch", "old");
+	answer.advance(() => answer.commit("u", "1\n"));
+	answer.vote(answer.capture("p"), "p", "ship");
+	assert.equal(answer.gate(), undefined, "an unfinished review without a blocker stays out of the way");
+	answer.vote(coop, "c", "fix-first");
+	assert.match(answer.gate() ?? "", /c reported fix-first/, "on the approved base");
+	answer.git("switch", "-q", "old");
+	assert.match(answer.gate() ?? "", /c reported fix-first/, "and on its own");
 });

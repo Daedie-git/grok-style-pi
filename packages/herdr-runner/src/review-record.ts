@@ -13,6 +13,8 @@ export interface ReviewRecord {
 	label: string;
 	diff: string;
 	manifest: string[];
+	/** Identifies the change on any base; missing for an empty change and on records from before it was stored. */
+	change?: string;
 	slots: string[];
 	created: number;
 	parent?: string;

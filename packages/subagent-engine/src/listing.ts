@@ -60,9 +60,12 @@ export function installListingBridge(pi: ExtensionAPI, offered: (ctx: ExtensionC
 			query.accept((messages: Messages) => placeListings(messages, undefined) ?? messages);
 		}
 	});
-	pi.on("context_with_system", async (event, ctx) => {
+	const entry = ({ id, text, offered }: Pending) =>
+		({ customType: LISTING_TYPE, content: text, display: false, details: { listingId: id, offered } satisfies ListingDetails });
+	const refresh = async (ctx: ExtensionContext): Promise<void> => {
 		const committed = committedListing(ctx.sessionManager.getBranch() as never);
-		if (pending && committed.ids.has(pending.id)) pending = undefined;
+		// Only a listing on its way into history may serve as the baseline: an unsubmitted one can still be lost.
+		if (pending && (!pending.submitted || committed.ids.has(pending.id))) pending = undefined;
 		const types = await offered(ctx);
 		// No Agent: skip the initial ad, but still retract previously offered types on this branch.
 		if (!types && !pending && committed.ids.size === 0) return;
@@ -75,10 +78,20 @@ export function installListingBridge(pi: ExtensionAPI, offered: (ctx: ExtensionC
 			const text = listingText(initial ? current : delta.added, initial ? [] : delta.removed, initial);
 			pending = { id, text, offered: current, submitted: false };
 		}
-		if (pending && !pending.submitted) {
+	};
+	// Commit with the prompt, not behind the reply: `pi -p` prints the reply, and reports its failure, only when it is the
+	// session's last message.
+	pi.on("before_agent_start", async (_event, ctx) => {
+		await refresh(ctx);
+		return pending && !pending.submitted ? { message: entry(pending) } : undefined;
+	});
+	pi.on("context_with_system", async (event, ctx) => {
+		await refresh(ctx);
+		// The offer changed after the run started, or the run started without a prompt. In print mode the projection has to do.
+		if (pending && !pending.submitted && ctx.mode !== "print") {
 			pending.submitted = true;
 			// Appended now when idle, or at the end of the current turn while streaming; never starts a turn by itself.
-			pi.sendMessage({ customType: LISTING_TYPE, content: pending.text, display: false, details: { listingId: pending.id, offered: pending.offered } satisfies ListingDetails }, { triggerTurn: false });
+			pi.sendMessage(entry(pending), { triggerTurn: false });
 		}
 		const projected = pending ? { role: "custom" as const, customType: LISTING_TYPE, content: pending.text, display: false, details: { listingId: pending.id }, timestamp: Date.now() } : undefined;
 		const placed = placeListings(event.messages, projected);

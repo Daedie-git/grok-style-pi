@@ -1,4 +1,3 @@
-import { defaultReviewThinking } from "./agent-file.ts";
 import { isDeepStrictEqual } from "node:util";
 import { DatabaseSync } from "node:sqlite";
 import { parentPort, threadId, workerData } from "node:worker_threads";
@@ -544,10 +543,7 @@ const operations = {
 			if (!record || record.paneState === "parked" || (record.sessionId && record.sessionId !== sessionId)) return undefined;
 			const token = randomUUID();
 			const attached = { ...record, sessionId, paneState: undefined };
-			if (model && record.runtime !== "claude-code") {
-				attached.selectedModel = model;
-				if (record.defaultReviewEffort) attached.thinking = defaultReviewThinking(model);
-			}
+			if (model && record.runtime !== "claude-code") attached.selectedModel = model;
 			saveAgent(attached);
 			db.prepare("UPDATE agents SET binding=? WHERE id=?").run(token, record.id);
 			const value = run({ agentId: record.id, runId: record.currentRunId });

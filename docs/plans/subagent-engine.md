@@ -647,8 +647,9 @@ Continuation fails closed when a definition has been removed, is denied by polic
 
 ### 17.15 Listing commit bridge (A2')
 - When available types change, the engine creates a pending listing (id, adds, removes) and schedules a persistent `agent-listing` entry:
+  - **With a prompt:** `before_agent_start` returns it, so it is written beside the prompt. The reply stays the last message, which is the only one `pi -p` prints or checks for failure.
   - **When idle:** `pi.sendMessage(..., {triggerTurn:false})`. It is appended immediately and starts no inference. `nextTurn` is not used, because it is an in-memory queue that runs started by a notification never drain.
-  - **When streaming:** the entry is written at the next boundary.
+  - **When streaming:** the entry is written at the next boundary. In print mode a change this late is only projected, never written.
 - Until that entry appears in session history, the `context` event projects the pending listing into each request, deduplicated by id.
 - The baseline advances only when the persisted entry is observed. A rendered projection never advances it.
 

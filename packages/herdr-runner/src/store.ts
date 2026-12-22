@@ -31,7 +31,6 @@ export interface HerdrTask {
 	model?: string;
 	/** Pi's selection at attach, separate from the launch arguments used for cold resume. */
 	selectedModel?: string;
-	defaultReviewEffort?: boolean;
 	thinking?: string;
 	parentPaneId?: string;
 	/** Stable local managed ownership; pane IDs are only the current delivery address. */

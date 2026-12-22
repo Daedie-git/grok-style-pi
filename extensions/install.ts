@@ -8,6 +8,7 @@ import { installActivityPanel } from "../src/activity/panel.ts";
 import { registerStyledCodemode } from "../src/tools/codemode.ts";
 import { installSteeringInbox } from "../src/steering/inbox.ts";
 import { installCodexMode } from "../src/extension/codex-mode.ts";
+import { restoreHostLibraryPath } from "../src/extension/host-library-path.ts";
 import { installFastMode } from "../src/extension/fast-mode.ts";
 import { installToolGuard } from "../src/extension/tool-guard.ts";
 
@@ -17,6 +18,7 @@ export type InstallDeps = { loadAgent?: () => Promise<PiObjects>; features?: Fea
 /** Each alternative entrypoint installs one core runtime and shares its rendering hooks. */
 export async function installGrokStyle(pi: ExtensionAPI, deps: InstallDeps = {}) {
 	if (inChildContext()) return { runtime: { styleTool: <T>(tool: T): T => tool }, features: { ...defaultFeatures }, activity: undefined, codexMode: undefined, wakeCodexSleep: undefined };
+	restoreHostLibraryPath();
 	const agent = await (deps.loadAgent ?? (() => import("@earendil-works/pi-coding-agent")))();
 	const features = deps.features ?? loadFeatures();
 	useStyleColors(loadStyleColors());

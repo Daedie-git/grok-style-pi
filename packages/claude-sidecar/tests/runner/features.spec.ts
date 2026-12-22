@@ -159,7 +159,8 @@ test("wait returns the original checked report and exit code without running che
 	try {
 		for (let i = 0; i < 250 && !existsSync(marker); i++) await delay(20);
 		assert.ok(existsSync(marker), "the acceptance command has started");
-		const running = await Promise.race([f.run("wait"), delay(1000)]);
+		// The check cannot finish before `release` exists, so losing to it means that wait blocked on it.
+		const running = await Promise.race([f.run("wait"), asked.then(() => undefined)]);
 		assert.ok(running, "wait returns while validation still runs");
 		assert.equal(running.code, EXIT.failed, running.stderr);
 		assert.match(running.stdout, /## Launcher checks: UNKNOWN[\s\S]*Status: done/);

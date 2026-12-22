@@ -1,5 +1,5 @@
 /** Claude models subagents may run unless the host configures `claudeModels`; the first is Claude Code's default. */
-export const DEFAULT_CLAUDE_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5"];
+export const DEFAULT_CLAUDE_MODELS = ["claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-5"];
 const FAMILIES = ["opus", "sonnet", "haiku", "fable"];
 
 export const isClaude = (name: string) => /claude|opus|sonnet|haiku|fable|^anthropic\//i.test(name);

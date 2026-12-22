@@ -10,8 +10,8 @@ export interface CoopOptions {
 	context: string;
 	piSlot: string;
 	claudeSlot: string;
-	/** Global options for both reviewers, such as --machine. */
-	extra: string[];
+	/** Global options for the reviewer on SLOT, such as --thinking. */
+	extra(slot: string): string[];
 	/** Where the combined report is saved; printed first, like every request. */
 	reportPath: string;
 	save(text: string): void;
@@ -30,7 +30,7 @@ export async function coopReview(options: CoopOptions): Promise<number> {
 	] as const;
 	options.stdout(`# Sidecar report (${options.reportPath})\n`);
 	const reviews = await Promise.all(sides.map(({ agent, role, slot, tag }) =>
-		options.launch(["--slot", slot, "--agent", agent, "--role", role, ...options.extra, "diff", options.base, options.context], "", (line) => options.stderr(`[${tag}] ${line}\n`))));
+		options.launch(["--slot", slot, "--agent", agent, "--role", role, ...options.extra(slot), "diff", options.base, options.context], "", (line) => options.stderr(`[${tag}] ${line}\n`))));
 	if (reviews.some((result) => result.code !== 0)) return incomplete(options, reviews, sides);
 	const paths = reviews.map((result) => reportPathOf(result.stdout)!);
 	const combined = `# Cooperative review

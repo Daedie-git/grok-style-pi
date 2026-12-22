@@ -6,7 +6,9 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { fixture } from "../packages/claude-sidecar/tests/runner/fixture.ts";
-import { reviewOutcomes, reviewRepo, reviews } from "../packages/herdr-runner/src/review-record.ts";
+import { captureDiff } from "../packages/claude-sidecar/src/review.ts";
+import { gateCheck } from "../packages/herdr-runner/src/publish-gate.ts";
+import { recordOutcome, reviewOutcomes, reviewRepo, reviews } from "../packages/herdr-runner/src/review-record.ts";
 import { installToolGuard } from "../src/extension/tool-guard.ts";
 
 const hook = fileURLToPath(new URL("../packages/claude-sidecar/scripts/push-gate", import.meta.url));
@@ -29,7 +31,9 @@ function pushFixture(root: string) {
 	local("commit", "-qm", "Base");
 	local("branch", "release");
 	local("push", "-q", "origin", "release");
-	local("commit", "--allow-empty", "-qm", "Main advances past release");
+	writeFileSync(join(repo, "main.txt"), "main\n");
+	local("add", ".");
+	local("commit", "-qm", "Main advances past release");
 	local("push", "-qu", "origin", "main");
 	local("remote", "set-head", "origin", "main");
 	local("switch", "-q", "-c", "work", "origin/main");
@@ -231,7 +235,7 @@ test("the Claude hook and Pi Bash tool guard require the same exact approval", {
 	local("push", "-q", "origin", "main");
 	local("switch", "-q", "work");
 	local("rebase", "-q", "origin/main");
-	check("git push --force-with-lease", /stale review/);
+	check("git push --force-with-lease", /no valid Verdict line/); // The rebase kept the change, so its newest outcome still counts.
 	await review();
 	check("git push --force-with-lease");
 	local("push", "-q", "--force-with-lease");
@@ -240,4 +244,131 @@ test("the Claude hook and Pi Bash tool guard require the same exact approval", {
 	await review();
 	check("git push");
 	local("push", "-q");
+});
+
+test("a verdict survives a rebase only while the new base leaves every changed file alone", { skip: process.platform === "win32" }, async (t) => {
+	let verdict = "ship";
+	const f = fixture(t, () => ({ type: "completed", result: `Verdict: ${verdict}\n\n## Verdict\n${verdict}` }));
+	const captures = fileURLToPath(new URL("../captures/", import.meta.url));
+	mkdirSync(captures, { recursive: true });
+	const root = mkdtempSync(join(captures, "rb-"));
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const { repo, local } = pushFixture(root);
+	const env: NodeJS.ProcessEnv = { ...process.env, SIDECAR_STATE_DIR: f.env.SIDECAR_STATE_DIR };
+	for (const key of ["HERDR_ENV", "HERDR_PANE_ID", "HC_TERMINAL_ID", "SIDECAR_MUX"]) delete env[key];
+	const denial = () => {
+		const result = spawnSync(hook, { cwd: repo, env, input: JSON.stringify({ cwd: repo, tool_name: "Bash", tool_input: { command: "git push -u origin work" } }), encoding: "utf8" });
+		assert.equal(result.status, 0, result.stderr);
+		return result.stdout ? JSON.parse(result.stdout).hookSpecificOutput.permissionDecisionReason as string : undefined;
+	};
+	const review = async () => {
+		const result = await f.runWith({ cwd: repo }, "diff", "origin/main");
+		assert.equal(result.code, 0, result.stderr);
+	};
+	const advanceMain = (file: string, text: string) => {
+		local("switch", "-q", "main");
+		writeFileSync(join(repo, file), text);
+		local("add", ".");
+		local("commit", "-qm", `Main changes ${file}`);
+		local("push", "-q", "origin", "main");
+		local("switch", "-q", "work");
+	};
+	const lines = (first: string, last: string) => [first, ...Array.from({ length: 12 }, (_, i) => `line ${i}`), last, ""].join("\n");
+	advanceMain("shared.txt", lines("first", "last"));
+	local("rebase", "-q", "origin/main");
+	writeFileSync(join(repo, "shared.txt"), lines("work", "last"));
+	local("commit", "-qam", "Work edits the shared file");
+	await review();
+	assert.equal(denial(), undefined);
+
+	advanceMain("unrelated.txt", "main\n");
+	local("rebase", "-q", "origin/main");
+	assert.equal(denial(), undefined, "a rebase over unrelated files keeps the verdict");
+	advanceMain("unrelated.txt", "main again\n");
+	local("merge", "-q", "--no-edit", "origin/main");
+	assert.equal(denial(), undefined, "so does a merge");
+	verdict = "fix-first";
+	await review();
+	assert.match(denial() ?? "", /reported fix-first/, "a newer blocking verdict on the same change wins");
+	advanceMain("unrelated.txt", "main once more\n");
+	local("merge", "-q", "--no-edit", "origin/main");
+	assert.match(denial() ?? "", /reported fix-first/, "and a merge does not shed it");
+	verdict = "ship";
+	await review();
+	assert.equal(denial(), undefined);
+
+	advanceMain("shared.txt", lines("first", "main"));
+	local("merge", "-q", "--no-edit", "origin/main");
+	assert.match(denial() ?? "", /stale review/, "a clean merge inside a changed file needs a fresh verdict");
+});
+
+test("a carried verdict needs the same old modes, ignores path order, and yields to a later answer on an older capture", { skip: process.platform === "win32" }, (t) => {
+	const captures = fileURLToPath(new URL("../captures/", import.meta.url));
+	mkdirSync(captures, { recursive: true });
+	const root = mkdtempSync(join(captures, "rc-"));
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const start = (name: string) => {
+		const cwd = join(root, name), dir = join(root, `${name}-state`);
+		mkdirSync(cwd);
+		const git = (...args: string[]) => { const run = spawnSync("git", args, { cwd, encoding: "utf8" }); assert.equal(run.status, 0, run.stderr); };
+		const commit = (file: string, text: string) => { writeFileSync(join(cwd, file), text); git("add", "."); git("commit", "-qm", file); };
+		git("init", "-qb", "main");
+		for (const [key, value] of [["user.name", "T"], ["user.email", "t@example.test"], ["sidecar.reviewGate", "true"], ["branch.work.sidecarReviewBase", "main"], ["branch.old.sidecarReviewBase", "main"]]) git("config", key, value);
+		commit("f", "base\n");
+		git("switch", "-qc", "work");
+		commit("f", "changed\n");
+		commit("z", "added\n");
+		return {
+			git, commit,
+			capture: (...slots: string[]) => captureDiff({ cwd, dir, base: "main", slots, warn() {} }),
+			vote: (file: string, slot: string, verdict: string, started = Date.now()) => recordOutcome({ file, started }, slot, `${slot}-${verdict}-${started}`, "pi", "report", `Verdict: ${verdict}\n`, ""),
+			gate: () => gateCheck("git push", { cwd, dir }),
+			advance(change: () => void) { git("switch", "-q", "main"); change(); git("switch", "-q", "work"); git("rebase", "-q", "main"); },
+		};
+	};
+
+	const mode = start("mode");
+	mode.vote(mode.capture("p"), "p", "ship");
+	mode.advance(() => { mode.git("update-index", "--chmod=+x", "f"); mode.git("commit", "-qm", "Executable"); mode.git("reset", "-q", "--hard"); });
+	mode.git("update-index", "--chmod=-x", "f");
+	mode.git("commit", "-qm", "Drop the new mode");
+	mode.git("reset", "-q", "--hard");
+	assert.match(mode.gate() ?? "", /stale review/, "the branch now also reverts a mode the reviewer never saw");
+
+	const order = start("order");
+	order.vote(order.capture("p"), "p", "ship");
+	order.advance(() => order.commit("u", "1\n"));
+	assert.equal(order.gate(), undefined);
+	writeFileSync(join(root, "order-file"), "z\n");
+	order.git("config", "diff.orderFile", join(root, "order-file"));
+	order.vote(order.capture("p"), "p", "fix-first");
+	order.advance(() => order.commit("u", "2\n"));
+	order.git("config", "--unset", "diff.orderFile");
+	assert.match(order.gate() ?? "", /reported fix-first/, "Git's display order does not hide a newer blocker");
+	order.git("config", "diff.orderFile", join(root, "missing"));
+	assert.match(order.gate() ?? "", /reported fix-first/, "nor does an order file Git cannot read");
+
+	const answer = start("answer");
+	const coop = answer.capture("p", "c");
+	answer.vote(coop, "p", "ship");
+	answer.git("branch", "old");
+	answer.advance(() => answer.commit("u", "1\n"));
+	answer.vote(answer.capture("p"), "p", "ship");
+	assert.equal(answer.gate(), undefined, "an unfinished review without a blocker stays out of the way");
+	answer.vote(coop, "c", "fix-first");
+	assert.match(answer.gate() ?? "", /c reported fix-first/, "on the approved base");
+	answer.git("switch", "-q", "old");
+	assert.match(answer.gate() ?? "", /c reported fix-first/, "and on its own");
+
+	const again = start("again");
+	const older = again.capture("p");
+	const newer = again.capture("p", "c"), at = Date.now();
+	again.vote(newer, "p", "ship", at + 5);
+	again.vote(newer, "c", "ship", at + 5);
+	again.vote(older, "p", "fix-first", at + 10);
+	assert.match(again.gate() ?? "", /p reported fix-first/);
+	again.vote(newer, "p", "ship", at + 20);
+	assert.match(again.gate() ?? "", /p reported fix-first/, "one approval still predates the blocker");
+	again.vote(newer, "c", "ship", at + 20);
+	assert.equal(again.gate(), undefined, "fresh approvals on the newest capture need no further capture");
 });

@@ -456,6 +456,14 @@ test("committing a listing and changing tools preserve the first request's promp
 	assert.ok(second.slice(first.length).some((message) => message.toolsRemoved?.some((tool) => tool.name === "read")));
 });
 
+test("the listing is committed with the prompt, so the reply or its error stays the last message", async (t) => {
+	const harness = await createHarness({ parent: () => ({ text: "The answer" }), child: () => () => ({ text: "unused" }) });
+	t.after(() => harness.close());
+	await harness.parent.prompt("Question", { source: "extension" });
+	const roles = harness.parent.messages.filter((message) => message.role !== "system").map((message) => (message as { customType?: string }).customType ?? message.role);
+	assert.deepEqual(roles, ["user", "agent-listing", "assistant"]);
+});
+
 test("agent listing reaches each request once, persists, and later definitions arrive as deltas", { timeout: 20_000 }, async (t) => {
 	t.mock.method(globalThis, "fetch", async () => { throw new Error("Network access forbidden"); });
 	const seen: string[] = [];
@@ -500,7 +508,7 @@ test("an explicitly requested model that is unavailable refuses the launch inste
 	assert.equal(harness.children.size, 0);
 });
 
-test("in-process agents refuse Claude models other than Opus and Sonnet 5.5", { timeout: 20_000 }, async (t) => {
+test("in-process agents refuse Claude models outside the default list", { timeout: 20_000 }, async (t) => {
 	const harness = await createHarness({
 		parent: ({ index }) => index === 0
 			? { tools: [{ name: "Agent", args: { description: "Review", prompt: "Review X", model: "anthropic/claude-sonnet-4-5", run_in_background: false } }] }
@@ -509,7 +517,7 @@ test("in-process agents refuse Claude models other than Opus and Sonnet 5.5", { 
 	});
 	t.after(() => harness.close());
 	await harness.parent.prompt("Delegate", { source: "extension" });
-	assert.match(toolResultText(harness.parent, "Agent")[0], /not allowed; Claude subagents run claude-opus-5-5 or claude-sonnet-5-5/);
+	assert.match(toolResultText(harness.parent, "Agent")[0], /not allowed; Claude subagents run claude-opus-5-6 or claude-opus-5-5 or claude-sonnet-5-5/);
 	assert.equal(harness.children.size, 0);
 });
 

@@ -683,7 +683,6 @@ export class HerdrRunner {
 				projectTrusted: request.projectTrusted === false ? false : this.machine ? undefined : request.projectTrusted,
 				// A machine's providers are unknown here, so its Pi uses its own default unless the caller names a model.
 				maxTurns, model: request.model ?? (this.machine && !claude ? undefined : definition?.model),
-				...(!claude && request.subagentType === "review" && !request.thinking && !definition?.thinking ? { defaultReviewEffort: true } : {}),
 				thinking, parentPaneId: request.paneId, parentAgentId: parent?.id,
 				cwd: request.cwd, parentSessionFile: request.sessionFile,
 				parentTabId: request.tabId, parentWorkspaceId: request.workspaceId,
@@ -750,8 +749,7 @@ export class HerdrRunner {
 			published = true;
 			if (claude && !signal.aborted) await this.serviceClaude(task.id, signal);
 			if (signal.aborted) { await this.cancel(ref); return ref; }
-			// A model-dependent review gets its label from Pi at attach, once the model is known.
-			if (!task.defaultReviewEffort) await this.deps.client.showLabel(paneId!, paneLabel(task.id, task.model, task.thinking)).catch(() => undefined);
+			await this.labelPane(paneId!, task);
 			if (signal.aborted) await this.cancel(ref);
 			return ref;
 		} catch (error) {
@@ -763,6 +761,23 @@ export class HerdrRunner {
 				: await this.cleanup(ref, paneId, message(error), signal.aborted, creationIssued);
 			throw new Error(failure);
 		}
+	}
+
+	/**
+	 * Pi records its selected model at attach and then writes the same label itself. If it attached while this write was
+	 * under way, this one may have landed last without the model, so it is written again.
+	 */
+	private async labelPane(paneId: string, agent: HerdrTask): Promise<void> {
+		try {
+			let shown: string | undefined;
+			for (;;) {
+				const { selectedModel } = await this.resolve(agent.id);
+				const label = paneLabel(agent.id, selectedModel ?? agent.model, agent.thinking);
+				if (label === shown) return;
+				await this.deps.client.showLabel(paneId, label);
+				shown = label;
+			}
+		} catch { /* A label must not fail a launch. */ }
 	}
 
 	/** Placement lock covers the terminal-run CAS, pane effects, and publication of the follow-up run. */
@@ -842,7 +857,7 @@ export class HerdrRunner {
 			}
 			check(signal);
 			if (launch) await this.store.recordLaunch(launch, launch.owner, "published", {}, this.now());
-			await this.deps.client.showLabel(paneId, paneLabel(record.id, record.selectedModel ?? record.model, record.thinking)).catch(() => undefined);
+			await this.labelPane(paneId, record);
 		} catch (error) {
 			if (paneId) {
 				// A live cold-start process may accept legacy work after any run-ID check. Only a proven empty

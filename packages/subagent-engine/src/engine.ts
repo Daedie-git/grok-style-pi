@@ -520,7 +520,7 @@ export class Engine {
 		const externalReview = definition.agentType === "review" && (params.machine?.trim() || params.runtime === "claude-code");
 		const effortChoice = resolveEffort({
 			invocation: params.effort, definition: definition.effort,
-			roleDefault: roleDefaultEffort(definition.agentType, externalReview ? params.model ?? definition.model : model.id),
+			roleDefault: roleDefaultEffort(definition.agentType),
 			parent: parentThinking, env: externalReview ? {} : this.deps.env, isFork,
 		});
 

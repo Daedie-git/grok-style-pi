@@ -108,7 +108,7 @@ Agents can call `show_video` with a local MP4, M4V, MOV, MKV, WebM, or AVI path 
 
 Agents use `show_html` to open a trusted local `.html` or `.htm` file immediately in the desktop's default HTML application (normally the browser). Scripts run in your browser and may load network resources. Pi reports the launch request, not whether the page became visible. It never embeds the page or a screenshot. To reopen it, Ctrl+click the tool row or follow the HTML file link in a reply. Restoring a transcript does not launch the browser.
 
-On Linux, Pi launches desktop applications for images, videos, and HTML, and the `ffmpeg` that decodes inline video, without `LD_LIBRARY_PATH` so build-shell libraries cannot override the program’s own libraries. Pi reports launcher failures during the first two seconds rather than waiting for the application to close.
+On Linux, Pi launches desktop applications for images, videos, and HTML, and the `ffmpeg` that decodes inline video, without `LD_LIBRARY_PATH` so build-shell libraries cannot override the program’s own libraries. When a launcher sets `PI_HOST_LD_LIBRARY_PATH`, both Grok entrypoints give that value to the other commands Pi runs as their `LD_LIBRARY_PATH`, without the libraries the launcher added for Pi itself. Pi reports launcher failures during the first two seconds rather than waiting for the application to close.
 
 Built-in tools (`read`, `bash`, `powershell`, `edit`, `write`, `grep`, `find`, `ls`) use Pi’s full `create*ToolDefinition` factories, preserving built-in prompt guidance and execution. Disabling tool styling restores their native renderers. Styled tool text is sanitized before theme colors are applied. Expanded reads, new-file and unrecorded write previews, and Bash or PowerShell command lines are syntax-highlighted with Grok Build's Grok Night theme when `bat` is available. That is the same syntect theme as Grok Build, so punctuation, operators, types, and identifiers are colored, not left plain. Comments are lightened to `#a0a8b8` so they stay readable on the green and red diff backgrounds. Without `bat`, small previews fall back to Pi's highlighter; large previews stay plain to keep rendering bounded. `bat` selects the grammar from the file name, so C++, headers, CUDA, JavaScript, TypeScript, Rust, Python, shell, PowerShell, and the rest of its language set are covered. The Pi fallback still maps those same extensions explicitly. Assistant Markdown fences still use Pi's highlighter and need a language tag such as `cpp`. Edit diffs syntax-color the code, including unchanged context lines. Added rows use the green insert background and removed rows use the red delete background. Changed characters use `#0c5b10` and `#6c1a22`, extended to the whole word when the edit falls inside one. Leading indentation stays on the row background. A pure insertion or deletion keeps the row background. If the theme is not ready, those rows fall back to one output color. Expanded read panels use GrokNight's code-block background, `#1c1c1c` (`bg_dark` in `groknight.rs`), which is lighter than the `#141414` transcript. In fullscreen mode, double-click a source line in an expanded read, edit diff, or write preview to insert its `path:line` reference at the message cursor without closing the diamond; wrapped source lines keep their original line number. Drag-select source text in one diamond, then click within the selection to insert `path:start-end` for multiple lines, or `path:line` if the selection spans only one source line (including wrapped rows). Read continuation notices and diff headers are not source locations; numbered removed lines refer to the old file line. Ctrl+click an edit, write, or read row or body to open HTML files in the browser or other files in VS Code at the change line (the clicked source line in a body), reusing a window already opened on the git workspace. If no matching window exists, VS Code opens the workspace root before navigating to the file. `/open` and `ctrl+alt+o` jump to the last edit. Ctrl+O still controls global expansion; expanding and then collapsing all tools also closes edit diffs.
 
@@ -240,14 +240,12 @@ With `integrations/subagents.ts`, configure each agent's defaults under `subagen
   "subagents": {
     "explore": { "model": "inherit", "effort": "medium" },
     "plan": { "model": "inherit", "effort": "high" },
-    "review": { "model": "inherit" },
+    "review": { "model": "inherit", "effort": "high" },
     "general-purpose": { "model": "inherit", "effort": "medium" },
     "researcher": { "model": "inherit", "effort": "high" }
   }
 }
 ```
-
-`review` defaults to `medium` on GPT‑6.3 Astra and `high` on other models. Remove any pinned `review.effort` to use this default.
 
 `model` accepts `inherit`, a model alias such as `sonnet`, or `provider/model-id`. `effort` accepts `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`; the selected model may clamp unsupported levels. Either field is optional; remove it to restore the agent definition's default. Custom agent types can use the same mapping. Invalid entries report a configuration error instead of silently ignoring misspelled fields.
 
@@ -255,7 +253,7 @@ Run `/reload` after editing. New launches use the changed defaults; existing age
 
 When the [Codex account extension](packages/codex-accounts/README.md) is installed on the worker machine, Pi subagents use `codex-auto` even if their launch specifies `openai-codex` or `openai-codex-2`. The requested model ID and effort stay the same. This applies to Herdr panes and in-process workers, including forks.
 
-`claudeModels` in the same file lists the Claude models subagents may run, default `["claude-opus-5-5", "claude-sonnet-5-5"]`. `opus` or `sonnet` names the first listed model of that family, and spellings such as `opus-5.5` or `Claude Opus 5.5` name `claude-opus-5-5`; Claude Code panes without a model run the first entry. Other Claude models are refused. Update the list when new models land, then `/reload`.
+`claudeModels` in the same file lists the Claude models subagents may run, default `["claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-5"]`. `opus` or `sonnet` names the first listed model of that family, and spellings such as `opus-5.5` or `Claude Opus 5.5` name `claude-opus-5-5`; Claude Code panes without a model run the first entry. Other Claude models are refused. Update the list when new models land, then `/reload`.
 
 The canonical type names are `explore`, `plan`, and `review` (formerly `Explore`, `Plan`, and `adversarial-review`); old names remain accepted for compatibility.
 

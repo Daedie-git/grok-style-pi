@@ -1,5 +1,3 @@
-import { defaultReviewThinking } from "herdr-runner/agent-file.ts";
-
 export interface ModelLite { provider: string; id: string; name?: string }
 interface ModelInput {
 	invocation?: string;
@@ -101,8 +99,7 @@ export function resolveEffort(input: EffortInput): EffortResolution {
 	return { source: "parent", ...(notes.length ? { note: notes.join(" ") } : {}) };
 }
 
-export function roleDefaultEffort(agentType: string, modelId?: string): string | undefined {
-	if (agentType === "review") return defaultReviewThinking(modelId);
+export function roleDefaultEffort(agentType: string): string | undefined {
 	const words = agentType.toLowerCase().split(/[^a-z]+/);
 	if (words.some((word) => ["review", "reviewer", "reviewing", "research", "researcher", "researching", "plan", "planner", "planning"].includes(word))) return "high";
 	if (words.some((word, index) => word === "general" && words[index + 1] === "purpose")) return "medium";

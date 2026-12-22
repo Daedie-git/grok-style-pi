@@ -390,7 +390,7 @@ export class SidecarCli {
 					throw new Error(`model ${agent.model} is not allowed; Claude sidecars run ${allowed.join(" or ") || "no Claude model"}`);
 				}
 				// A run left by a killed launcher finishes before this one starts.
-				const previous = await this.settle(slot, local, runner, { agentId: routed.id, runId: agent.currentRunId });
+				const previous = await this.settle(local, runner, { agentId: routed.id, runId: agent.currentRunId });
 				runner = previous.runner;
 				if (previous.snapshot.phase === "blocked") return this.blocked(agent.herdrName);
 				if (options.keep) await runner.store.setKeep(routed.id, true);
@@ -414,7 +414,7 @@ export class SidecarCli {
 			if (kind === "answer") slot.pending(slot.pendingId(), id, options.review);
 			try {
 				slot.saveRunReport(ref.runId, { id, validation: validation ? "pending" : undefined, review: options.review ? { file: options.review, started: reviewStarted } : undefined });
-				const settled = await this.settle(slot, local, runner, ref, id);
+				const settled = await this.settle(local, runner, ref, id);
 				return await this.deliver(slot, record, settled.runner, ref, settled.snapshot, id, kind, globals.slot, validation);
 			} finally {
 				await slot.completeRequest(record.agentId, id, Math.floor(Date.now() / 1000));
@@ -495,15 +495,13 @@ export class SidecarCli {
 	 * Maintains coordination until RUN ends or blocks; prints a progress line while it works. A dropped machine channel
 	 * is reopened while the run continues there; returns the runner that read the final snapshot.
 	 */
-	private async settle(slot: SlotState, local: HerdrRunner, runner: HerdrRunner, ref: RunRef, label?: string): Promise<{ snapshot: RunSnapshot; runner: HerdrRunner }> {
+	private async settle(local: HerdrRunner, runner: HerdrRunner, ref: RunRef, label?: string): Promise<{ snapshot: RunSnapshot; runner: HerdrRunner }> {
 		const poll = this.options.pollMs ?? 200;
 		const progress = this.options.progressMs ?? Number(this.env.SIDECAR_PROGRESS_S ?? 60) * 1000;
 		const started = this.parent.deps.now();
 		let next = started + progress;
 		// Lasts until a replacement channel reads the run, so a flapping machine cannot reset the budget.
 		let outage: Outage | undefined;
-		// The slot records the runs it starts. A run that something else started on its agent, such as Pi, keeps its messages.
-		const relays = !runner.machine && slot.runReport(ref.runId) !== undefined;
 		let relayAt = started;
 		for (;;) {
 			let snapshot: RunSnapshot;
@@ -524,7 +522,7 @@ export class SidecarCli {
 			}
 			const settled = isTerminal(snapshot.phase) || snapshot.phase === "blocked";
 			// After the snapshot: a run stores its messages before it ends, so none can follow its report.
-			if (relays && (settled || this.parent.deps.now() >= relayAt)) {
+			if (!runner.machine && (settled || this.parent.deps.now() >= relayAt)) {
 				relayAt = this.parent.deps.now() + RELAY_MS;
 				await this.relayMessages(runner, ref, settled);
 			}
@@ -548,6 +546,8 @@ export class SidecarCli {
 	private async relayMessages(runner: HerdrRunner, ref: RunRef, last: boolean): Promise<void> {
 		try {
 			for (const message of await runner.store.runMessages(ref.runId)) {
+				// A run records the pane that started it, which /clear does not change. Another parent's messages stay for it.
+				if (message.agent.parentPaneId !== this.parent.parentKey()) return;
 				const text = `Message from sidecar ${message.agent.herdrName}, sent while it works:\n\n${message.text.trimEnd()}\n`;
 				const dir = this.messageDir();
 				if (dir) {
@@ -879,7 +879,7 @@ export class SidecarCli {
 		const { id, runner } = await this.parent.routeLive(record.agentId);
 		const agent = await runner.resolve(id);
 		const ref = { agentId: id, runId: agent.currentRunId };
-		const { snapshot, runner: settledRunner } = await this.settle(slot, local, runner, ref);
+		const { snapshot, runner: settledRunner } = await this.settle(local, runner, ref);
 		if (snapshot.phase === "blocked") return this.blocked(agent.herdrName);
 		const saved = slot.runReport(ref.runId);
 		const path = saved && slot.reportPath(saved.id);

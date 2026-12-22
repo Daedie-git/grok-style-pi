@@ -476,6 +476,20 @@ test("a running sidecar's messages are left beside a job that reads them, else p
 	assert.doesNotMatch((await f.run("wait")).stderr, /Contract ready/, "acknowledged, so never repeated");
 });
 
+test("wait relays the messages of a run whose launcher died before it recorded the run", async (t) => {
+	const f = fixture(t, async (_prompt, n, message) => {
+		await message(`m${n}`, `Progress ${n}`);
+		return { type: "completed", result: "Final report" };
+	});
+	assert.equal((await f.run("ask", "first")).code, 0);
+	t.mock.method(SlotState.prototype, "saveRunReport", () => { throw new Error("killed"); }, { times: 1 });
+	assert.notEqual((await f.run("ask", "second")).code, 0);
+	const waited = await f.run("wait");
+	assert.match(waited.stderr, /Progress 2/);
+	assert.doesNotMatch(waited.stderr, /Progress 1/);
+	assert.doesNotMatch((await f.run("wait")).stderr, /Progress/);
+});
+
 test("messages follow a cleared conversation, and those sent to another conversation are left for it", { timeout: 20_000 }, async (t) => {
 	let release = () => {};
 	const f = fixture(t, async (_prompt, n, message) => {

@@ -48,9 +48,7 @@ async function install(f: ReturnType<typeof fixture>, paneId = "parent", session
 	const tools: unknown[] = [], sent: string[] = [], notices: unknown[] = [], saved: any[] = [];
 	let active = ["read", "write", "Agent"];
 	let backend!: HerdrBackendHandle;
-	const efforts: string[] = [];
 	const pi = {
-		setThinkingLevel(level: string) { efforts.push(level); },
 		registerTool(tool: unknown) { tools.push(tool); },
 		on(event: string, handler: (...args: any[]) => any) { handlers.set(event, handler); },
 		sendMessage(message: unknown) { notices.push(message); }, sendUserMessage(text: string) { sent.push(text); }, appendEntry() {},
@@ -67,7 +65,7 @@ async function install(f: ReturnType<typeof fixture>, paneId = "parent", session
 		await handlers.get("session_shutdown")!({ reason });
 	};
 	f.cleanups.push(close);
-	return { backend, handlers, tools, sent, notices, saved, ctx, efforts, active: () => active,
+	return { backend, handlers, tools, sent, notices, saved, ctx, active: () => active,
 		async start() { await handlers.get("session_start")!({}, ctx); }, close,
 	};
 }
@@ -87,13 +85,11 @@ async function execute(f: ReturnType<typeof fixture>, agentId: string, text = "B
 }
 const request = (cwd: string) => ({ prompt: "Inspect the code", description: "Inspect code", subagentType: "Explore", runInBackground: true, cwd });
 
-test("Pi attach reports its full model and applies the Astra review default only without an override", async (t) => {
+test("Pi attach reports its full model, and reviews think at high without an override", async (t) => {
 	const f = fixture(t);
 	const parent = await install(f);
 	await parent.start();
-	const labels: string[] = [];
-	f.client.showLabel = async (_pane, label) => { labels.push(label); };
-	for (const [id, thinking, expected] of [["gpt-6.3-astra", undefined, "medium"], ["gpt-6.3-astra", "high", "high"], ["gpt-6.1-sol", undefined, "high"]] as const) {
+	for (const [id, thinking, expected] of [["gpt-6.3-astra", undefined, "high"], ["gpt-6.3-astra", "medium", "medium"], ["gpt-6.1-sol", undefined, "high"]] as const) {
 		const launched = await parent.backend.spawn({ ...request(f.root), subagentType: "review", thinking }, parent.ctx);
 		const record = await f.observer.resolve(launched.agentId);
 		const sessionId = JSON.parse(readFileSync(record.sessionFile, "utf8").split("\n")[0]).id;
@@ -103,8 +99,6 @@ test("Pi attach reports its full model and applies the Astra review default only
 		const read = await parent.backend.read(launched.agentId, { runId: launched.runId });
 		assert.equal(read.selectedModel, `openai-codex/${id}`);
 		assert.equal(read.thinking, expected);
-		assert.deepEqual(child.efforts, thinking ? [] : [expected]);
-		if (!thinking) assert.ok(labels.at(-1)?.includes(`${id}-${expected}`));
 		await child.close();
 	}
 });

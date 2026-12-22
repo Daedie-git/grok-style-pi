@@ -230,14 +230,12 @@ With `integrations/subagents.ts`, configure each agent's defaults under `subagen
   "subagents": {
     "explore": { "model": "inherit", "effort": "medium" },
     "plan": { "model": "inherit", "effort": "high" },
-    "review": { "model": "inherit" },
+    "review": { "model": "inherit", "effort": "high" },
     "general-purpose": { "model": "inherit", "effort": "medium" },
     "researcher": { "model": "inherit", "effort": "high" }
   }
 }
 ```
-
-`review` defaults to `medium` on GPT‑6.3 Astra and `high` on other models. Remove any pinned `review.effort` to use this default.
 
 `model` accepts `inherit`, a model alias such as `sonnet`, or `provider/model-id`. `effort` accepts `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`; the selected model may clamp unsupported levels. Either field is optional; remove it to restore the agent definition's default. Custom agent types can use the same mapping. Invalid entries report a configuration error instead of silently ignoring misspelled fields.
 
@@ -245,7 +243,7 @@ Run `/reload` after editing. New launches use the changed defaults; existing age
 
 When the [Codex account extension](packages/codex-accounts/README.md) is installed on the worker machine, Pi subagents use `codex-auto` even if their launch specifies `openai-codex` or `openai-codex-2`. The requested model ID and effort stay the same. This applies to Herdr panes and in-process workers, including forks.
 
-`claudeModels` in the same file lists the Claude models subagents may run, default `["claude-opus-5-5", "claude-sonnet-5-5"]`. `opus` or `sonnet` names the first listed model of that family, and spellings such as `opus-5.5` or `Claude Opus 5.5` name `claude-opus-5-5`; Claude Code panes without a model run the first entry. Other Claude models are refused. Update the list when new models land, then `/reload`.
+`claudeModels` in the same file lists the Claude models subagents may run, default `["claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-5"]`. `opus` or `sonnet` names the first listed model of that family, and spellings such as `opus-5.5` or `Claude Opus 5.5` name `claude-opus-5-5`; Claude Code panes without a model run the first entry. Other Claude models are refused. Update the list when new models land, then `/reload`.
 
 The canonical type names are `explore`, `plan`, and `review` (formerly `Explore`, `Plan`, and `adversarial-review`); old names remain accepted for compatibility.
 

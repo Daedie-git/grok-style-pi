@@ -15,7 +15,6 @@ export interface ChildIdentity {
 	sessionFile: string;
 	sessionId: string;
 	model?: string;
-	applyReviewDefault?(agentId: string, effort: "medium" | "high"): void;
 	checkpoint?: { ref: RunRef; event: ExecutionEvent };
 }
 
@@ -57,7 +56,6 @@ export async function createChildSession(store: HerdrStore, paneId: string, iden
 	const binding = await store.attach(paneId, identity.sessionFile, identity.sessionId, identity.model);
 	if (!binding) return undefined;
 	const { agent, token } = binding;
-	if (agent.defaultReviewEffort && (agent.thinking === "medium" || agent.thinking === "high")) identity.applyReviewDefault?.(agent.id, agent.thinking);
 	let active: RunRef | undefined;
 	let armed = false;
 	let cancelling = false;

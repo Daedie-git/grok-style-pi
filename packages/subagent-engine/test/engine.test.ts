@@ -418,7 +418,7 @@ test("an explicitly requested model that is unavailable refuses the launch inste
 	assert.equal(harness.children.size, 0);
 });
 
-test("in-process agents refuse Claude models other than Opus and Sonnet 5.5", { timeout: 20_000 }, async (t) => {
+test("in-process agents refuse Claude models outside the default list", { timeout: 20_000 }, async (t) => {
 	const harness = await createHarness({
 		parent: ({ index }) => index === 0
 			? { tools: [{ name: "Agent", args: { description: "Review", prompt: "Review X", model: "anthropic/claude-sonnet-4-5", run_in_background: false } }] }
@@ -427,7 +427,7 @@ test("in-process agents refuse Claude models other than Opus and Sonnet 5.5", { 
 	});
 	t.after(() => harness.close());
 	await harness.parent.prompt("Delegate", { source: "extension" });
-	assert.match(toolResultText(harness.parent, "Agent")[0], /not allowed; Claude subagents run claude-opus-5-5 or claude-sonnet-5-5/);
+	assert.match(toolResultText(harness.parent, "Agent")[0], /not allowed; Claude subagents run claude-opus-5-6 or claude-opus-5-5 or claude-sonnet-5-5/);
 	assert.equal(harness.children.size, 0);
 });
 

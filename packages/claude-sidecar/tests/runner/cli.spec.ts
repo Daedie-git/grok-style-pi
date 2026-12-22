@@ -21,7 +21,7 @@ test("ask starts a Pi sidecar owned by the Claude session and prints its report"
 	assert.equal(body.join("\n"), "## Verdict\nship");
 	assert.match(f.prompts[0], /Review the parser\./);
 	assert.match(f.prompts[0], /your final reply is the report/);
-	assert.deepEqual(f.starts[0].slice(2), ["--model", "openai-codex/gpt-6.3-astra", "--thinking", "medium"]);
+	assert.deepEqual(f.starts[0].slice(2), ["--model", "openai-codex/gpt-6.3-astra", "--thinking", "high"]);
 	const status = await f.run("--slot", "2", "status");
 	assert.match(status.stdout, /^slot 2: adversarial-reviewer · pi · sidecar-2-adversarial-reviewer · completed/m);
 	const report = await f.run("--slot", "2", "report");
@@ -63,12 +63,18 @@ test("reviewers run Claude Code and adversarial reviewers run pi; a conflicting 
 	assert.equal(f.starts.length, 0);
 });
 
-test("only Opus 5.5 and Sonnet 5.5 run as Claude sidecars", async (t) => {
+test("Claude sidecars default to Opus 5.6, still run 5.5 and refuse unlisted models", async (t) => {
 	const f = fixture(t, () => ({ type: "completed", result: "done" }));
 	assert.match((await f.runWith({ env: { SIDECAR_CLAUDE_MODEL: "claude-haiku-4-5" } }, "--slot", "2", "--role", "reviewer", "ask", "x")).stderr, /model claude-haiku-4-5 is not allowed/);
 	assert.match((await f.runWith({ env: { SIDECAR_CLAUDE_MODEL: "default" } }, "--slot", "4", "--role", "reviewer", "ask", "x")).stderr, /model default is not allowed/);
 	assert.match((await f.runWith({ env: { SIDECAR_MODEL: "anthropic/claude-opus-4-1" } }, "--slot", "3", "ask", "x")).stderr, /not allowed/);
 	assert.equal(f.starts.length, 0);
+	for (const [model, resolved] of [["anthropic/opus", "anthropic/claude-opus-5-6"], ["anthropic/claude-opus-5-5", "anthropic/claude-opus-5-5"]]) {
+		const listed = fixture(t, () => ({ type: "completed", result: "done" }));
+		const run = await listed.run("--model", model, "ask", "x");
+		assert.equal(run.code, 0, run.stderr);
+		assert.equal(listed.starts[0][3], resolved);
+	}
 });
 
 test("fresh Pi reviewers follow Pi settings and explicit overrides", async (t) => {
@@ -76,8 +82,8 @@ test("fresh Pi reviewers follow Pi settings and explicit overrides", async (t) =
 	for (const [model, thinking, flags] of [
 		["other/model", "high", []],
 		[undefined, undefined, []],
-		[astra, "medium", ["--model", astra]],
-		[astra, "high", ["--model", astra, "--thinking", "high"]],
+		[astra, "high", ["--model", astra]],
+		[astra, "medium", ["--model", astra, "--thinking", "medium"]],
 	] as const) {
 		const f = fixture(t, () => ({ type: "completed", result: "done" }));
 		const settings = join(f.root, "agent", "settings.json");

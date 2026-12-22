@@ -8,7 +8,6 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { readGlobalOption, ROLES } from "../hooks/global-options.ts";
 import { HerdrParent, RemoteProtocolError, type ParentOptions } from "../herdr-runner/src/parent.ts";
-import { defaultReviewThinking } from "../herdr-runner/src/agent-file.ts";
 import { MachineSelectionError } from "../herdr-runner/src/client.ts";
 import { qualifiedAgentId, type HerdrRunner, type SpawnRequest } from "../herdr-runner/src/runner.ts";
 import { isTerminal, type RunRef, type RunSnapshot } from "../herdr-runner/src/state.ts";
@@ -164,7 +163,7 @@ function modelConfig(env: NodeJS.ProcessEnv, role: Role) {
 	try { if (existsSync(file)) config = JSON.parse(readFileSync(file, "utf8")); }
 	catch { throw new Error(`invalid sidecar configuration: ${file}`); }
 	if (!config) throw new Error(`invalid sidecar configuration: ${file}`);
-	const { claudeModels = ["claude-opus-5-5", "claude-sonnet-5-5"], piModel } = config;
+	const { claudeModels = ["claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-5"], piModel } = config;
 	if (!Array.isArray(claudeModels) || claudeModels.some((model) => typeof model !== "string" || !model.trim())) throw new Error(`claudeModels in ${file} must be a list of model ids`);
 	let selected: string | undefined;
 	if (piModel !== undefined) {
@@ -461,7 +460,7 @@ export class SidecarCli {
 			selected = qualifyPiModel(override || reference, reference);
 		}
 		const checked = allowedClaudeModel(selected, allowed, agent === "claude");
-		const thinking = reviewer ? defaultReviewThinking(checked) : role === "researcher" ? "high" : "medium";
+		const thinking = reviewer || role === "researcher" ? "high" : "medium";
 		return {
 			runtime: agent === "claude" ? "claude-code" : "pi",
 			prompt,

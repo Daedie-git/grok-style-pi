@@ -362,15 +362,15 @@ test("SendMessage refuses live delivery to a Claude Code pane without calling st
 	assert.deepEqual(harness.engine.inbox(firstProxy(harness).meta.agentId).all().map((envelope) => envelope.state), ["refused"]);
 });
 
-test("adversarial-reviewer launches a Claude Code pane on Opus 5.5 at high effort", { timeout: 20_000 }, async (t) => {
+test("adversarial-reviewer launches a Claude Code pane on Opus 5.6 at high effort", { timeout: 20_000 }, async (t) => {
 	const { harness, fake } = await setup(t, ({ index }) => index === 0
 		? { tools: [{ name: "Agent", args: { ...assignment, backend: undefined, subagent_type: "adversarial-reviewer" } }] } : { text: "Parent useful work" });
 	await harness.parent.prompt("Review it adversarially", { source: "extension" });
 	assert.equal(fake.spawns.length, 1);
 	assert.equal(fake.spawns[0].runtime, "claude-code");
-	assert.equal(fake.spawns[0].model, "claude-opus-5-5");
+	assert.equal(fake.spawns[0].model, "claude-opus-5-6");
 	assert.equal(fake.spawns[0].thinking, "high");
-	assert.equal(firstProxy(harness).meta.model?.effective, "claude-opus-5-5");
+	assert.equal(firstProxy(harness).meta.model?.effective, "claude-opus-5-6");
 });
 
 test("adversarial-reviewer refuses in-process and workflow launches instead of misrouting them", { timeout: 20_000 }, async (t) => {
@@ -384,14 +384,14 @@ test("adversarial-reviewer refuses in-process and workflow launches instead of m
 	assert.equal(fake.spawns.length, 0);
 });
 
-test("Claude Code panes take opus and sonnet as aliases for the 5.5 models", { timeout: 20_000 }, async (t) => {
+test("Claude Code panes take opus and sonnet as aliases for the first listed of each family", { timeout: 20_000 }, async (t) => {
 	const { harness, fake } = await setup(t, ({ index }) => index === 0
 		? { tools: [
 			{ name: "Agent", args: { ...assignment, backend: undefined, name: "opus", runtime: "claude-code", model: "opus" } },
 			{ name: "Agent", args: { ...assignment, backend: undefined, name: "sonnet", runtime: "claude-code", model: "sonnet" } },
 		] } : { text: "Parent useful work" });
 	await harness.parent.prompt("Run Claude", { source: "extension" });
-	assert.deepEqual(fake.spawns.map((spawn) => spawn.model).sort(), ["claude-opus-5-5", "claude-sonnet-5-5"]);
+	assert.deepEqual(fake.spawns.map((spawn) => spawn.model).sort(), ["claude-opus-5-6", "claude-sonnet-5-5"]);
 });
 
 test("Claude Code panes accept versioned spellings of allowed models, and the Agent tool lists them", { timeout: 20_000 }, async (t) => {
@@ -404,7 +404,7 @@ test("Claude Code panes accept versioned spellings of allowed models, and the Ag
 			{ name: "Agent", args: { ...assignment, backend: undefined, name: "unknown", runtime: "claude-code", model: "opus-6" } },
 		] } : { text: "Parent useful work" });
 	const agent = harness.parent.getAllTools().find((tool) => tool.name === "Agent");
-	assert.match(JSON.stringify(agent?.parameters), /Claude models: claude-opus-5-5, claude-sonnet-5-5 \(or opus, sonnet for the first listed of that family\)/);
+	assert.match(JSON.stringify(agent?.parameters), /Claude models: claude-opus-5-6, claude-opus-5-5, claude-sonnet-5-5 \(or opus, sonnet for the first listed of that family\)/);
 	await harness.parent.prompt("Run Claude", { source: "extension" });
 	assert.ok(toolResultText(harness.parent, "Agent").some((text) => /Model opus-6 is not allowed/.test(text)));
 	// Claude Code receives native ids, never Pi's anthropic/ provider prefix.
@@ -424,15 +424,15 @@ test("a Claude model Pi cannot run launches Claude Code without runtime; one Pi 
 	assert.ok(toolResultText(harness.parent, "Agent").some((text) => /Model claude-opus-9 is not available here/.test(text)));
 });
 
-test("Claude Code panes refuse other Claude models and default to Opus 5.5", { timeout: 20_000 }, async (t) => {
+test("Claude Code panes refuse other Claude models and default to Opus 5.6", { timeout: 20_000 }, async (t) => {
 	const { harness, fake } = await setup(t, ({ index }) => index === 0
 		? { tools: [
 			{ name: "Agent", args: { ...assignment, backend: undefined, runtime: "claude-code", model: "haiku" } },
 			{ name: "Agent", args: { ...assignment, backend: undefined, name: "plain", runtime: "claude-code" } },
 		] } : { text: "Parent useful work" });
 	await harness.parent.prompt("Run Claude", { source: "extension" });
-	assert.match(toolResultText(harness.parent, "Agent")[0], /Model haiku is not allowed; Claude subagents run claude-opus-5-5 or claude-sonnet-5-5/);
-	assert.deepEqual(fake.spawns.map((spawn) => spawn.model), ["claude-opus-5-5"]);
+	assert.match(toolResultText(harness.parent, "Agent")[0], /Model haiku is not allowed; Claude subagents run claude-opus-5-6 or claude-opus-5-5 or claude-sonnet-5-5/);
+	assert.deepEqual(fake.spawns.map((spawn) => spawn.model), ["claude-opus-5-6"]);
 });
 
 test("configured claudeModels replace the allowlist, and the first is Claude Code's default", { timeout: 20_000 }, async (t) => {
@@ -683,7 +683,7 @@ test("a Claude Code pane falls back to the definition's native model and effort"
 		? { tools: [{ name: "Agent", args: { ...assignment, backend: undefined, runtime: "claude-code", subagent_type: "native" } }] } : { text: "Parent useful work" },
 	{ agentFiles: { "native.md": "---\nname: native\ndescription: native\nmodel: opus\neffort: high\n---\nReview." } });
 	await harness.parent.prompt("Claude pane", { source: "extension" });
-	assert.equal(fake.spawns[0].model, "claude-opus-5-5");
+	assert.equal(fake.spawns[0].model, "claude-opus-5-6");
 	assert.equal(fake.spawns[0].thinking, "high");
 });
 
@@ -703,21 +703,13 @@ test("a remote review updates the live activity row and snapshot when Pi reports
 	assert.equal(harness.engine.agentSnapshots()[0].effort, "medium");
 });
 
-test("Claude Code reviews do not use the Astra parent's effort default", async (t) => {
-	const { harness } = await setup(t, ({ index }) => index === 0
-		? { tools: [{ name: "Agent", args: { ...assignment, runtime: "claude-code", subagent_type: "review" } }] } : { text: "Working" });
-	harness.parent.agent.state.model = { ...harness.parent.model!, id: "gpt-6.3-astra" };
-	await harness.parent.prompt("Review in Claude Code", { source: "extension" });
-	assert.equal(harness.engine.agentSnapshots()[0].effort, "high");
-});
-
 test("remote Astra reviews ignore the local forced effort and honor explicit effort", async (t) => {
 	const args = { ...assignment, machine: "laptop", subagent_type: "review", model: "openai-codex/gpt-6.3-astra" };
 	const { harness, fake } = await setup(t, ({ index }) => index === 0 ? { tools: [
 		{ name: "Agent", args }, { name: "Agent", args: { ...args, name: "explicit", effort: "low" } },
-	] } : { text: "Working" }, { env: { PI_SUBAGENT_EFFORT: "high" } });
+	] } : { text: "Working" }, { env: { PI_SUBAGENT_EFFORT: "medium" } });
 	await harness.parent.prompt("Review remotely", { source: "extension" });
-	assert.deepEqual(fake.spawns.map((spawn) => spawn.thinking).sort(), ["low", "medium"]);
+	assert.deepEqual(fake.spawns.map((spawn) => spawn.thinking).sort(), ["high", "low"]);
 });
 
 test("configured review defaults reach both local and machine pane requests", { timeout: 20_000 }, async (t) => {

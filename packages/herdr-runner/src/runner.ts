@@ -683,7 +683,6 @@ export class HerdrRunner {
 				projectTrusted: request.projectTrusted === false ? false : this.machine ? undefined : request.projectTrusted,
 				// A machine's providers are unknown here, so its Pi uses its own default unless the caller names a model.
 				maxTurns, model: request.model ?? (this.machine && !claude ? undefined : definition?.model),
-				...(!claude && request.subagentType === "review" && !request.thinking && !definition?.thinking ? { defaultReviewEffort: true } : {}),
 				thinking, parentPaneId: request.paneId, parentAgentId: parent?.id,
 				cwd: request.cwd, parentSessionFile: request.sessionFile,
 				parentTabId: request.tabId, parentWorkspaceId: request.workspaceId,
@@ -750,8 +749,7 @@ export class HerdrRunner {
 			published = true;
 			if (claude && !signal.aborted) await this.serviceClaude(task.id, signal);
 			if (signal.aborted) { await this.cancel(ref); return ref; }
-			// A model-dependent review gets its label from Pi at attach, once the model is known.
-			if (!task.defaultReviewEffort) await this.deps.client.showLabel(paneId!, paneLabel(task.id, task.model, task.thinking)).catch(() => undefined);
+			await this.deps.client.showLabel(paneId!, paneLabel(task.id, task.model, task.thinking)).catch(() => undefined);
 			if (signal.aborted) await this.cancel(ref);
 			return ref;
 		} catch (error) {

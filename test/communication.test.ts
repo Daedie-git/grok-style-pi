@@ -7,7 +7,8 @@ import { BUILTIN_TOOL_NAMES } from "../src/tools/renderer.ts";
 test("communication rules lead with the answer and describe file references", () => {
 	assert.match(COMMUNICATION, /Lead with the answer/);
 	assert.match(COMMUNICATION, /final message must stand alone/);
-	assert.match(COMMUNICATION, /read naturally, like an update from a concise teammate/);
+	assert.match(COMMUNICATION, /concise teammate/);
+	assert.match(COMMUNICATION, /Respect explicit numbering\. Otherwise use hyphen bullets/);
 	assert.match(COMMUNICATION, /src\/app\.ts:42/);
 	assert.doesNotMatch(COMMUNICATION, /apply_patch/);
 	const sections: Record<string, string> = {};

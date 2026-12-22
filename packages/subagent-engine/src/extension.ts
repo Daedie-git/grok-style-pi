@@ -4,12 +4,11 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { getAgentDir, ModelRuntime, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { inChildContext } from "./child-context.ts";
-import { applyDelegationGuidance, childInstaller } from "./child-installer.ts";
+import { installDelegationGuidance, childInstaller } from "./child-installer.ts";
 import { delegationLimits } from "./delegation-limits.ts";
 import { Engine, forkEnabledByEnv, ROOT_CALLER, type EngineDeps } from "./engine.ts";
 import { builtInDefinitions } from "./definitions/builtins.ts";
 import type { PolicyInput } from "./policy/text.ts";
-import { installListingBridge } from "./listing.ts";
 import { installSpawnApi } from "./spawn-api.ts";
 import { registerWorkflowTool } from "./workflow-tool.ts";
 import type { AgentDefinition } from "./types.ts";
@@ -84,7 +83,7 @@ export function createSubagentEngine(options: SubagentEngineOptions = {}) {
 		const limits = options.limits ?? delegationLimits(env, agentDir);
 		const offer = (definitions: AgentDefinition[]): PolicyInput["offered"] =>
 			definitions.map((definition) => ({ agentType: definition.agentType, description: definition.description, tools: definition.tools }));
-		// Built-ins always exist, so the description registered before session start already reflects real routing.
+		// Seed the offered set until the first successful definition refresh.
 		let offered = offer(builtInDefinitions({ forkEnabled: forkEnabledByEnv(env), claudeCode: Boolean(options.panes) }));
 		const policy = (): PolicyInput => ({
 			autonomy: options.autonomy ?? (env.PI_SUBAGENT_AUTONOMY === "explicit" ? "explicit" : "positive"),
@@ -158,11 +157,11 @@ export function createSubagentEngine(options: SubagentEngineOptions = {}) {
 			}
 			await engine.shutdownRoot(event.reason);
 		});
-		pi.on("before_agent_start", async (event) => {
-			await refreshOffered();
-			applyDelegationGuidance(event, policy());
+		installDelegationGuidance(pi, policy, async () => {
+			// A pane has its own profile and starts at depth one, even when its parent allowed Agent.
+			if (engine.inPaneChild && engine.control.limits.maxDepth <= 1) return undefined;
+			return refreshOffered();
 		});
-		installListingBridge(pi, refreshOffered);
 		// The user runs a context:fork skill as an agent with /skill:<name> [arguments] (plan §16.9). Only genuine user input
 		// counts; prompts from extensions or the engine never reach this route.
 		pi.on("input", async (event, ctx) => {

@@ -22,12 +22,12 @@ export function registerTaskTools(pi: ExtensionAPI, input: {
 	register(defineTool({
 		name: "TaskCreate",
 		label: "Create Task",
-		description: "Record a unit of work in the shared task list. Supply a concise subject and a description of the expected outcome. New tasks are pending and unassigned. Optional metadata stores task-specific data; activeForm describes ongoing work for display. A creation hook may refuse the task.",
+		description: "Create a pending, unassigned shared task. A hook may veto creation.",
 		parameters: Type.Object({
-			subject: Type.String({ description: "A short task title." }),
-			description: Type.String({ description: "The work and its expected outcome." }),
-			activeForm: Type.Optional(Type.String({ description: "A present-tense progress label." })),
-			metadata: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: "Additional task data keyed by name." })),
+			subject: Type.String({ description: "Short title." }),
+			description: Type.String({ description: "Work and expected outcome." }),
+			activeForm: Type.Optional(Type.String({ description: "Present-tense progress label." })),
+			metadata: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
 		}),
 		execute: async (_toolCallId, params) => {
 			const created = await current().create(params);
@@ -39,33 +39,33 @@ export function registerTaskTools(pi: ExtensionAPI, input: {
 	register(defineTool({
 		name: "TaskGet",
 		label: "Get Task",
-		description: "Read one shared task by its taskId, including its description, owner, status, dependencies and metadata. A missing task returns task: null. Task identifiers refer to work items, not subagent runs.",
-		parameters: Type.Object({ taskId: Type.String({ description: "The task identifier to read." }) }),
+		description: "Get full shared task details by task ID, not agent ID. Returns task: null if missing.",
+		parameters: Type.Object({ taskId: Type.String() }),
 		execute: async (_toolCallId, params) => result({ task: await current().get(params.taskId) }),
 	}));
 	register(defineTool({
 		name: "TaskList",
 		label: "List Tasks",
-		description: "Read summaries from the shared task list in numeric identifier order. Summaries include subject, status, owner when assigned, and unfinished dependencies. Internal tasks and completed blockers are hidden from these summaries. Use TaskGet for full task details. This lists work items, not running agents.",
+		description: "List non-internal shared tasks, not agents, by numeric ID: subject, status, owner and unfinished blockers. Use TaskGet for details.",
 		parameters: Type.Object({}),
 		execute: async () => result({ tasks: await current().list() }),
 	}));
 	register(defineTool({
 		name: "TaskUpdate",
 		label: "Update Task",
-		description: "Change fields of a shared task by taskId. Owner is a direct assignment, not a claim. Add dependency edges with addBlocks or addBlockedBy; existing edges are retained and missing endpoints are ignored. Metadata merges by key, with null removing a key. Completed tasks retain dependencies; deleted tasks are removed and their references cleaned up. A completion hook can refuse the entire update.",
+		description: "Update a shared task. Add dependencies, ignoring missing dependency IDs. Completion keeps links; a completion hook may veto the entire update. Deletion removes the task and its links.",
 		parameters: Type.Object({
-			taskId: Type.String({ description: "The task identifier to change." }),
-			subject: Type.Optional(Type.String({ description: "Replacement task title." })),
-			description: Type.Optional(Type.String({ description: "Replacement work description." })),
-			activeForm: Type.Optional(Type.String({ description: "Replacement progress label." })),
+			taskId: Type.String(),
+			subject: Type.Optional(Type.String()),
+			description: Type.Optional(Type.String()),
+			activeForm: Type.Optional(Type.String({ description: "Progress label." })),
 			status: Type.Optional(Type.Union([
 				Type.Literal("pending"), Type.Literal("in_progress"), Type.Literal("completed"), Type.Literal("deleted"),
 			])),
-			addBlocks: Type.Optional(Type.Array(Type.String(), { description: "Tasks that depend on this task." })),
-			addBlockedBy: Type.Optional(Type.Array(Type.String(), { description: "Tasks this task depends on." })),
-			owner: Type.Optional(Type.String({ description: "Replacement owner identity." })),
-			metadata: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: "Keys to merge; null removes a key." })),
+			addBlocks: Type.Optional(Type.Array(Type.String(), { description: "IDs this task blocks." })),
+			addBlockedBy: Type.Optional(Type.Array(Type.String(), { description: "IDs blocking this task." })),
+			owner: Type.Optional(Type.String({ description: "Direct assignment, not a claim." })),
+			metadata: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: "Merge by key; null deletes a key." })),
 		}),
 		execute: async (_toolCallId, params) => {
 			const { taskId, ...patch } = params;

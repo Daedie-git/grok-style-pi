@@ -269,7 +269,11 @@ test("grok-style.json configures each canonical agent type without changing expl
 });
 
 test("host delegation limits govern tools, child admission and diagnostics across reload", { timeout: 15000 }, async (t) => {
-	const h = await fixture(t, ({ index }) => index === 0 ? { tools: [{ name: "Agent", args: { description: "child", prompt: "work", run_in_background: false } }] } : { text: "done" }, () => ({ text: "child" }), true, { delegation: { maxSubagentDepth: 1, workflowsEnabled: false } });
+	let childRequest = "";
+	const h = await fixture(t, ({ index }) => index === 0 ? { tools: [{ name: "Agent", args: { description: "child", prompt: "work", run_in_background: false } }] } : { text: "done" }, ({ messages }) => {
+		childRequest = JSON.stringify(messages);
+		return { text: "child" };
+	}, true, { delegation: { maxSubagentDepth: 1, workflowsEnabled: false } });
 	const check = (depth: number, workflows: boolean) => {
 		assert.deepEqual(h.queryLimits(), { maxConcurrent: 20, maxDepth: depth, workflowsEnabled: workflows });
 		for (const name of ["Workflow", "RunWorkflow"]) assert.equal(h.session.getAllTools().some((tool) => tool.name === name), workflows);
@@ -278,6 +282,7 @@ test("host delegation limits govern tools, child admission and diagnostics acros
 	await h.session.prompt("Launch one child");
 	assert.equal(h.children.length, 1);
 	assert.ok(!h.children[0].getActiveToolNames().includes("Agent"));
+	assert.doesNotMatch(childRequest, /Delegation policy|Available agent types/);
 	assert.match(h.engine.control.admissionError({ spawnDepth: 2 })!, /depth limit/);
 	const initial = h.engine;
 	writeFileSync(h.delegationPath, JSON.stringify({ workflowsEnabled: true, maxSubagentDepth: 2 }));
@@ -380,16 +385,28 @@ test("real session reload adopts the live engine and restores cancellable activi
 	assert.equal(engine.control.get(restored.id.slice(6))?.meta.stoppedByUser, true);
 });
 
-test("autonomy changes on reload reach newly created child tool policy", { timeout: 15000 }, async (t) => {
-	const h = await fixture(t, ({ index }) => index === 1 ? { tools: [{ name: "Agent", args: { subagent_type: "general-purpose", description: "after reload", prompt: "finish", run_in_background: false } }] } : { text: "done" }, () => ({ text: "child done" }));
+test("autonomy changes on reload update the root and new child Agent guards", { timeout: 15000 }, async (t) => {
+	let childRequest = "";
+	const h = await fixture(t, ({ index }) => index === 1 ? { tools: [{ name: "Agent", args: { subagent_type: "general-purpose", description: "after reload", prompt: "finish", run_in_background: false } }] } : { text: "done" }, ({ messages }) => {
+		childRequest = JSON.stringify(messages);
+		return { text: "child done" };
+	});
+	const description = (session: AgentSession) => session.getAllTools().find(tool => tool.name === "Agent")!.description;
 	await h.session.prompt("Prepare reload");
+	assert.doesNotMatch(description(h.session), /Delegate only when/);
 	h.features.autonomy = false;
 	await h.session.reload();
 	await h.session.prompt("Explicitly launch an agent after the setting change");
 	assert.equal(h.children.length, 1);
-	const description = h.children[0].getAllTools().find((tool) => tool.name === "Agent")?.description ?? "";
-	assert.match(description, /Delegate only when the user explicitly requests/);
-	assert.doesNotMatch(description, /When in doubt, do not spawn/);
+	for (const session of [h.session, h.children[0]]) {
+		assert.match(description(session), /Delegate only when the user explicitly requests/);
+		assert.doesNotMatch(description(session), /When in doubt, do not spawn|thoroughness or several subtasks/);
+	}
+	assert.match(childRequest, /thoroughness or several subtasks/);
+	assert.doesNotMatch(childRequest, /When in doubt, do not spawn/);
+	h.features.autonomy = true;
+	await h.session.reload();
+	assert.doesNotMatch(description(h.session), /Delegate only when/);
 });
 
 test("adapter run identity fences late events and old Stop closures across continuations", async () => {

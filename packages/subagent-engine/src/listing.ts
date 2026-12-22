@@ -51,7 +51,7 @@ export function listingDelta(previous: Offered[], current: Offered[]): { added: 
  * Keep the model's view of available agent types current. `offered` is evaluated per request, so model, tool, trust and
  * definition changes all surface (including removals) on the next request, notification-started runs included.
  */
-export function installListingBridge(pi: ExtensionAPI, offered: (ctx: ExtensionContext) => Promise<Offered[]> | Offered[]): void {
+export function installListingBridge(pi: ExtensionAPI, offered: (ctx: ExtensionContext) => Promise<Offered[] | undefined> | Offered[] | undefined): void {
 	let pending: Pending | undefined;
 	let counter = 0;
 	// Native compaction serializes the persisted branch separately, without running Pi's context hooks.
@@ -66,7 +66,10 @@ export function installListingBridge(pi: ExtensionAPI, offered: (ctx: ExtensionC
 		const committed = committedListing(ctx.sessionManager.getBranch() as never);
 		// Only a listing on its way into history may serve as the baseline: an unsubmitted one can still be lost.
 		if (pending && (!pending.submitted || committed.ids.has(pending.id))) pending = undefined;
-		const current = await offered(ctx);
+		const types = await offered(ctx);
+		// No Agent: skip the initial ad, but still retract previously offered types on this branch.
+		if (!types && !pending && committed.ids.size === 0) return;
+		const current = types ?? [];
 		const base = pending?.offered ?? committed.offered;
 		const delta = listingDelta(base, current);
 		if (delta.added.length > 0 || delta.removed.length > 0 || (committed.ids.size === 0 && !pending)) {

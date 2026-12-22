@@ -15,6 +15,8 @@ export interface ChildIdentity {
 	sessionFile: string;
 	sessionId: string;
 	model?: string;
+	/** Called once the store holds this session's selected model. */
+	attached?(agent: AgentRecord): void;
 	checkpoint?: { ref: RunRef; event: ExecutionEvent };
 }
 
@@ -56,6 +58,7 @@ export async function createChildSession(store: HerdrStore, paneId: string, iden
 	const binding = await store.attach(paneId, identity.sessionFile, identity.sessionId, identity.model);
 	if (!binding) return undefined;
 	const { agent, token } = binding;
+	identity.attached?.(agent);
 	let active: RunRef | undefined;
 	let armed = false;
 	let cancelling = false;

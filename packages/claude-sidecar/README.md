@@ -70,7 +70,7 @@ A launcher that dies during its request (killed, or the machine restarted) canno
 
 ## Cooperative review
 
-`coop-review [--pi-slot N] [--claude-slot M] [BASE] [CONTEXT]` has a pi adversarial reviewer and a Claude Code reviewer (slots 98 and 99) review the same diff independently and in parallel. Both slots are reserved for the run; a busy slot fails at once. The report lists both reviews with their report paths; Claude cross-references them.
+`coop-review [--pi-slot N] [--claude-slot M] [BASE] [CONTEXT]` has a pi adversarial reviewer and a Claude Code reviewer (slots 98 and 99) review the same diff independently and in parallel. `--thinking T` before the command applies to both reviewers; `--model` is refused, since each side runs its own model (`SIDECAR_MODEL`, `SIDECAR_CLAUDE_MODEL`). Both slots are reserved for the run; a busy slot fails at once. The report lists both reviews with their report paths; Claude cross-references them.
 
 ## Implementer checks
 

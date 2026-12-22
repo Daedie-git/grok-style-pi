@@ -1,4 +1,3 @@
-
 export interface ModelLite { provider: string; id: string; name?: string }
 interface ModelInput {
 	invocation?: string;

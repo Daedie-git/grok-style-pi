@@ -251,7 +251,10 @@ export function createHerdrSubagents(overrides: HerdrSubagentOptions = {}): Exte
 				const identity = { sessionFile: ctx.sessionManager.getSessionFile() ?? "", sessionId: ctx.sessionManager.getSessionId(), checkpoint };
 				const attachChild = async () => {
 					const model = ctx.model && `${ctx.model.provider}/${ctx.model.id}`;
-					child = await createChildSession(current.store, paneId, { ...identity, model }, messenger);
+					child = await createChildSession(current.store, paneId, {
+						...identity, model,
+						attached: (agent) => { void deps.client.showLabel(paneId, paneLabel(agent.id, agent.selectedModel ?? agent.model, agent.thinking)).catch(() => undefined); },
+					}, messenger);
 					if (child && !answering) { answering = true; registerNeedsAnswer(); }
 				};
 				const registerNeedsAnswer = () => pi.registerTool(defineTool({

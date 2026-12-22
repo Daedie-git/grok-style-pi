@@ -29,7 +29,9 @@ function pushFixture(root: string) {
 	local("commit", "-qm", "Base");
 	local("branch", "release");
 	local("push", "-q", "origin", "release");
-	local("commit", "--allow-empty", "-qm", "Main advances past release");
+	writeFileSync(join(repo, "main.txt"), "main\n");
+	local("add", ".");
+	local("commit", "-qm", "Main advances past release");
 	local("push", "-qu", "origin", "main");
 	local("remote", "set-head", "origin", "main");
 	local("switch", "-q", "-c", "work", "origin/main");
@@ -231,7 +233,7 @@ test("the Claude hook and Pi Bash tool guard require the same exact approval", {
 	local("push", "-q", "origin", "main");
 	local("switch", "-q", "work");
 	local("rebase", "-q", "origin/main");
-	check("git push --force-with-lease", /stale review/);
+	check("git push --force-with-lease", /no valid Verdict line/); // The rebase kept the change, so its newest outcome still counts.
 	await review();
 	check("git push --force-with-lease");
 	local("push", "-q", "--force-with-lease");
@@ -240,4 +242,60 @@ test("the Claude hook and Pi Bash tool guard require the same exact approval", {
 	await review();
 	check("git push");
 	local("push", "-q");
+});
+
+test("a verdict survives a rebase only while the new base leaves every changed file alone", { skip: process.platform === "win32" }, async (t) => {
+	let verdict = "ship";
+	const f = fixture(t, () => ({ type: "completed", result: `Verdict: ${verdict}\n\n## Verdict\n${verdict}` }));
+	const captures = fileURLToPath(new URL("../captures/", import.meta.url));
+	mkdirSync(captures, { recursive: true });
+	const root = mkdtempSync(join(captures, "rb-"));
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const { repo, local } = pushFixture(root);
+	const env: NodeJS.ProcessEnv = { ...process.env, SIDECAR_STATE_DIR: f.env.SIDECAR_STATE_DIR };
+	for (const key of ["HERDR_ENV", "HERDR_PANE_ID", "HC_TERMINAL_ID", "SIDECAR_MUX"]) delete env[key];
+	const denial = () => {
+		const result = spawnSync(hook, { cwd: repo, env, input: JSON.stringify({ cwd: repo, tool_name: "Bash", tool_input: { command: "git push -u origin work" } }), encoding: "utf8" });
+		assert.equal(result.status, 0, result.stderr);
+		return result.stdout ? JSON.parse(result.stdout).hookSpecificOutput.permissionDecisionReason as string : undefined;
+	};
+	const review = async () => {
+		const result = await f.runWith({ cwd: repo }, "diff", "origin/main");
+		assert.equal(result.code, 0, result.stderr);
+	};
+	const advanceMain = (file: string, text: string) => {
+		local("switch", "-q", "main");
+		writeFileSync(join(repo, file), text);
+		local("add", ".");
+		local("commit", "-qm", `Main changes ${file}`);
+		local("push", "-q", "origin", "main");
+		local("switch", "-q", "work");
+	};
+	const lines = (first: string, last: string) => [first, ...Array.from({ length: 12 }, (_, i) => `line ${i}`), last, ""].join("\n");
+	advanceMain("shared.txt", lines("first", "last"));
+	local("rebase", "-q", "origin/main");
+	writeFileSync(join(repo, "shared.txt"), lines("work", "last"));
+	local("commit", "-qam", "Work edits the shared file");
+	await review();
+	assert.equal(denial(), undefined);
+
+	advanceMain("unrelated.txt", "main\n");
+	local("rebase", "-q", "origin/main");
+	assert.equal(denial(), undefined, "a rebase over unrelated files keeps the verdict");
+	advanceMain("unrelated.txt", "main again\n");
+	local("merge", "-q", "--no-edit", "origin/main");
+	assert.equal(denial(), undefined, "so does a merge");
+	verdict = "fix-first";
+	await review();
+	assert.match(denial() ?? "", /reported fix-first/, "a newer blocking verdict on the same change wins");
+	advanceMain("unrelated.txt", "main once more\n");
+	local("merge", "-q", "--no-edit", "origin/main");
+	assert.match(denial() ?? "", /reported fix-first/, "and a merge does not shed it");
+	verdict = "ship";
+	await review();
+	assert.equal(denial(), undefined);
+
+	advanceMain("shared.txt", lines("first", "main"));
+	local("merge", "-q", "--no-edit", "origin/main");
+	assert.match(denial() ?? "", /stale review/, "a clean merge inside a changed file needs a fresh verdict");
 });

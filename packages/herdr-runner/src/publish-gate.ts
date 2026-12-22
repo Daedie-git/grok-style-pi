@@ -1,8 +1,8 @@
 // Best-effort publish preflight: accept only the reviewed HEAD of the resolved checkout.
 import { homedir } from "node:os";
 import { publishDirs, type Publication } from "./publish-dirs.ts";
-import { gitText } from "./review-git.ts";
-import { logOverride, reviewOutcomes, reviewRepo, reviews } from "./review-record.ts";
+import { gitText, treeManifest } from "./review-git.ts";
+import { logOverride, reviewOutcomes, reviewRepo, reviews, type ReviewRecord } from "./review-record.ts";
 
 export interface GateContext {
 	dir: string;
@@ -85,6 +85,15 @@ function comparison(cwd: string, branch: string) {
 	return { integration, base, tree };
 }
 
+/**
+ * Selects the reviews of this exact change: the same base and tree, or, after a rebase or merge, the same modes, blobs
+ * and statuses for every changed path. The second case fails when the new base touched any of those files.
+ */
+function coversChange(cwd: string, { base, tree }: { base: string; tree: string }): (record: ReviewRecord) => boolean {
+	const change = treeManifest(cwd, base, tree)?.lines.join("\n");
+	return (record) => (record.base === base && record.tree === tree) || (!!change && record.manifest.join("\n") === change);
+}
+
 /** Why a supported publish should be denied, or undefined when preflight passes. */
 export function gateCheck(command: string, env: GateContext): string | undefined {
 	if (!/push|create|["'\\]/.test(command)) return undefined;
@@ -119,7 +128,8 @@ export function gateCheck(command: string, env: GateContext): string | undefined
 				continue;
 			}
 			const all = reviews(env.dir, repo);
-			const matches = all.filter(({ record }) => record.base === outgoing.base && record.tree === outgoing.tree);
+			const covers = coversChange(cwd, outgoing);
+			const matches = all.filter(({ record }) => covers(record));
 			if (reason) { logOverride(env.dir, repo, matches[0]?.file, { cwd, reason, ...outgoing }); continue; }
 			const base = `base ${outgoing.base} from ${outgoing.integration}, tree ${outgoing.tree}`;
 			let complete = false;
@@ -130,7 +140,7 @@ export function gateCheck(command: string, env: GateContext): string | undefined
 				if (record.slots.every((slot) => outcomes.has(slot))) { complete = true; break; }
 			}
 			if (!complete) {
-				const why = matches.length ? "review pending" : all.length ? "stale review: no review matches the exact base and target tree" : "no review recorded";
+				const why = matches.length ? "review pending" : all.length ? "stale review: no review matches the outgoing change" : "no review recorded";
 				return deny(`${why} (${base})`);
 			}
 		} catch (error) { return deny(`${cwd}: ${error instanceof Error ? error.message : String(error)}`); }

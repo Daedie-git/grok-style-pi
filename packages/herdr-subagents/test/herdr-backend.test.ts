@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
 import { join, resolve } from "node:path";
 import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createAssistantMessageEventStream, getModel, type AssistantMessage } from "@earendil-works/pi-ai/compat";
 import { createHerdrSubagents, type HerdrBackendHandle, type HerdrBackendNotice, type HerdrSubagentOptions } from "../src/herdr/extension.ts";
-import { workerChannel } from "herdr-runner/store.ts";
+import { HerdrStore, workerChannel } from "herdr-runner/store.ts";
 import type { HerdrClient } from "herdr-runner/client.ts";
 import { createChildSession } from "herdr-runner/child.ts";
 import { handleClaudeHook } from "herdr-runner/claude.ts";
 import { HerdrRunner } from "herdr-runner/runner.ts";
+import { createBackendController, type HerdrBackendMessage } from "herdr-runner/backend.ts";
 
 async function until(check: () => boolean | Promise<boolean>) {
 	for (let i = 0; i < 300; i++) { if (await check()) return; await new Promise((done) => setTimeout(done, 10)); }
@@ -433,4 +436,161 @@ test("backend needs-answer carries the question and a typed notice, and resumes 
 	assert.notEqual(next.runId, ref.runId);
 	await until(() => child.sent.length === 2);
 	assert.match(child.sent[1], /Use the project configuration/);
+});
+
+for (const mode of ["backend", undefined] as const) test(`a running child's message reaches its owner's conversation once, ${mode ?? "standalone"} mode`, { timeout: 15_000 }, async (t) => {
+	const f = fixture(t);
+	const ref = await f.observer.spawn({ ...request(f.root), paneId: "parent", sessionFile: "/parent/session.jsonl" });
+	const record = await f.observer.resolve(ref.agentId);
+	const sessionId = JSON.parse(readFileSync(record.sessionFile, "utf8").split("\n")[0]).id;
+	const child = await install(f, record.paneId, record.sessionFile, sessionId);
+	const stranger = await install(f, "parent", "/other/session.jsonl", "other");
+	const strangers: HerdrBackendMessage[] = [];
+	stranger.backend.onMessage!((message) => { strangers.push(message); return true; });
+	await stranger.start();
+	const unsaved = await install(f, "parent", undefined as unknown as string, "unsaved");
+	Object.assign(unsaved.ctx.sessionManager, { getSessionFile: () => undefined });
+	unsaved.backend.onMessage!((message) => { strangers.push(message); return true; });
+	await unsaved.start();
+	assert.equal(await stranger.backend.messageParent!("t0", "hello"), undefined, "an ordinary root has no parent");
+	await child.start();
+	await until(() => child.sent.length === 1);
+	assert.equal((await child.backend.messageParent!("t0", "too early"))!.ok, false, "the run has not started");
+	await child.handlers.get("agent_start")!();
+	const sent = await child.backend.messageParent!("t1", "Contract ready");
+	assert.equal(sent!.ok, true);
+	assert.match(sent!.message, /keep working.*needs_answer/);
+	await child.backend.messageParent!("t1", "Contract ready");
+	assert.match((await child.backend.messageParent!("t1", "Something else"))!.message, /already used for a different message/);
+	assert.equal((await f.observer.read(ref)).phase, "running", "the child keeps working");
+
+	// The owner starts afterwards, as after a restart: the message waited for it.
+	const owner = await install(f, "parent", "/parent/session.jsonl", "parent", { mode });
+	const received: HerdrBackendMessage[] = [];
+	let stored = false;
+	if (mode) owner.backend.onMessage!((message) => { received.push(message); return stored; });
+	await owner.start();
+	const pending = async () => (await f.observer.store.messages("/parent/session.jsonl")).length;
+	if (mode) {
+		await until(() => received.length >= 2);
+		assert.equal(await pending(), 1, "offered again until the owner has stored it");
+		stored = true;
+		await until(async () => await pending() === 0);
+		assert.deepEqual(received.at(-1), { messageId: `${ref.runId}:t1`, agentId: ref.agentId, runId: ref.runId, text: "Contract ready" });
+	} else {
+		await until(() => owner.notices.length === 1);
+		const notice = owner.notices[0] as { content: string; details: unknown };
+		assert.match(notice.content, /Message from subagent .*sent while it works:\n\nContract ready$/);
+		assert.equal(await pending(), 1, "queued in Pi is not yet in its conversation");
+		owner.saved.push({ type: "custom_message", customType: "herdr-subagent-notification", details: notice.details });
+		await until(async () => await pending() === 0);
+		assert.equal(owner.notices.length, 1);
+	}
+	assert.deepEqual(strangers, [], "another conversation in the same terminal gets nothing");
+	await child.handlers.get("agent_end")!({ messages: [{ role: "assistant", stopReason: "stop" }] });
+	await child.handlers.get("agent_settled")!();
+	const late = await child.backend.messageParent!("t2", "too late");
+	assert.deepEqual([late!.ok, await pending()], [false, 0]);
+});
+
+test("a run's last message precedes its report even when both are stored during one delivery", async () => {
+	let ended = false;
+	const agent = { id: "a", runtime: "pi" };
+	const step = <T>(rows: T[]) => { const seen = ended ? rows : []; ended = true; return seen; };
+	const store = {
+		async messages() { return step([{ seq: 1, id: "m", agentId: "a", runId: "r", text: "last", agent }]); },
+		async notices() { return step([{ id: "r", agentId: "a", runId: "r", agent, run: { phase: "completed" } }]); },
+		async acknowledgeMessage() {},
+	};
+	const controller = createBackendController({ assertActive() {}, content: () => "report", paneChild: () => false } as unknown as Parameters<typeof createBackendController>[0]);
+	const order: string[] = [];
+	controller.handle.onMessage!((message) => { order.push(message.text); return true; });
+	controller.handle.onNotice((notice) => order.push(notice.content));
+	await controller.deliver({ store } as unknown as HerdrRunner, "parent", "/parent/session.jsonl");
+	await controller.deliver({ store } as unknown as HerdrRunner, "parent", "/parent/session.jsonl");
+	assert.equal(order.indexOf("last") < order.indexOf("report"), true, order.join());
+});
+
+test("a parent without a saved conversation has no inbox, and the child is told so", { timeout: 15_000 }, async (t) => {
+	const f = fixture(t);
+	const ref = await f.observer.spawn({ ...request(f.root), paneId: "parent" });
+	const record = await f.observer.resolve(ref.agentId);
+	const child = await install(f, record.paneId, record.sessionFile, JSON.parse(readFileSync(record.sessionFile, "utf8").split("\n")[0]).id);
+	await child.start();
+	await until(() => child.sent.length === 1);
+	await child.handlers.get("agent_start")!();
+	const refused = await child.backend.messageParent!("t1", "Contract ready");
+	assert.equal(refused!.ok, false);
+	assert.match(refused!.message, /not saved, so it has no inbox\. Nothing was sent: put it in your final reply, or call needs_answer/);
+	assert.deepEqual(await f.observer.store.messages(""), []);
+});
+
+test("a notice acknowledged while messages are read is not offered again", async () => {
+	const agent = { id: "a", runtime: "pi" };
+	let during = async () => {};
+	const store = {
+		async notices() { return [{ id: "r", agentId: "a", runId: "r", agent, run: { phase: "completed" } }]; },
+		async messages() { await during(); return []; }, async acknowledgeNotice() {},
+	};
+	const runner = { store } as unknown as HerdrRunner;
+	const controller = createBackendController({ assertActive() {}, content: () => "report", paneChild: () => false, route: async () => ({ id: "a", runner }) } as unknown as Parameters<typeof createBackendController>[0]);
+	let offered = 0;
+	controller.handle.onMessage!(() => true);
+	controller.handle.onNotice(() => { offered++; });
+	await controller.deliver(runner, "parent", "/parent/session.jsonl");
+	during = () => controller.handle.acknowledge("r");
+	await controller.deliver(runner, "parent", "/parent/session.jsonl");
+	assert.equal(offered, 1);
+});
+
+test("a message stays with the conversation it was sent to when another one resumes the child", { timeout: 15_000 }, async (t) => {
+	const f = fixture(t);
+	const ref = await f.observer.spawn({ ...request(f.root), paneId: "parent", sessionFile: "/parent/session.jsonl" });
+	const record = await f.observer.resolve(ref.agentId);
+	const child = await install(f, record.paneId, record.sessionFile, JSON.parse(readFileSync(record.sessionFile, "utf8").split("\n")[0]).id);
+	await child.start();
+	await until(() => child.sent.length === 1);
+	await child.handlers.get("agent_start")!();
+	assert.equal((await child.backend.messageParent!("t1", "Contract ready"))!.ok, true);
+	await child.handlers.get("agent_end")!({ messages: [{ role: "assistant", stopReason: "stop" }] });
+	await child.handlers.get("agent_settled")!();
+	const { store } = f.observer;
+	await store.beginRun(ref.agentId, ref.runId, "next", true, Date.now(), { parentPaneId: "parent", parentSessionFile: "/other/session.jsonl" });
+	assert.deepEqual(await store.messages("/other/session.jsonl"), []);
+	assert.deepEqual((await store.messages("/parent/session.jsonl")).map(({ text }) => text), ["Contract ready"]);
+});
+
+for (const owner of [{ paneId: "desk/parent" }, { paneId: "parent", parentMachine: "desk" }]) test(`a child on another machine is told its messages do not reach (${JSON.stringify(owner)})`, async (t) => {
+	const { store } = fixture(t).observer;
+	const { paneId: parentPaneId, parentMachine } = owner as { paneId: string; parentMachine?: string };
+	const ref = (await store.reserveAgent({ id: "c", herdrName: "c", paneId: "c", parentPaneId, parentMachine, parentSessionFile: "/parent/session.jsonl" } as Parameters<typeof store.reserveAgent>[0], "/c", "launcher", 1))!;
+	await store.publish(ref, "task", true, 1);
+	const { token } = (await store.attach("c", "/c", "c"))!;
+	await store.claimNextCommand("c", token, false);
+	await store.recordExecutionEvent(ref, token, { type: "live" }, 2);
+	await assert.rejects(store.postMessage(ref, token, "t1", "Contract ready"), /on another machine, which messages do not reach/);
+});
+
+test("a store opened by a build with an older messages table still delivers notices and messages", async (t) => {
+	const root = mkdtempSync(join(tmpdir(), "herdr-old-messages-"));
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const old = new DatabaseSync(join(root, "control.sqlite"));
+	old.exec("CREATE TABLE messages (seq INTEGER PRIMARY KEY, id TEXT, run TEXT, text TEXT, acknowledged INTEGER); CREATE INDEX pending_messages ON messages(run) WHERE acknowledged=0");
+	old.close();
+	const store = new HerdrStore(root);
+	t.after(() => store.close());
+	const parentSessionFile = "/parent/session.jsonl";
+	const ref = (await store.reserveAgent({ id: "c", herdrName: "c", paneId: "c", parentPaneId: "parent", parentSessionFile } as Parameters<typeof store.reserveAgent>[0], "/c", "launcher", 1))!;
+	await store.publish(ref, "task", true, 1);
+	const { token } = (await store.attach("c", "/c", "c"))!;
+	await store.claimNextCommand("c", token, false);
+	await store.recordExecutionEvent(ref, token, { type: "live" }, 2);
+	await store.postMessage(ref, token, "t1", "Contract ready");
+	await store.recordExecutionEvent(ref, token, { type: "completed" }, 3);
+	const controller = createBackendController({ assertActive() {}, content: () => "report", paneChild: () => false } as unknown as Parameters<typeof createBackendController>[0]);
+	const order: string[] = [];
+	controller.handle.onMessage!((message) => { order.push(message.text); return true; });
+	controller.handle.onNotice((notice) => order.push(notice.content));
+	await controller.deliver({ store } as unknown as HerdrRunner, "parent", parentSessionFile);
+	assert.deepEqual(order, ["Contract ready", "report"]);
 });

@@ -104,6 +104,14 @@ export interface CompletionNotice extends RunRef {
 	run: RunSnapshot;
 }
 
+/** What a running child told its owner while it kept working. */
+export interface ChildMessage extends RunRef {
+	seq: number;
+	id: string;
+	text: string;
+	agent: AgentRecord;
+}
+
 /** Raised whenever the parent and a remote worker would disagree on store operations; both ends must match. */
 export const HERDR_REMOTE_PROTOCOL = 4;
 
@@ -303,7 +311,7 @@ export class HerdrStore {
 	remoteProtocol() { return this.call("remoteProtocol"); }
 	directoryStatus(path: string) { return this.call("directoryStatus", path); }
 	createSession(header: Record<string, unknown>, copyFrom?: string) { return this.call("createSession", header, copyFrom); }
-	reserveAgent(task: HerdrTask, sessionFile: string, owner: string, now: number) { return this.call("reserveAgent", task, sessionFile, owner, now); }
+	reserveAgent(task: HerdrTask, sessionFile: string, owner: string, now: number, parentInbox?: string) { return this.call("reserveAgent", task, sessionFile, owner, now, parentInbox); }
 	findAgent(id: string) { return this.call("findAgent", id); }
 	/** The numbers of `base` that agent records already hold, in one store call. */
 	async agentNumbers(base: string): Promise<number[]> {
@@ -334,7 +342,7 @@ export class HerdrStore {
 	finishMaintenance(token: string, observations: MaintenanceObservation[], now: number) { return this.call("finishMaintenance", token, observations, now); }
 	listAgents() { return this.call("listAgents"); }
 	read(ref: RunRef) { return this.call("read", ref); }
-	beginRun(agentId: string, previousRunId: string, prompt: string, notify: boolean, now: number, ownership?: AgentOwnership, startTimeoutMs?: number) { return this.call("beginRun", agentId, previousRunId, prompt, notify, now, ownership, startTimeoutMs); }
+	beginRun(agentId: string, previousRunId: string, prompt: string, notify: boolean, now: number, ownership?: AgentOwnership, startTimeoutMs?: number, parentInbox?: string) { return this.call("beginRun", agentId, previousRunId, prompt, notify, now, ownership, startTimeoutMs, parentInbox); }
 	publish(ref: RunRef, prompt: string, notify: boolean, now: number, startTimeoutMs?: number) { return this.call("publish", ref, prompt, notify, now, startTimeoutMs); }
 	steer(ref: RunRef, text: string) { return this.call("steer", ref, text); }
 	async steerClaude(ref: RunRef, text: string): Promise<void> {
@@ -383,6 +391,9 @@ export class HerdrStore {
 	failLaunch(ref: RunRef, owner: string, error: string, stopped: boolean, now: number) { return this.call("failLaunch", ref, owner, error, stopped, now); }
 	activePanes(herdrSession: string, parentPaneId: string, parentSessionFile?: string, parentMachine?: string) { return this.call("activePanes", herdrSession, parentPaneId, parentSessionFile, parentMachine); }
 	notices(parentPaneId: string, parentSessionFile?: string, parentMachine?: string) { return this.call("notices", parentPaneId, parentSessionFile, parentMachine); }
+	postMessage(ref: RunRef, token: string, id: string, text: string) { return this.call("postMessage", ref, token, id, text); }
+	messages(owner: string) { return this.call("messages", owner); }
+	acknowledgeMessage(id: string) { return this.call("acknowledgeMessage", id); }
 	claudeHookCommand() { return this.call("claudeHookCommand"); }
 	setKeep(agentId: string, keep: boolean) { return this.call("setKeep", agentId, keep); }
 	transferOwnership(parentPaneId: string, fromSessionFile: string, toSessionFile: string) { return this.call("transferOwnership", parentPaneId, fromSessionFile, toSessionFile); }

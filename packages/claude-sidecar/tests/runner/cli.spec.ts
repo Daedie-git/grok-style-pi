@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -9,6 +9,8 @@ import { fixture } from "./fixture.ts";
 import { SlotState } from "../../src/state.ts";
 import { MachineSelectionError } from "../../herdr-runner/src/client.ts";
 import { HcError } from "../../herdr-runner/src/hc.ts";
+import { HerdrRunner } from "../../herdr-runner/src/runner.ts";
+import type { RunRef } from "../../herdr-runner/src/state.ts";
 import { workerChannel, type StoreChannel, type StoreEvents } from "../../herdr-runner/src/store.ts";
 
 test("ask starts a Pi sidecar owned by the Claude session and prints its report", async (t) => {
@@ -274,6 +276,11 @@ test("a provider safety block is reported to Claude as a failed request, without
 	assert.equal(f.prompts.length, 1);
 });
 
+test("only pi sidecars are told to message Claude while they work", () => {
+	assert.match(roleInstructions("implementer", "pi"), /SendMessage/);
+	assert.doesNotMatch(roleInstructions("implementer", "claude"), /SendMessage/);
+});
+
 test("role instructions keep the guidance and replace the launcher's delivery protocol", () => {
 	for (const backend of ["pi", "claude"] as const) {
 		const text = roleInstructions("reviewer", backend);
@@ -432,4 +439,93 @@ test("reconnect gives up on a setup that never opens a channel, and refuses an i
 		assert.match(result.stderr, expected);
 		assert.ok(Date.now() - dropped < 3000, "the request ends near its budget, not when the setup does");
 	}
+});
+
+test("a running sidecar's messages are left beside a job that reads them, else printed, before its report", async (t) => {
+	let release = () => {};
+	const f = fixture(t, async (_prompt, n, message) => {
+		await message(`${n}-a`, "Contract ready");
+		await message(`${n}-b`, "Schema changed");
+		if (n === 1) await new Promise<void>((resolve) => { release = resolve; });
+		return { type: "completed", result: "Final report" };
+	});
+	t.after(() => release());
+	const job = join(f.root, "job-1");
+	const files = () => readdirSync(f.root).filter((name) => name.startsWith("message-")).sort();
+	writeFileSync(`${job}.json`, JSON.stringify({ argv: [], started: 1, messages: true }));
+	writeFileSync(join(f.root, "job-2.json"), JSON.stringify({ argv: [], started: 1, messages: true }));
+	const running = f.runWith({ env: { SIDECAR_JOB: job } }, "ask", "Do it");
+	while (!f.prompts.length) await new Promise((resolve) => setTimeout(resolve, 5));
+	const waiting = f.runWith({ env: { SIDECAR_JOB: join(f.root, "job-2") } }, "wait");
+	for (let count = 0; count < 500 && files().length < 2; count++) await new Promise((resolve) => setTimeout(resolve, 20));
+	assert.equal(files().length, 2, "delivered while the sidecar still works");
+	for (const name of files()) assert.match(name, /^message-\d{10}-[0-9a-f]{8}\.txt$/);
+	assert.match(readFileSync(join(f.root, files()[0]), "utf8"), /^Message from sidecar \S+, sent while it works:\n\nContract ready\n$/);
+	assert.match(readFileSync(join(f.root, files()[1]), "utf8"), /Schema changed/);
+	release();
+	const first = await running;
+	assert.equal(first.code, 0, first.stderr);
+	await waiting;
+	assert.equal(files().length, 2, "a second launcher on the run adds no copies");
+	assert.doesNotMatch(first.stdout + first.stderr, /Contract ready/);
+
+	// A plugin from before messages: nobody reads the files, so the job's own output carries them.
+	writeFileSync(`${job}.json`, JSON.stringify({ argv: [], started: 1, beats: true }));
+	const second = await f.runWith({ env: { SIDECAR_JOB: job } }, "ask", "Again");
+	assert.match(second.stderr, /Contract ready[\s\S]*Schema changed/);
+	assert.equal(files().length, 2);
+	assert.doesNotMatch((await f.run("wait")).stderr, /Contract ready/, "acknowledged, so never repeated");
+});
+
+test("wait relays what a dead launcher left for its slot, also after Pi takes the agent over in the same pane", { timeout: 20_000 }, async (t) => {
+	const f = fixture(t, async (_prompt, n, message) => {
+		await message(`m${n}`, `Progress ${n}`);
+		return { type: "completed", result: "Final report" };
+	});
+	assert.equal((await f.run("ask", "first")).code, 0);
+	t.mock.method(SlotState.prototype, "saveRunReport", () => { throw new Error("killed"); }, { times: 1 });
+	assert.notEqual((await f.run("ask", "second")).code, 0);
+
+	const store = f.store()!;
+	const [agent] = await store.listAgents();
+	const completed = async (ref: RunRef) => { while ((await store.read(ref)).phase !== "completed") await new Promise((resolve) => setTimeout(resolve, 10)); };
+	await completed({ agentId: agent.id, runId: agent.currentRunId });
+	const runner = new HerdrRunner({ client: f.client, root: join(f.root, "store"), herdrSession: agent.herdrSession });
+	t.after(() => runner.close());
+	await completed(await runner.resume(agent.id, "third", undefined, true, { paneId: agent.parentPaneId!, sessionFile: "/pi/session.jsonl" }));
+
+	const relayed = await f.run("wait");
+	assert.match(relayed.stderr, /Progress 2/);
+	assert.doesNotMatch(relayed.stderr, /Progress [13]/);
+	assert.doesNotMatch((await f.run("wait")).stderr, /Progress/);
+	assert.deepEqual((await store.messages("/pi/session.jsonl")).map(({ text }) => text), ["Progress 3"]);
+});
+
+test("messages follow a cleared conversation, and those sent to another conversation are left for it", { timeout: 20_000 }, async (t) => {
+	let release = () => {};
+	const f = fixture(t, async (_prompt, n, message) => {
+		if (n === 1) await new Promise<void>((resolve) => { release = resolve; });
+		await message(`m${n}`, n === 1 ? "For the cleared conversation" : "Only for Pi");
+		return { type: "completed", result: "Final report" };
+	});
+	t.after(() => release());
+	const running = f.run("ask", "first");
+	while (!f.prompts.length) await new Promise((resolve) => setTimeout(resolve, 5));
+	const bin = join(f.root, "bin");
+	mkdirSync(bin);
+	for (const name of ["herdr", "pi"]) writeFileSync(join(bin, name), "#!/bin/sh\n", { mode: 0o755 });
+	const cleared = await f.runWith({ stdin: JSON.stringify({ session_id: "s2", transcript_path: "/claude/s2.jsonl", source: "clear" }), env: { PATH: bin } }, "session-start");
+	assert.deepEqual([cleared.code, cleared.stderr], [0, ""]);
+	release();
+	assert.match((await running).stderr, /For the cleared conversation/);
+
+	const store = f.store()!;
+	const [agent] = await store.listAgents();
+	const runner = new HerdrRunner({ client: f.client, root: join(f.root, "store"), herdrSession: agent.herdrSession });
+	t.after(() => runner.close());
+	const ref = await runner.resume(agent.id, "second", undefined, true, { paneId: "pi-pane", sessionFile: "/pi/other.jsonl" });
+	while ((await store.read(ref)).phase !== "completed") await new Promise((resolve) => setTimeout(resolve, 10));
+	const env = { CLAUDE_CODE_SESSION_ID: undefined };
+	assert.doesNotMatch((await f.runWith({ env }, "wait")).stderr, /Only for Pi/);
+	assert.deepEqual((await store.messages("/pi/other.jsonl")).map(({ text }) => text), ["Only for Pi"]);
 });

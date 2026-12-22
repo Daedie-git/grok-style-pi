@@ -8,7 +8,7 @@ const PROTOCOL = `# Sidecar protocol
 
 You are a persistent sidecar for a Claude Code agent working for the same user. You keep context across requests.
 
-- Each request arrives as a user message. Do the work within your turn; your final reply is the report, and only it reaches Claude. Write it as complete Markdown.
+- Each request arrives as a user message. Do the work within your turn; your final reply is the report. Write it as complete Markdown.
 - Messages starting with \`[note]\` share context on ongoing work. Absorb them and reply \`noted\`.
 - Messages starting with \`# Answer from Claude\` answer a question you asked; continue the original task to completion.
 - Steering messages arrive while you work. Apply them to the current task; your report for it reflects the change.
@@ -16,8 +16,8 @@ You are a persistent sidecar for a Claude Code agent working for the same user. 
 - Read the repository's applicable instructions before working. Never discard unrelated changes. Keep scratch output under a project \`captures/\` directory and set \`TMPDIR\` there.`;
 
 const ASK = {
-	pi: "If only Claude or the user can resolve a blocker, call needs_answer with the work state and ONE concrete question instead of finishing.",
-	claude: "If only Claude or the user can resolve a blocker, end your reply with a final line `NEEDS_ANSWER: <one concrete question>` after the work state.",
+	pi: "To tell Claude something before you finish, call SendMessage with to: \"main\", if you have it; nothing else but the report reaches Claude. If only Claude or the user can resolve a blocker, call needs_answer with the work state and ONE concrete question instead of finishing.",
+	claude: "Only your final reply reaches Claude. If only Claude or the user can resolve a blocker, end your reply with a final line `NEEDS_ANSWER: <one concrete question>` after the work state.",
 };
 
 export function roleInstructions(role: Role, backend: Backend): string {

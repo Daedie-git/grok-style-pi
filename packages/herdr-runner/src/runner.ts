@@ -66,11 +66,13 @@ export interface SpawnRequest {
 	tabId?: string;
 	workspaceId?: string;
 	sessionFile?: string;
+	/** Where the run's messages to its parent go, for a parent that does not read them by `sessionFile`. */
+	inbox?: string;
 	agentDir?: string;
 }
 
 /** Placement and ownership of the invocation, not the saved child's execution directory. */
-export type ResumeCaller = Pick<SpawnRequest, "paneId" | "tabId" | "workspaceId" | "sessionFile">;
+export type ResumeCaller = Pick<SpawnRequest, "paneId" | "tabId" | "workspaceId" | "sessionFile" | "inbox">;
 
 export interface RunnerDeps {
 	client: HerdrClient;
@@ -340,7 +342,7 @@ export class HerdrRunner {
 					parentTabId: caller.tabId, parentWorkspaceId: caller.workspaceId, parentMachine: this.machine ? MACHINE : undefined,
 				} : undefined;
 				// Adoption and the previous-run CAS must commit together, including against legacy callers.
-				return this.store.beginRun(record.id, previous, prompt, notify, this.now(), ownership, this.startTimeoutMs(record.runtime));
+				return this.store.beginRun(record.id, previous, prompt, notify, this.now(), ownership, this.startTimeoutMs(record.runtime), caller?.inbox);
 			}, combined);
 			const record = await this.resolve(ref.agentId);
 			try {
@@ -698,7 +700,7 @@ export class HerdrRunner {
 				request.inheritContext ? request.sessionFile : undefined,
 			);
 			check(signal);
-			ref = await this.store.reserveAgent(task, sessionFile, this.owner, this.now());
+			ref = await this.store.reserveAgent(task, sessionFile, this.owner, this.now(), request.inbox);
 			if (ref) break;
 		}
 		if (!ref || !task) throw new Error(`Could not reserve a Herdr agent name for ${base}: ${MAX_NAME_ATTEMPTS} free names in a row were taken while reserving.`);

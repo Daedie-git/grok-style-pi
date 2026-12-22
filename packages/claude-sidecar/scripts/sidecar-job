@@ -36,6 +36,8 @@ worker=$$
 (while kill -0 "$worker" 2>/dev/null; do touch "$dir/$id.alive"; sleep 20; done) </dev/null >/dev/null 2>&1 &
 input=/dev/null
 [[ -f $dir/$id.in ]] && input=$dir/$id.in
+# The launcher leaves messages from the running sidecar beside the job, when the job's record says the plugin reads them.
+export SIDECAR_JOB=$dir/$id
 # In the background, so a signal to this worker runs its trap at once.
 "${BASH_SOURCE[0]%/*}/sidecar" "$@" <"$input" >"$dir/$id.out" 2>"$dir/$id.err" &
 wait $!

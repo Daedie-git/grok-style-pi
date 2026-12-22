@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { Register, ToolCallResult } from 'claude-code'
 
 import type { SlotRow } from '../types'
-import { bashDenial, DESCRIPTION, INPUT_SCHEMA, JOB_RECORD, jobId, jobMessage, LOST_CODE, LOST_MS, parseRequest, POLL_MS, TOOL_NAME } from './jobs'
+import { bashDenial, DESCRIPTION, INPUT_SCHEMA, JOB_RECORD, jobId, jobMessage, LOST_CODE, LOST_MS, MESSAGE_RECORD, parseRequest, POLL_MS, TOOL_NAME } from './jobs'
 import type { Done, Job, Request } from './jobs'
 import { identity } from './owner'
 
@@ -68,6 +68,7 @@ export const register: Register = on => {
     let publishing = Promise.resolve()
 
     // Jobs: DIR/ID.json, then .out, .err and .done from scripts/sidecar-job, then .delivered once handed to the model.
+    // A message from the running sidecar is DIR/message-N-RUN.txt, with a .delivered of its own.
     const jobDir = `${dir}/jobs/${owner}`
     // On Windows, plain `bash` may be WSL's: use the Git Bash Claude names, else Git's default install.
     const gitBash = 'C:/Program Files/Git/bin/bash.exe'
@@ -106,8 +107,19 @@ export const register: Register = on => {
     // Marked before it is handed on, so a reload never delivers it twice. A refused submission is unmarked and held for
     // the next tool result or turn end. Not awaited: a submission resolves only once its turn starts, which a
     // turn.complete hook would hold up.
+    // A message is marked only once accepted: unlike a job's report, nothing else keeps it.
     const submit = async (id: string, text: string) => {
       claimed.add(id)
+      if (MESSAGE_RECORD.test(`${id}.txt`)) {
+        const accepted = async () => {
+          delivered.add(id)
+          release(id)
+          // The scan writes a missing marker again.
+          await mark(id).catch(() => void scanJobs())
+        }
+        void $.prompt.submit({ text }).then(r => (r.drop === undefined ? accepted() : release(id, text)), () => release(id, text))
+        return
+      }
       try {
         await mark(id)
       } catch {
@@ -131,6 +143,18 @@ export const register: Register = on => {
       try {
         const entries = await $.fs.list(jobDir).catch(() => [])
         const byName = new Map(entries.map(entry => [entry.name, entry]))
+        // Before the jobs, so a sidecar's last message precedes its report.
+        for (const name of [...byName.keys()].sort()) {
+          const id = MESSAGE_RECORD.exec(name)?.[1]
+          if (id && delivered.has(id) && !byName.has(`${id}.delivered`)) await mark(id).catch(() => { running = true })
+          if (!id || byName.has(`${id}.delivered`) || delivered.has(id) || held.has(id) || claimed.has(id)) continue
+          const text = (await raw(`${jobDir}/${name}`)).trimEnd()
+          // Never empty, so this read failed: look again, even if no job runs any more.
+          if (!text) running = true
+          if (!text || delivered.has(id) || held.has(id) || claimed.has(id)) continue
+          if (turnRunning) held.set(id, text)
+          else await submit(id, text)
+        }
         let now: number | undefined
         for (const entry of entries) {
           const id = JOB_RECORD.exec(entry.name)?.[1]
@@ -207,7 +231,7 @@ export const register: Register = on => {
       const ms = await $.clock.now()
       const id = jobId(ms, request, crypto.randomUUID())
       if (request.input !== undefined) await $.fs.write(`${jobDir}/${id}.in`, request.input)
-      const job: Job = { argv: request.args, cwd: request.cwd, started: Math.floor(ms / 1000), beats: true }
+      const job: Job = { argv: request.args, cwd: request.cwd, started: Math.floor(ms / 1000), beats: true, messages: true }
       await $.fs.write(`${jobDir}/${id}.json`, JSON.stringify(job))
       const run = await $.process
         .run([bash, `${$.plugin.root}/scripts/sidecar-job`, jobDir, id, ...request.args], { cwd: request.cwd })

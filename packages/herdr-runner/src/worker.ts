@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 import { START_TIMEOUT_MS, expireUnaccepted, isTerminal, transition, type RunRef, type RunSnapshot, type ExecutionEvent, type ActivePane } from "./state.ts";
 import { HERDR_REMOTE_PROTOCOL, agentNamePrefix, agentNumbers, herdrSubagentRoot, type MaintenanceObservation } from "./store.ts";
 import { CLAUDE_MARKER, CLAUDE_START_TIMEOUT_MS, claudeActorPrefix, claudePermissionKey, localClaudeHook, type ClaudeHookCommand, type ClaudeHookInput } from "./claude.ts";
-import type { AgentRecord, AgentOwnership, HerdrTask, LaunchFacts, LaunchRecord, LaunchStage, Command, ChildBinding, CompletionNotice } from "./store.ts";
+import type { AgentRecord, AgentOwnership, HerdrTask, LaunchFacts, LaunchRecord, LaunchStage, Command, ChildBinding, ChildMessage, CompletionNotice } from "./store.ts";
 import { loadPiSessionApi, piSessionReady } from "./session-ready.ts";
 
 // A worker thread receives its root; a remote stdio process takes an optional root argument.
@@ -109,6 +109,8 @@ databaseDiagnostics("initialize control.sqlite schema", () => transaction(() => 
 		CREATE INDEX IF NOT EXISTS commands_run ON commands(run);
 		CREATE TABLE IF NOT EXISTS launches (run TEXT PRIMARY KEY REFERENCES runs(id), data TEXT NOT NULL);
 		CREATE TABLE IF NOT EXISTS notices (run TEXT PRIMARY KEY REFERENCES runs(id), acknowledged INTEGER NOT NULL DEFAULT 0);
+		CREATE TABLE IF NOT EXISTS parent_messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, run TEXT NOT NULL REFERENCES runs(id), owner TEXT NOT NULL, text TEXT NOT NULL, acknowledged INTEGER NOT NULL DEFAULT 0);
+		CREATE INDEX IF NOT EXISTS pending_parent_messages ON parent_messages(owner) WHERE acknowledged=0;
 		CREATE TABLE IF NOT EXISTS retired_owners (id TEXT PRIMARY KEY);
 		CREATE TABLE IF NOT EXISTS claude_turns (agent TEXT PRIMARY KEY REFERENCES agents(id), run TEXT NOT NULL REFERENCES runs(id));
 		CREATE TABLE IF NOT EXISTS claude_approvals (run TEXT NOT NULL REFERENCES runs(id), key TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY(run,key));
@@ -177,6 +179,10 @@ function current(ref: RunRef): boolean {
 }
 function owns(agentId: string, token: string): boolean {
 	return db.prepare("SELECT binding FROM agents WHERE id=?").get(agentId)?.binding === token;
+}
+function childMessage(row: Record<string, unknown>): ChildMessage {
+	const agent = JSON.parse(String(row.agent_data)) as AgentRecord;
+	return { seq: Number(row.seq), id: String(row.id), agentId: agent.id, runId: String(row.run), text: String(row.text), agent };
 }
 function addCommand(ref: RunRef, type: Command["type"], text = "") {
 	const command: Command = { ...ref, id: randomUUID(), type, text, state: "queued" };
@@ -293,10 +299,10 @@ const operations = {
 		else writeFileSync(path, JSON.stringify(header) + "\n", { flag: "wx" });
 		return path;
 	},
-	reserveAgent(task: HerdrTask, sessionFile: string, owner: string, now: number): RunRef | undefined {
+	reserveAgent(task: HerdrTask, sessionFile: string, owner: string, now: number, parentInbox?: string): RunRef | undefined {
 		return transaction(() => {
 			if (agent(task.id)) return undefined;
-			const first = newRun(task.id, now);
+			const first = { ...newRun(task.id, now), parentInbox };
 			const record: AgentRecord = { ...task, currentRunId: first.runId, sessionFile: resolve(sessionFile) };
 			db.prepare("INSERT INTO agents(id,pane,session_file,data) VALUES(?,?,?,?)").run(task.id, task.paneId, record.sessionFile, JSON.stringify(record));
 			insertRun(first);
@@ -480,13 +486,13 @@ const operations = {
 		return db.prepare("SELECT data FROM agents").all().map((row) => decode<AgentRecord>(row)!);
 	},
 	read: run,
-	beginRun(agentId: string, previousRunId: string, prompt: string, notify: boolean, now: number, ownership?: AgentOwnership, startTimeoutMs?: number): RunRef {
+	beginRun(agentId: string, previousRunId: string, prompt: string, notify: boolean, now: number, ownership?: AgentOwnership, startTimeoutMs?: number, parentInbox?: string): RunRef {
 		return transaction(() => {
 			const record = agent(agentId);
 			if (!record || record.paneClose || record.currentRunId !== previousRunId || !isTerminal(run({ agentId, runId: previousRunId }).phase)) {
 				throw new Error(`Agent ${agentId} is still running or already being resumed. Use steer_subagent or get_subagent_result.`);
 			}
-			const next = newRun(agentId, now);
+			const next = { ...newRun(agentId, now), parentInbox };
 			insertRun(next);
 			// Ownership and publication share the run CAS: a losing caller cannot retarget another run's notice.
 			saveAgent({ ...(ownership ? withOwnership(record, ownership) : record), currentRunId: next.runId, paneState: undefined });
@@ -758,6 +764,29 @@ const operations = {
 			}
 			return [{ agentId: value.agentId, runId: value.runId, id: value.runId, agent: record, run: value }];
 		});
+	},
+	/** A running child's message to its run's inbox, or else to the conversation that owns it now; later owners never see it. Repeating an id changes nothing. */
+	postMessage(ref: RunRef, token: string, id: string, text: string): void {
+		transaction(() => {
+			const value = run(ref);
+			if (!owns(ref.agentId, token) || !current(ref) || isTerminal(value.phase) || value.cancelRequested) throw new Error("This run is over; its parent takes no more messages from it.");
+			const { parentSessionFile, parentMachine, parentPaneId } = agent(ref.agentId)!;
+			const owner = value.parentInbox ?? parentSessionFile;
+			// A remote parent's pane key is host/pane.
+			if (parentMachine || parentPaneId?.includes("/")) throw new Error("Your parent is on another machine, which messages do not reach.");
+			if (!owner) throw new Error("Your parent's conversation is not saved, so it has no inbox.");
+			const stored = db.prepare("SELECT text FROM parent_messages WHERE id=?").get(id);
+			if (stored && stored.text !== text) throw new Error("This tool call was already used for a different message.");
+			if (!stored) db.prepare("INSERT INTO parent_messages(id,run,owner,text) VALUES(?,?,?,?)").run(id, ref.runId, owner, text);
+		});
+	},
+	/** Unacknowledged messages to this conversation or inbox, oldest first, also from runs that have ended since. */
+	messages(owner: string): ChildMessage[] {
+		return db.prepare(`SELECT m.seq,m.id,m.run,m.text,a.data AS agent_data FROM parent_messages m JOIN runs r ON r.id=m.run JOIN agents a ON a.id=r.agent
+			WHERE m.acknowledged=0 AND m.owner=? ORDER BY m.seq`).all(owner).map(childMessage);
+	},
+	acknowledgeMessage(id: string): void {
+		transaction(() => { db.prepare("UPDATE parent_messages SET acknowledged=1 WHERE id=?").run(id); });
 	},
 	acknowledgeNotice(runId: string): void {
 		transaction(() => { db.prepare("UPDATE notices SET acknowledged=1 WHERE run=?").run(runId); });

@@ -28,6 +28,8 @@ export interface RunSnapshot extends RunRef {
 	deadline: number;
 	/** Set when this run's start window differs from START_TIMEOUT_MS. */
 	startTimeoutMs?: number;
+	/** Where this run's messages to its parent go, when that is not the parent's conversation. Fixed when the run starts. */
+	parentInbox?: string;
 	/** A pane seen running another session while this run's prompt waited; the prompt is not claimed while it is set. */
 	paneConflict?: string;
 	turns: number;

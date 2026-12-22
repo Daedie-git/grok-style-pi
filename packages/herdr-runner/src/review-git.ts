@@ -49,7 +49,7 @@ export function bashQuote(bytes: string): string {
 }
 
 export interface Manifest {
-	/** `<escaped name>\t<mode> <old id> <new id> <status>` per differing path, in Git's order. */
+	/** `<escaped name>\t<mode> <old id> <new id> <status>` per differing path, in path order. */
 	lines: string[];
 	/** Escaped name to the real path. */
 	names: Map<string, string>;
@@ -81,7 +81,7 @@ export function workingTree(root: string, tmp: string): string | undefined {
 }
 
 export function treeManifest(root: string, base: string, tree: string): Manifest | undefined {
-	const raw = git(root, ["-c", "diff.relative=false", "diff", "--raw", "-z", "--no-renames", "--no-ext-diff", "--no-abbrev", "--ignore-submodules=none", base, tree]);
+	const raw = git(root, ["-c", "diff.relative=false", "diff", "--raw", "-z", "--no-renames", "--no-ext-diff", "--no-abbrev", "--ignore-submodules=none", "-O/dev/null", base, tree]); // -O/dev/null cancels diff.orderFile.
 	if (!raw.ok) return undefined;
 	const fields = raw.stdout.toString("latin1").split("\0");
 	const manifest: Manifest = { lines: [], names: new Map() };

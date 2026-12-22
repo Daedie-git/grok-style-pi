@@ -85,10 +85,14 @@ function comparison(cwd: string, branch: string) {
 	return { integration, base, tree };
 }
 
+const sameTree = ({ base, tree }: { base: string; tree: string }) => (record: ReviewRecord) => record.base === base && record.tree === tree;
+
 /** Selects reviews of the same base and tree, or of the same change on another base, as after a rebase or merge. */
-function coversChange(cwd: string, { base, tree }: { base: string; tree: string }): (record: ReviewRecord) => boolean {
-	const change = treeManifest(cwd, base, tree)?.change;
-	return (record) => (record.base === base && record.tree === tree) || (change !== undefined && record.change === change);
+function coversChange(cwd: string, outgoing: { base: string; tree: string }): (record: ReviewRecord) => boolean {
+	const manifest = treeManifest(cwd, outgoing.base, outgoing.tree);
+	if (!manifest) throw new Error("Git cannot compare HEAD with its base, so earlier reviews of this change cannot be found");
+	const { change } = manifest, exact = sameTree(outgoing);
+	return (record) => exact(record) || (change !== undefined && record.change === change);
 }
 
 /** Why a supported publish should be denied, or undefined when preflight passes. */
@@ -125,9 +129,13 @@ export function gateCheck(command: string, env: GateContext): string | undefined
 				continue;
 			}
 			const all = reviews(env.dir, repo);
+			if (reason) {
+				const exact = sameTree(outgoing);
+				logOverride(env.dir, repo, all.find(({ record }) => exact(record))?.file, { cwd, reason, ...outgoing });
+				continue;
+			}
 			const covers = coversChange(cwd, outgoing);
 			const matches = all.filter(({ record }) => covers(record));
-			if (reason) { logOverride(env.dir, repo, matches[0]?.file, { cwd, reason, ...outgoing }); continue; }
 			const base = `base ${outgoing.base} from ${outgoing.integration}, tree ${outgoing.tree}`;
 			const outcomes = matches.map(({ file, record }) => ({ record, bySlot: reviewOutcomes(file, record) }));
 			const approved = outcomes.findIndex(({ record, bySlot }) => record.slots.every((slot) => bySlot.get(slot)?.verdict === "ship"));

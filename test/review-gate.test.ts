@@ -345,6 +345,8 @@ test("a carried verdict needs the same old modes, ignores path order, and yields
 	order.advance(() => order.commit("u", "2\n"));
 	order.git("config", "--unset", "diff.orderFile");
 	assert.match(order.gate() ?? "", /reported fix-first/, "Git's display order does not hide a newer blocker");
+	order.git("config", "diff.orderFile", join(root, "missing"));
+	assert.match(order.gate() ?? "", /reported fix-first/, "nor does an order file Git cannot read");
 
 	const answer = start("answer");
 	const coop = answer.capture("p", "c");

@@ -374,6 +374,14 @@ test("committing a listing and changing tools preserve the first request's promp
 	assert.ok(second.slice(first.length).some((message) => message.toolsRemoved?.some((tool) => tool.name === "read")));
 });
 
+test("the listing is committed with the prompt, so the reply or its error stays the last message", async (t) => {
+	const harness = await createHarness({ parent: () => ({ text: "The answer" }), child: () => () => ({ text: "unused" }) });
+	t.after(() => harness.close());
+	await harness.parent.prompt("Question", { source: "extension" });
+	const roles = harness.parent.messages.filter((message) => message.role !== "system").map((message) => (message as { customType?: string }).customType ?? message.role);
+	assert.deepEqual(roles, ["user", "agent-listing", "assistant"]);
+});
+
 test("agent listing reaches each request once, persists, and later definitions arrive as deltas", { timeout: 20_000 }, async (t) => {
 	t.mock.method(globalThis, "fetch", async () => { throw new Error("Network access forbidden"); });
 	const seen: string[] = [];

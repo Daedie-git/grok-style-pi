@@ -392,6 +392,15 @@ test("Claude steers are refused before steering hooks took the prompt, for a gon
 	assert.equal(await f.hook("PostToolBatch"), undefined, "nothing was queued");
 });
 
+test("a Claude child compacts at its model's default, whatever the user's own limit is", () => {
+	const settings = (model?: string) => {
+		const args = claudeArgs({ id: "agent", model, description: "", prompt: "", herdrName: "agent", paneId: "p", depth: 1, type: "review", createdAt: "" }, "session", localClaudeHook("/state"));
+		return JSON.parse(args[args.indexOf("--settings") + 1]);
+	};
+	assert.deepEqual(settings("claude-opus-5-6").modelSettings, { "claude-opus-5-6": { autoCompactWindow: "auto" } });
+	assert.deepEqual(Object.keys(settings()), ["hooks"]);
+});
+
 test("Claude tool selection maps built-ins without granting permission bypass", () => {
 	assert.deepEqual(claudeTools(["read", "find", "ls"]), ["Read", "Glob"]);
 	assert.throws(() => claudeTools(["customTool"]), /cannot enforce/);

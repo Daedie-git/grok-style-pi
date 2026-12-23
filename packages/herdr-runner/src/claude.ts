@@ -69,7 +69,9 @@ export function claudeArgs(task: HerdrTask, sessionId: string, hook: ClaudeHookC
 	const hooks = Object.fromEntries([
 		"UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse", "PostToolUseFailure", "PostToolBatch", "Stop", "StopFailure", "SessionEnd", "Notification",
 	].map((event) => [event, [{ hooks: [{ type: "command", command: hook.node, args: hookArgs, timeout: 10 }] }]]));
-	const args = ["--session-id", sessionId, "--settings", JSON.stringify({ hooks }), "--name", task.id];
+	// The user may let their own conversations grow longer; a child compacts at the model's default.
+	const modelSettings = task.model && { [task.model]: { autoCompactWindow: "auto" } };
+	const args = ["--session-id", sessionId, "--settings", JSON.stringify({ hooks, ...(modelSettings && { modelSettings }) }), "--name", task.id];
 	if (task.model) args.push("--model", task.model);
 	if (task.thinking) args.push("--effort", task.thinking);
 	// Herdr rejects newlines in launch arguments. Agent Markdown is already carried in taskMessage.

@@ -4,6 +4,8 @@ import { spawn, spawnSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { closeSync, existsSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { CLAUDE_QUESTION } from "./prompts.ts";
+import type { Backend } from "./state.ts";
 import { changeManifest, toplevel, gitText } from "../herdr-runner/src/review-git.ts";
 
 interface SavedChecks {
@@ -78,20 +80,20 @@ export class Checks {
 	}
 
 	/** The implementer's completion contract, with what the launcher will check. */
-	contract(seconds: number | undefined): string {
+	contract(seconds: number | undefined, backend: Backend): string {
 		const checks = this.saved;
 		const lines = [
 			"## Completion contract",
 			"",
 			"- First line of your report: `Status: done`, `Status: partial` or `Status: blocked`. Partial work is never done.",
-			"- Exercise the change through the real entry point a user or caller uses (the CLI command, editor action, app or service run), not only tests that call internals directly. A section `## Verified` quotes each command you ran and its result.",
-			"- A section `## Not verified` lists what you did not run (GPU, other platforms, slow suites) and why.",
-			"- Change only what the task needs, as the smallest diff that follows the repository's rules. List anything else you think should change under `## Suggested follow-ups` instead of doing it. A section `## Files changed` lists every file you touched.",
-			"- A section `## Additions` names each new function, type, option, flag, fallback, file or dependency you added and the part of the task that required it, or says `none`. Remove any addition the task does not require before reporting.",
+			"- Try the result the way its user would, not only through tests.",
+			"- Report briefly, with absolute paths: what changed, what you ran and what it showed, what you did not verify, and the choices that matter.",
 		];
+		// Repeated with every request: the role text is in the first message, which a summary may drop.
+		if (backend === "claude") lines.push(`- ${CLAUDE_QUESTION}`);
 		if (checks) {
-			for (const command of checks.accept) lines.push(`- After your report, the launcher runs \`${command}\` itself in \`${checks.cwd}\` with a timeout of ${seconds} s (SIDECAR_ACCEPT_TIMEOUT_S) and shows its result to Claude. Running it while iterating is optional.`);
-			if (checks.scope.length) lines.push(`- Scope: change only files matching ${checks.scope.map((glob) => `\`${glob}\``).join(", ")}. The launcher flags any other file you change.`);
+			for (const command of checks.accept) lines.push(`- After your report, the launcher runs \`${command}\` in \`${checks.cwd}\` (timeout ${seconds} s) and shows Claude the result. You need not run it.`);
+			if (checks.scope.length) lines.push(`- Scope: change only files matching ${checks.scope.map((glob) => `\`${glob}\``).join(", ")}. The launcher flags any other.`);
 		}
 		return lines.join("\n");
 	}

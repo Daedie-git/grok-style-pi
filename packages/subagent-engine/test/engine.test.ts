@@ -423,7 +423,7 @@ test("a live tool restriction suppresses delegation until enabled and retracts e
 	assert.doesNotMatch(agent.description, /Delegation heuristics|prefer an offered fork/);
 	assert.match(agent.description, /batch Agent calls/);
 	const { prompt, run_in_background } = (agent.parameters as { properties: Record<string, { description: string }> }).properties;
-	assert.match(prompt.description, /no parent conversation.*what you already ruled out/);
+	assert.match(prompt.description, /no parent conversation.*what you ruled out/);
 	assert.match(run_in_background.description, /no useful independent work remains/);
 	restricted = true;
 	await harness.parent.prompt("Restricted again");
@@ -573,4 +573,74 @@ test("SendMessage refuses to resume an agent whose model was removed from claude
 	await harness.parent.prompt("Go", { source: "extension" });
 	assert.match(toolResultText(harness.parent, "SendMessage")[0], /claude-sonnet-5-5 is not allowed.*Start a new agent/);
 	assert.equal(harness.engine.control.get(agentId)!.meta.runs.length, 1);
+});
+
+for (const [type, summaries] of [["general-purpose", 1], ["review", 0]] as const) test(`an in-process ${type} child ${summaries ? "summarises at the child limit and finishes its task" : "keeps the user's own limit"}`, { timeout: 20_000 }, async (t) => {
+	t.mock.method(globalThis, "fetch", async () => { throw new Error("Network access forbidden"); });
+	const compactions: unknown[] = [];
+	const harness = await createHarness({
+		parent: ({ index }) => index === 0
+			? { tools: [{ name: "Agent", args: { description: "Work", prompt: "Work", subagent_type: type, run_in_background: false } }] }
+			: { text: "Done" },
+		child: (_id, session) => {
+			session.subscribe((event) => { if (event.type === "compaction_end") compactions.push(event.result?.summary); });
+			const step = (tokens: number, text: string) => ({ tools: [{ name: "ls", args: {} }], tokens, text });
+			return ({ index, messages }) => index === 0 ? step(60_000, "x".repeat(120_000))
+				: index === 1 ? step(101_000, "Nearly there")
+				: index === 2 && summaries ? { text: "Summary of the work" }
+				: { text: `Finished; summary present: ${JSON.stringify(messages).includes("Summary of the work")}` };
+		},
+	});
+	t.after(() => harness.close());
+	await harness.parent.prompt("Go", { source: "extension" });
+	assert.equal(compactions.length, summaries);
+	for (const summary of compactions) assert.match(String(summary), /Summary of the work/);
+	assert.match(toolResultText(harness.parent, "Agent")[0], new RegExp(`Finished; summary present: ${summaries === 1}`));
+});
+
+test("a resumed in-process child that summarises still returns its report and tool counts", { timeout: 20_000 }, async (t) => {
+	t.mock.method(globalThis, "fetch", async () => { throw new Error("Network access forbidden"); });
+	const step = (tokens: number, text: string) => ({ tools: [{ name: "ls", args: {} }], tokens, text });
+	const script = [step(10, "a"), step(10, "b"), step(10, "c"), { text: "FIRST REPORT" },
+		step(60_000, "x".repeat(120_000)), step(101_000, "Nearly there"), { text: "SECOND REPORT" }];
+	let summaries = 0;
+	let next = 0;
+	const harness = await createHarness({
+		parent: ({ index }) => index === 0 ? { tools: [{ name: "Agent", args: { description: "Work", prompt: "Work", name: "worker", run_in_background: false } }] }
+			: index === 1 ? { tools: [{ name: "SendMessage", args: { to: "worker", message: "Go on." } }] }
+			: { text: "Done" },
+		child: (_id, session) => {
+			session.subscribe((event) => { if (event.type === "compaction_end" && event.result) summaries++; });
+			// Pi may write one summary with two requests.
+			return ({ messages }) => /<conversation>|# Conversation/.test(JSON.stringify(messages)) ? { text: "Summary of the work" } : script[next++];
+		},
+	});
+	t.after(() => harness.close());
+	const outcomes: { status: string; resultText: string; toolUses: number }[] = [];
+	t.after(harness.engine.subscribe((event) => {
+		if (event.type === "settled") outcomes.push({ status: event.outcome.status, resultText: event.outcome.resultText, toolUses: event.outcome.toolStats.toolUses });
+	}));
+	await harness.parent.prompt("Go", { source: "extension" });
+	await until(() => outcomes.length === 2);
+	assert.equal(summaries, 1);
+	assert.deepEqual(outcomes, [
+		{ status: "completed", resultText: "FIRST REPORT", toolUses: 3 },
+		{ status: "completed", resultText: "SECOND REPORT", toolUses: 2 },
+	]);
+});
+
+test("an attempt that Pi repeats is not counted in the run's result", { timeout: 20_000 }, async (t) => {
+	t.mock.method(globalThis, "fetch", async () => { throw new Error("Network access forbidden"); });
+	const harness = await createHarness({
+		parent: ({ index }) => index === 0 ? { tools: [{ name: "Agent", args: { description: "Work", prompt: "Work", run_in_background: false } }] } : { text: "Done" },
+		child: (_id, session) => {
+			session.settingsManager.applyOverrides({ retry: { enabled: true, baseDelayMs: 1 } });
+			return ({ index }) => index === 0 ? { error: "overloaded_error", tools: [{ name: "ls", args: {} }] } : { text: "Report" };
+		},
+	});
+	t.after(() => harness.close());
+	const outcomes: unknown[] = [];
+	t.after(harness.engine.subscribe((event) => { if (event.type === "settled") outcomes.push([event.outcome.status, event.outcome.resultText, event.outcome.toolStats.toolUses]); }));
+	await harness.parent.prompt("Go", { source: "extension" });
+	assert.deepEqual(outcomes, [["completed", "Report", 0]]);
 });

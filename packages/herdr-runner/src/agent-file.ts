@@ -9,11 +9,16 @@ export interface ParsedAgentFile {
 	isolation?: string;
 }
 
+const roleWords = (subagentType: string) => subagentType.toLowerCase().split(/[^a-z]+/);
+
+export function isReviewer(subagentType: string): boolean {
+	return roleWords(subagentType).some((word) => ["review", "reviewer", "reviewing"].includes(word));
+}
+
 /** Role defaults apply only when neither the request nor agent file sets thinking. */
 export function defaultThinking(subagentType: string): "medium" | "high" | undefined {
-	const words = subagentType.toLowerCase().split(/[^a-z]+/);
-	if (words.some((word) => ["review", "reviewer", "reviewing"].includes(word))) return "high";
-	if (words.some((word) => ["explore", "explorer", "exploration", "exploring", "implement", "implementer", "implementation", "implementing"].includes(word))) return "medium";
+	if (isReviewer(subagentType)) return "high";
+	if (roleWords(subagentType).some((word) => ["explore", "explorer", "exploration", "exploring", "implement", "implementer", "implementation", "implementing"].includes(word))) return "medium";
 	return undefined;
 }
 

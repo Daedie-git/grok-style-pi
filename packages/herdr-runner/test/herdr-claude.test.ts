@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test, { type TestContext } from "node:test";
 import { claudeArgs, claudeTools, handleClaudeHook, localClaudeHook } from "../src/claude.ts";
+import { childContextLimit } from "../src/child-policy.ts";
 import type { HerdrClient } from "../src/client.ts";
 import { HerdrRunner, paneVerdict, type SpawnRequest } from "../src/runner.ts";
 import { createHcCli, HC_AGENT_LABEL, HcError } from "../src/hc.ts";
@@ -392,16 +393,16 @@ test("Claude steers are refused before steering hooks took the prompt, for a gon
 	assert.equal(await f.hook("PostToolBatch"), undefined, "nothing was queued");
 });
 
-test("a Claude child compacts at its model's default, but a reviewer at the user's own limit", () => {
+test("a Claude child compacts at the child limit, but a reviewer at the user's own limit", () => {
 	const settings = (type: string, model?: string) => {
 		const args = claudeArgs({ id: "agent", model, description: "", prompt: "", herdrName: "agent", paneId: "p", depth: 1, type, createdAt: "" }, "session", localClaudeHook("/state"));
 		return JSON.parse(args[args.indexOf("--settings") + 1]);
 	};
-	for (const type of ["implementer", "explorer", "researcher"]) {
-		assert.deepEqual(settings(type, "claude-opus-5-6").modelSettings, { "claude-opus-5-6": { autoCompactWindow: "auto" } });
+	for (const type of ["implementer", "explorer", "researcher", "general-purpose"]) {
+		// Claude Code compacts 33,000 tokens below this window.
+		for (const model of ["claude-opus-5-6", undefined]) assert.equal(settings(type, model).autoCompactWindow, 133_000);
 	}
-	for (const type of ["reviewer", "adversarial-reviewer"]) assert.deepEqual(Object.keys(settings(type, "claude-opus-5-6")), ["hooks"]);
-	assert.deepEqual(Object.keys(settings("implementer")), ["hooks"]);
+	for (const type of ["reviewer", "adversarial-reviewer", "review"]) assert.deepEqual(Object.keys(settings(type, "claude-opus-5-6")), ["hooks"]);
 });
 
 test("Claude tool selection maps built-ins without granting permission bypass", () => {
@@ -1331,4 +1332,9 @@ test("a machine's Claude child runs its hooks with that machine's Node, hook ent
 	await runner.spawn({ runtime: "claude-code", prompt: "x", description: "x", subagentType: "reviewer", cwd: root, paneId: "host/w1:p1", runInBackground: true });
 	const hooks = JSON.parse(starts[0][starts[0].indexOf("--settings") + 1]).hooks.Stop[0].hooks[0];
 	assert.deepEqual({ command: hooks.command, args: hooks.args.slice(0, 2) }, { command: process.execPath, args: [fileURLToPath(new URL("../src/claude-hook-entry.mjs", import.meta.url)), root] });
+});
+
+test("children summarise early, except reviewers and forks", () => {
+	assert.deepEqual(["implementer", "explorer", "general-purpose", "preview"].map(childContextLimit), [100_000, 100_000, 100_000, 100_000]);
+	assert.deepEqual(["reviewer", "adversarial-reviewer", "code-review", "fork"].map(childContextLimit), [undefined, undefined, undefined, undefined]);
 });

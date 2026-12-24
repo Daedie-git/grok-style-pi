@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { EXIT } from "../../src/cli.ts";
+import { Checks } from "../../src/checks.ts";
 import { claudeQuestion, roleInstructions } from "../../src/prompts.ts";
 import { fixture } from "./fixture.ts";
 import { SlotState } from "../../src/state.ts";
@@ -22,7 +23,7 @@ test("ask starts a Pi sidecar owned by the Claude session and prints its report"
 	assert.ok(path && existsSync(path));
 	assert.equal(body.join("\n"), "## Verdict\nship");
 	assert.match(f.prompts[0], /Review the parser\./);
-	assert.match(f.prompts[0], /your final reply is the report/);
+	assert.match(f.prompts[0], /Your final reply to each request is the report/);
 	assert.deepEqual(f.starts[0].slice(2), ["--model", "openai-codex/gpt-6.3-astra", "--thinking", "high"]);
 	const status = await f.run("--slot", "2", "status");
 	assert.match(status.stdout, /^slot 2: adversarial-reviewer · pi · sidecar-2-adversarial-reviewer · completed/m);
@@ -276,17 +277,14 @@ test("a provider safety block is reported to Claude as a failed request, without
 	assert.equal(f.prompts.length, 1);
 });
 
-test("only pi sidecars are told to message Claude while they work", () => {
-	assert.match(roleInstructions("implementer", "pi"), /SendMessage/);
-	assert.doesNotMatch(roleInstructions("implementer", "claude"), /SendMessage/);
-});
-
 test("role instructions keep the guidance and replace the launcher's delivery protocol", () => {
 	for (const backend of ["pi", "claude"] as const) {
 		const text = roleInstructions("reviewer", backend);
 		assert.doesNotMatch(text, /submit_review|Messages you receive/);
 		assert.match(text, /Be adversarial/);
-		assert.match(text, backend === "pi" ? /call needs_answer/ : /NEEDS_ANSWER:/);
+		assert.equal(/NEEDS_ANSWER:/.test(text), backend === "claude");
+		// Goes out with every ask, so the line survives a summary of the first message.
+		assert.equal(/When you need to ask, .*NEEDS_ANSWER:/.test(new Checks("/nowhere", "slot").contract(undefined, backend)), backend === "claude");
 	}
 });
 

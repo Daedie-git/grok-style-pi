@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
+import { childContextLimit } from "./child-policy.ts";
 import type { HerdrStore, HerdrTask, Command } from "./store.ts";
 
 export interface ClaudeHookInput {
@@ -22,6 +23,8 @@ export interface ClaudeHookInput {
 // Claude can wrap large bracketed pastes in <pasted_content>; marker position is not stable.
 export const CLAUDE_MARKER = /<!-- grok-claude:([a-f0-9-]+):([a-f0-9-]+) -->\r?\n/;
 export const CLAUDE_START_TIMEOUT_MS = 300_000;
+/** Claude Code compacts this many tokens before its auto-compact window is full. */
+const COMPACT_BUFFER = 33_000;
 
 /** PermissionRequest has no tool_use_id, so correlate on canonical tool name/input instead. */
 export function claudeActorPrefix(input: ClaudeHookInput): string {
@@ -69,9 +72,10 @@ export function claudeArgs(task: HerdrTask, sessionId: string, hook: ClaudeHookC
 	const hooks = Object.fromEntries([
 		"UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse", "PostToolUseFailure", "PostToolBatch", "Stop", "StopFailure", "SessionEnd", "Notification",
 	].map((event) => [event, [{ hooks: [{ type: "command", command: hook.node, args: hookArgs, timeout: 10 }] }]]));
-	// The user may let their own conversations grow longer. A reviewer may too; any other child compacts at its model's default.
-	const modelSettings = task.model && !/review/i.test(task.type) && { [task.model]: { autoCompactWindow: "auto" } };
-	const args = ["--session-id", sessionId, "--settings", JSON.stringify({ hooks, ...(modelSettings && { modelSettings }) }), "--name", task.id];
+	// Here the top-level key also overrides the per-model windows in the user's own settings file.
+	const limit = childContextLimit(task.type);
+	const settings = { hooks, ...(limit && { autoCompactWindow: limit + COMPACT_BUFFER }) };
+	const args = ["--session-id", sessionId, "--settings", JSON.stringify(settings), "--name", task.id];
 	if (task.model) args.push("--model", task.model);
 	if (task.thinking) args.push("--effort", task.thinking);
 	// Herdr rejects newlines in launch arguments. Agent Markdown is already carried in taskMessage.

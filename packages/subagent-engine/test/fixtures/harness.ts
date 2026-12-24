@@ -9,8 +9,8 @@ import type { AgentDefaults, Engine } from "../../src/engine.ts";
 
 export type Step =
 	| { text: string }
-	| { tools: { name: string; args: Record<string, unknown>; id?: string }[]; text?: string }
-	| { error: string }
+	| { tools: { name: string; args: Record<string, unknown>; id?: string }[]; text?: string; tokens?: number }
+	| { error: string; tools?: { name: string; args: Record<string, unknown> }[] }
 	| { wait: Promise<void>; then: Step };
 
 export type Script = (request: { index: number; messages: unknown[]; system?: string }) => Step | Promise<Step>;
@@ -43,10 +43,11 @@ export function scripted(script: Script, counter: (count: number) => void) {
 				const next: Step = step.then;
 				step = await Promise.race([step.wait.then(() => next), aborted]);
 			}
-			const base = { api: model.api, provider: model.provider, model: model.id, timestamp: Date.now(), usage: { ...ZERO, input: 10, output: 1, totalTokens: 11 } };
+			const tokens = "tools" in Object(step) ? (step as { tokens?: number }).tokens ?? 10 : 10;
+			const base = { api: model.api, provider: model.provider, model: model.id, timestamp: Date.now(), usage: { ...ZERO, input: tokens, output: 1, totalTokens: tokens + 1 } };
 			let message: AssistantMessage;
 			if (step === "aborted" || signal?.aborted) message = { ...base, role: "assistant", content: [], stopReason: "aborted", errorMessage: "Request was aborted" } as AssistantMessage;
-			else if ("error" in step) message = { ...base, role: "assistant", content: [], stopReason: "error", errorMessage: step.error } as AssistantMessage;
+			else if ("error" in step) message = { ...base, role: "assistant", content: (step.tools ?? []).map((tool, i) => ({ type: "toolCall", id: `cut-${i}`, name: tool.name, arguments: tool.args })), stopReason: "error", errorMessage: step.error } as AssistantMessage;
 			else if ("tools" in step) message = { ...base, role: "assistant", stopReason: "toolUse",
 				content: [...(step.text === undefined ? [] : [{ type: "text", text: step.text }]), ...step.tools.map((tool, i) => ({ type: "toolCall", id: tool.id ?? `call-${current}-${i}`, name: tool.name, arguments: tool.args }))] } as AssistantMessage;
 			else message = { ...base, role: "assistant", stopReason: "stop", content: [{ type: "text", text: step.text }] } as AssistantMessage;

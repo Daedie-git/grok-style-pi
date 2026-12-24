@@ -5,6 +5,7 @@
     "src/activity/panel.ts",
     "test/subagent-contract.test.ts",
     "test/codex-children.test.ts",
-    "test/herdr-integration.test.ts"
+    "test/herdr-integration.test.ts",
+    "test/pane-nested-reviewer.test.ts"
   ]
 }

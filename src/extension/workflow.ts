@@ -3,7 +3,7 @@ export const WORKFLOW = `Workflow guidance, not security policy or blanket permi
 
 - Default to one accountable worker per outcome. Keep ONE lead Pi or Claude per branch/topic. Route follow-ups to that lead, not parallel writers or extra coordinators. The lead directs independent investigations and isolated patches, serializes shared-branch integration and publication, and owns validation and the result even after a relay ends.
 - Check local edits, current remote HEAD and overlapping writes. Preserve work, reconcile remote changes and explicitly transfer responsibility when needed. Inactive or former owners cannot veto authorized isolated work. Force-push only with separate authorization.
-- Brief workers on outcome, repository, environment, revision, authorized changes, verification and finish condition.
+- Keep a worker's brief short: goal, why, what done looks like, hard limits (including what it may change) and where to look. Leave the steps to the worker.
 - When launching separate Pi sessions, explicitly default to MEDIUM reasoning; preserve explicit user choices such as HIGH and installed tools, extensions, skills and themes.
 - “Pi boi” means Herdr Pi; “good boi” means a normal Codex task; “Claude boi” means Herdr Claude. Never run native Codex CLI sessions in Herdr.
 - Respond to incoming requests while workers run. Distinguish submitted, received, acted on, and completed; check ambiguous results before resending.

@@ -37,8 +37,7 @@ test("an implementer ask carries the completion contract, and the launcher runs 
 	assert.equal(result.code, 6, result.stderr);
 	assert.match(result.stderr, /running launcher checks/);
 	assert.match(f.prompts[0], /## Completion contract/);
-	assert.match(f.prompts[0], /After your report, the launcher runs `echo accepted-output; exit 3` itself in `.*repo` with a timeout of 1800 s .*Running it while iterating is optional\./);
-	assert.doesNotMatch(f.prompts[0], /Run it first/);
+	assert.match(f.prompts[0], /After your report, the launcher runs `echo accepted-output; exit 3` in `.*repo` \(timeout 1800 s\)/);
 	assert.match(f.prompts[0], /Scope: change only files matching `src\/\*`/);
 	const [checks, verdict] = result.stdout.split("## Verdict");
 	assert.match(checks, /^## Launcher checks: FAIL$/m);
@@ -55,7 +54,7 @@ test("an implementer ask carries the completion contract, and the launcher runs 
 	const again = await f.runWith({ cwd: repo }, "ask", "Fix the failure");
 	assert.equal(again.code, EXIT.validationFailed);
 	assert.match(again.stdout, /^## Launcher checks: FAIL$/m);
-	assert.match(f.prompts[1], /launcher runs `true` itself/);
+	assert.match(f.prompts[1], /launcher runs `true` in/);
 	const steered = await f.runWith({ cwd: repo }, "steer", "Tidy up");
 	assert.equal(steered.code, EXIT.validationFailed);
 	assert.match(steered.stdout, /^## Launcher checks: FAIL$/m);
@@ -128,7 +127,7 @@ test("a timed-out acceptance kills a TERM-resistant descendant after the leader 
 	const result = await f.runWith({ cwd: repo, env: { SIDECAR_ACCEPT_TIMEOUT_S: "1" }, acceptGraceMs: 100 }, "--role", "implementer", "ask", "--accept", command, "Task");
 	pid = existsSync(pidFile) ? readFileSync(pidFile, "utf8").trim() : undefined;
 	assert.equal(result.code, EXIT.validationFailed, result.stderr);
-	assert.match(f.prompts[0], /timeout of 1 s/);
+	assert.match(f.prompts[0], /timeout 1 s/);
 	assert.match(result.stdout, /^## Launcher checks: FAIL$/m);
 	assert.match(result.stdout, /FAIL, timed out after 1 s/);
 	assert.match(result.stdout, /leader-exiting/);
@@ -198,7 +197,7 @@ test("invalid acceptance timeout values warn and use the same default in the pro
 			"--role", "implementer", "ask", "--accept", "sleep 0.02", `Task ${i}`);
 		assert.equal(result.code, EXIT.report, result.stderr);
 		assert.equal(result.stderr.match(/invalid SIDECAR_ACCEPT_TIMEOUT_S .*; using 1800 s/g)?.length, 1);
-		assert.match(f.prompts[i], /timeout of 1800 s/);
+		assert.match(f.prompts[i], /timeout 1800 s/);
 	}
 });
 

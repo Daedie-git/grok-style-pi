@@ -352,7 +352,7 @@ npm run bench:performance
 
 The performance benchmark reports redraw and resize timings, event-loop delay during cold preparation, replacement-diff costs, and fleet polling counts. Timing results are diagnostic; deterministic cache, queue, lifecycle, and lease assertions run in the test suite.
 
-An optional current-Pi smoke test verifies public-factory integration, replaceable native codemode loading, disabled styling, activation defaults, sandbox execution, and session storage without model requests. Set `GROK_CURRENT_PI` to a current Pi package's public `dist/index.js`, then run `npm run test:current-pi`. This complements the older Pi development dependency used by the main test suite.
+An optional current-Pi smoke test verifies public-factory integration, replaceable native codemode loading, disabled styling, activation defaults, sandbox execution, session storage, and that Pi still asks for the compaction settings `packages/herdr-subagents` patches for its pane children, without model requests. Set `GROK_CURRENT_PI` to a current Pi package's public `dist/index.js`, then run `npm run test:current-pi`. This complements the older Pi development dependency used by the main test suite.
 
 Requires Node 22.18+ on the 22.x line, or Node 24+ (type stripping) and `@earendil-works/pi-coding-agent` for the factory/consumer tests (`npm install`).
 

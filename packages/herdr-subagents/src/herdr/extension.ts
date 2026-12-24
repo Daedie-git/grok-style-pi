@@ -2,6 +2,7 @@ import { defineTool, getAgentDir, truncateHead, type ExtensionAPI, type Extensio
 import { Type } from "typebox";
 import { fileURLToPath } from "node:url";
 import { createChildSession, type ChildSession, type ChildIdentity, type ChildOutcome } from "herdr-runner/child.ts";
+import { childContextLimit } from "herdr-runner/child-policy.ts";
 import { createBackendController, type HerdrBackendHandle } from "herdr-runner/backend.ts";
 export type { HerdrBackendHandle, HerdrBackendNotice, HerdrBackendRequest } from "herdr-runner/backend.ts";
 import type { ActivePaneScope, ExecutionEvent, RunRef } from "herdr-runner/state.ts";
@@ -17,6 +18,7 @@ import {
 	type SpawnRequest,
 	type ToolText,
 } from "herdr-runner/runner.ts";
+import { limitContext } from "./context-limit.ts";
 import { EXPLICIT_SUBAGENT_REQUEST } from "./policy.ts";
 import { HerdrParent, machineGuidance, remoteWorkerEntry as coreRemoteWorkerEntry, type ParentDeps } from "herdr-runner/parent.ts";
 import type { TerminalHost } from "herdr-runner/host.ts";
@@ -55,6 +57,7 @@ export function createHerdrSubagents(overrides: HerdrSubagentOptions = {}): Exte
 		/** Saved receipts whose machine is unreachable; retried each tick. */
 		const pendingReceipts = new Map<string, string>();
 		let child: ChildSession | undefined;
+		let unlimitContext: (() => void) | undefined;
 		/** Label writes in order, so a late one cannot restore a conversation this Pi has left. */
 		let publication = Promise.resolve();
 		const publish = (sessionFile: string | undefined, report: (error: unknown) => void = () => undefined) =>
@@ -119,7 +122,7 @@ export function createHerdrSubagents(overrides: HerdrSubagentOptions = {}): Exte
 			description: EXPLICIT_SUBAGENT_REQUEST + "\n\nLaunch a subagent as its own Pi (default) or Claude Code process in a Herdr pane. Set runtime to claude-code when the user requests Claude Code or a Claude model (opus, sonnet, haiku). Claude Code supports local Windows/Linux/macOS panes, normal permissions, results, resume, and live steering; max_turns is unsupported, and Stop closes its pane. Background by default. Use get_subagent_result for the outcome and steer_subagent to redirect a running agent. Reuse the same subagent for follow-up work on that thread: steer_subagent while it is running, or resume after it has finished. Start a new Agent only for new work. A blocked agent returns immediately and stays open in its pane. Results are limited to 2000 lines or 50KB; full output remains in the pane. Keep inherit_context false; the orchestrating agent must provide all needed context in the prompt. schedule and isolation are not available here. Set machine only when the user asks to run the agent on a saved Herdr SSH machine; its agent ID then ends in @<machine>." + savedMachines,
 			parameters: Type.Object({
 				runtime: Type.Optional(Type.Union([Type.Literal("pi"), Type.Literal("claude-code")], { description: "Default pi. Use claude-code when the user requests Claude Code or a Claude model. Ignored with resume, which preserves the original runtime." })),
-				prompt: Type.String({ description: "The task for the agent to perform." }),
+				prompt: Type.String({ description: "A short brief: the goal, why, what done looks like, hard limits and where to look. Leave out steps, and any design you have not verified." }),
 				description: Type.String({ description: "A short (3-5 word) description of the task (shown in UI)." }),
 				name: Type.Optional(Type.String({ description: "Optional memorable name, letters, digits, underscores, and hyphens." })),
 				subagent_type: Type.String({ description: "Agent type. A matching .pi/agents or user agent file supplies its prompt and tool list." }),
@@ -261,7 +264,12 @@ export function createHerdrSubagents(overrides: HerdrSubagentOptions = {}): Exte
 					const model = ctx.model && `${ctx.model.provider}/${ctx.model.id}`;
 					child = await createChildSession(current.store, paneId, {
 						...identity, model,
-						attached: (agent) => { void deps.client.showLabel(paneId, paneLabel(agent.id, agent.selectedModel ?? agent.model, agent.thinking)).catch(() => undefined); },
+						attached: (agent) => {
+							const limit = childContextLimit(agent.type);
+							unlimitContext?.();
+							unlimitContext = limit ? limitContext(ctx, limit) : undefined;
+							void deps.client.showLabel(paneId, paneLabel(agent.id, agent.selectedModel ?? agent.model, agent.thinking)).catch(() => undefined);
+						},
 					}, messenger);
 					if (child && !answering) { answering = true; registerNeedsAnswer(); }
 				};
@@ -391,6 +399,8 @@ export function createHerdrSubagents(overrides: HerdrSubagentOptions = {}): Exte
 			if (timer) clearInterval(timer);
 			timer = undefined;
 			await tick;
+			unlimitContext?.();
+			unlimitContext = undefined;
 			if (hc && paneId) {
 				await publish(undefined);
 				await deps.client.publishActivePanes?.(paneId, undefined).catch(() => undefined);

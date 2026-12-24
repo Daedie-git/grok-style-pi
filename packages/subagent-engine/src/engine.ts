@@ -10,6 +10,7 @@ import { Control, type Conversation } from "./control.ts";
 import { delegationLimits, type DelegationLimits } from "./delegation-limits.ts";
 import { compileToolSurface, type ToolLite } from "./context/capabilities.ts";
 import { resolveEffort, resolveModel, roleDefaultEffort, type ModelLite } from "./context/model.ts";
+import { childContextLimit } from "herdr-runner/child-policy.ts";
 import { childSystemPrompt, contextFilePolicy, taskMessage } from "./context/prompt.ts";
 import { allowedListing, allowedModel, bare, DEFAULT_CLAUDE_MODELS, isClaude, notAllowed } from "./context/claude-models.ts";
 import { claudeMemoryGuard } from "./claude-memory/recall.ts";
@@ -1284,10 +1285,10 @@ export class Engine {
 		});
 		return {
 			agentId: meta.agentId, cwd: meta.cwd, agentDir: this.deps.agentDir, sessionFile: meta.sessionFile, model, thinkingLevel: thinking,
-			projectTrusted: this.projectTrusted, depth: meta.spawnDepth,
+			projectTrusted: this.projectTrusted, depth: meta.spawnDepth, contextLimit: childContextLimit(definition.agentType),
 			systemPrompt: forkPrompt !== undefined
 				? { mode: "exact", text: forkPrompt }
-				: { mode: "preamble", text: childSystemPrompt({ definition, cwd: meta.cwd, isBackground: background, isWorkflow: Boolean(meta.workflow) }) },
+				: { mode: "preamble", text: childSystemPrompt({ definition, cwd: meta.cwd, isWorkflow: Boolean(meta.workflow) }) },
 			builtIn: definition.builtIn,
 			noContextFiles: policy === "none",
 			installers,

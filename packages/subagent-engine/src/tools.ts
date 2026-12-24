@@ -53,7 +53,7 @@ export function registerEngineTools(pi: ExtensionAPI, engine: Engine | (() => En
 		description: agentToolDescription(policy.autonomy) + (options.panes && options.paneGuidance ? `\n\n${options.paneGuidance}` : ""),
 		parameters: Type.Object({
 			description: Type.String({ description: "A short (3-5 word) description of the task." }),
-			prompt: Type.String({ description: "A fresh agent has no parent conversation. Give a narrow objective, relevant paths and facts, what you already ruled out, constraints and the expected report." }),
+			prompt: Type.String({ description: "A short brief; a fresh agent has no parent conversation. Give the goal, why, what done looks like, hard limits and where to look, including what you ruled out. Leave out steps, and any design you have not verified." }),
 			subagent_type: Type.Optional(Type.String({ description: "A currently listed type. Omit only if general-purpose is offered and intended." })),
 			model: Type.Optional(Type.String({ description: `Optional model override, such as sonnet or provider/model-id. An unavailable model refuses the launch, except that inside Herdr a Claude model Pi cannot run launches Claude Code. ${caller.agentId
 				// Children can outlive a /reload that changes the allowlist, so only the root, re-registered by it, names ids.

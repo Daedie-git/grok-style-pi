@@ -46,6 +46,8 @@ Built-in types:
 - **`researcher`** answers questions from high-trust primary sources and is read-only. It inherits an available `web_search` tool even in the background; the engine does not bundle a web lookup provider. Research findings include source URLs or absolute paths and verification limits.
 - **`fork`** inherits the conversation, system prompt, model and tools. Disable it with `PI_SUBAGENT_FORK=0`.
 
+Every agent whose type name does not contain the word review, reviewer or reviewing summarises its conversation at about 100,000 tokens, in-process and in a pane. Reviewers keep your own compaction setting, and so does a fork, which was started for the conversation it inherits.
+
 To add your own, write markdown files with frontmatter: `name`, `description`, `tools`, `disallowedTools`, `model`, `effort`, `skills`, `maxTurns`, `background`, `keep`, `isolation`, `hooks`, `mcpServers`, `omitClaudeMd`, and `isolated` (or Herdr's legacy `extensions: false`), which limits the agent to built-in tools; `max_turns` is accepted for `maxTurns`. Definitions are found in these places, lowest priority first:
 
 1. Built-in

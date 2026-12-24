@@ -367,7 +367,8 @@ export class SidecarCli {
 			const checks = new Checks(this.dir, slot.name);
 			const validation = !options.review && CHECKED.has(kind) && checks.active()
 				? { checks, seconds: acceptTimeoutSeconds(this.env, (message) => this.io.stderr(message)) } : undefined;
-			const prompt = kind === "ask" && role === "implementer" ? `${text}\n\n${checks.contract(validation?.seconds)}` : text;
+			const backend = record?.agent ?? REVIEW_AGENTS[role] ?? globals.agent ?? "pi";
+			const prompt = kind === "ask" && role === "implementer" ? `${text}\n\n${checks.contract(validation?.seconds, backend)}` : text;
 			const local = await this.parent.local();
 			await this.publishOwner();
 			await this.adoptTranscript(local).catch(() => undefined);
@@ -398,13 +399,12 @@ export class SidecarCli {
 				reviewStarted = Date.now();
 				ref = await runner.resume(routed.id, prompt, undefined, true, caller);
 			} else {
-				const agent = REVIEW_AGENTS[role] ?? globals.agent ?? "pi";
-				if (globals.agent && globals.agent !== agent) throw new UsageError(`--role ${role} runs ${agent}; --role ${role === "reviewer" ? "adversarial-reviewer" : "reviewer"} runs ${globals.agent}`);
+				if (globals.agent && globals.agent !== backend) throw new UsageError(`--role ${role} runs ${backend}; --role ${role === "reviewer" ? "adversarial-reviewer" : "reviewer"} runs ${globals.agent}`);
 				const machine = globals.machine;
 				runner = machine ? await this.parent.machine(machine) : local;
 				if (machine) this.parent.remember(machine);
-				ref = await runner.spawn({ ...await this.spawnRequest(runner, role, agent, prompt, globals, options.keep), inbox: slot.inbox });
-				record = { agentId: qualifiedAgentId(ref.agentId, runner.machine), role, agent, ...(machine ? { machine } : {}), ...(this.profile ? { profile: this.profile.hash } : {}) };
+				ref = await runner.spawn({ ...await this.spawnRequest(runner, role, backend, prompt, globals, options.keep), inbox: slot.inbox });
+				record = { agentId: qualifiedAgentId(ref.agentId, runner.machine), role, agent: backend, ...(machine ? { machine } : {}), ...(this.profile ? { profile: this.profile.hash } : {}) };
 			}
 			const id = requestId(kind, slot.name);
 			slot.write({ ...record, inflight: hash, ...(kind === "diff" ? { review: options.review } : {}) });

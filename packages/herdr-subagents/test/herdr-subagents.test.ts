@@ -1322,7 +1322,7 @@ test("slow Herdr maintenance does not block child cancellation polling", { timeo
 		sendUserMessage(text: string) { sent.push(text); }, sendMessage() {}, appendEntry() {},
 	} as unknown as ExtensionAPI;
 	await createHerdrSubagents({ root: f.root, client: f.client, env: { HERDR_ENV: "1", HERDR_PANE_ID: record.paneId }, agentDir: f.root })(pi);
-	const ctx = { isIdle: () => true, abort() { aborts++; }, ui: { notify() {} }, sessionManager: { getEntries: () => [], getBranch: () => [], getSessionFile: () => record.sessionFile, getSessionId: () => sessionId } };
+	const ctx = { isProjectTrusted: () => true, isIdle: () => true, abort() { aborts++; }, ui: { notify() {} }, sessionManager: { getEntries: () => [], getBranch: () => [], getSessionFile: () => record.sessionFile, getSessionId: () => sessionId } };
 	await handlers.get("session_start")!({}, ctx);
 	try {
 		await eventually(async () => sent.length === 1);

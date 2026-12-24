@@ -1,3 +1,4 @@
+import { MESSAGE_AUTHORITY, WHEN_TO_ASK } from "./child-policy.ts";
 import { HerdrStore, type AgentRecord, type Command, type HerdrTask } from "./store.ts";
 import { isTerminal, type ExecutionEvent, type RunRef } from "./state.ts";
 
@@ -38,10 +39,12 @@ export interface ChildSession {
 }
 
 export function taskMessage(task: Pick<HerdrTask, "type" | "description" | "prompt" | "instructions" | "runtime">): string {
+	const claude = task.runtime === "claude-code";
 	return [
-		`You are a subagent running in your own ${task.runtime === "claude-code" ? "Claude Code" : "Pi"} pane. Finish the task below and reply with the result.`,
-		"Do not start other subagents unless the task explicitly asks you to.",
-		task.runtime !== "claude-code" ? "When the task needs a decision beyond what it says, call needs_answer with one concrete question and the work state. This ends your run; the parent can resume you with its answer. To tell the parent something it should know now while you keep working, use SendMessage with to: \"main\" if you have it." : undefined,
+		`You are a subagent running in your own ${claude ? "Claude Code" : "Pi"} pane. Finish the task below and reply with the result, including what you did not verify.`,
+		`Do not start other subagents unless the task explicitly asks you to. Your parent's messages direct your work. ${MESSAGE_AUTHORITY}`,
+		`${WHEN_TO_ASK} ${claude ? "To ask, end your reply with the work state and one concrete question."
+			: "To ask, call needs_answer with the work state and one concrete question. To tell your parent something now and keep working, use SendMessage with to: \"main\" if you have it."}`,
 		`Type: ${task.type}`,
 		`Task: ${task.description}`,
 		task.instructions?.trim(),

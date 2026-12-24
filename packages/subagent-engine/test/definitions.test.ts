@@ -146,7 +146,6 @@ test("built-ins expose immutable-by-call contracts and gated fork", () => {
 	}
 	assert.match(definitions[1].prompt, /quick.*medium.*very thorough/);
 	assert.match(definitions[2].prompt, /3–5 critical file paths/);
-	assert.match(definitions[1].prompt, /call needs_answer instead of deciding/);
 	assert.match(definitions[3].prompt, /high-trust primary sources/);
 	assert.match(definitions[3].prompt, /cite each claim's source with its URL or absolute path/);
 	assert.match(definitions[4].description, /on your own model/);

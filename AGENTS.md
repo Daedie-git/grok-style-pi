@@ -4,7 +4,7 @@ Pi extension that restyles the TUI. The package entry is `extensions/index.ts`; 
 
 ## Constraints
 
-Stay on documented Pi extension APIs: `setFooter`, `setEditorComponent` wrapping `CustomEditor`, and same-name `registerTool` overrides with `renderShell: "self"`. Built-in tools keep Pi's `create*ToolDefinition` factories so prompt guidance and execution stay upstream. `test/no-patch.test.ts` rejects prototype patches, Pi's assistant message component, and references into the installed Pi package. Read that test for the exact tokens.
+Stay on documented Pi extension APIs: `setFooter`, `setEditorComponent` wrapping `CustomEditor`, and same-name `registerTool` overrides with `renderShell: "self"`. Built-in tools keep Pi's `create*ToolDefinition` factories so prompt guidance and execution stay upstream. `test/no-patch.test.ts` rejects prototype patches, Pi's assistant message component, and references into the installed Pi package. Read that test for the exact tokens. One file is exempt: `packages/herdr-subagents/src/herdr/context-limit.ts` patches Pi's settings to summarise a pane child early, because Pi has no such setting for one session. `npm run test:current-pi` fails when a new Pi breaks it.
 
 `createGrokStyleExtension` takes injected factories. Wire real Pi objects only in an entrypoint. Load exactly one of `extensions/index.ts` or `integrations/subagents.ts`.
 

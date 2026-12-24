@@ -52,7 +52,7 @@
     "setup:file-links": "node scripts/install-file-links.mjs",
     "test:bat": "GROK_BAT_INTEGRATION=1 node --test test/highlight-bat.test.ts",
     "typecheck:subagents": "tsc -p tsconfig.subagents.json",
-    "test:current-pi": "node scripts/test-current-pi.ts",
+    "test:current-pi": "node scripts/test-current-pi.ts && node --import ./scripts/use-current-pi.ts --test packages/herdr-subagents/test/herdr-context-limit.test.ts test/pane-nested-reviewer.test.ts",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.subagents.json && npm run typecheck --workspace grok-style-pi-agent-issues && npm run typecheck --workspace herdr-runner && npm run typecheck --workspace herdr-subagents && npm run typecheck --workspace subagent-engine && tsc -p packages/claude-sidecar/tsconfig.json",
     "test:engine": "npm test --workspace subagent-engine",
     "test:runner": "npm test --workspace herdr-runner"

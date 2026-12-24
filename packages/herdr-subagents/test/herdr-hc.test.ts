@@ -472,7 +472,7 @@ test("an app child attaches once its runner records the terminal, and publishes 
 			const sessionFile = terminal.argv[terminal.argv.indexOf("--session") + 1];
 			const sessionId = JSON.parse(readFileSync(sessionFile, "utf8").split("\n")[0]).id;
 			const ctx = {
-				cwd: root, isIdle: () => true, abort() {}, ui: { notify() {} },
+				cwd: root, isProjectTrusted: () => true, isIdle: () => true, abort() {}, ui: { notify() {} },
 				sessionManager: { getEntries: () => [], getBranch: () => [], getSessionFile: () => sessionFile, getSessionId: () => sessionId },
 			} as unknown as ExtensionContext;
 			started = handlers.get("session_start")!({}, ctx);
@@ -696,7 +696,7 @@ async function identifying(t: test.TestContext, failures: number, options: { loc
 		appendEntry() {}, sendMessage() {}, sendUserMessage() { counts.prompts++; }, setActiveTools() {}, getActiveTools: () => [],
 	} as unknown as ExtensionAPI;
 	await createHerdrSubagents({ root, agentDir: root, env: { HC_TERMINAL_ID: "t2" }, client, listMachines: async () => [] })(pi);
-	const ctx = { isIdle: () => true, abort() {}, ui: { notify(text: string) { notices.push(text); } },
+	const ctx = { isProjectTrusted: () => true, isIdle: () => true, abort() {}, ui: { notify(text: string) { notices.push(text); } },
 		sessionManager: { getEntries: () => [], getBranch: () => [], getSessionFile: () => record.sessionFile, getSessionId: () => sessionId } } as unknown as ExtensionContext;
 	let shut = false;
 	const shutdown = async () => { if (!shut) { shut = true; await handlers.get("session_shutdown")!({ reason: "quit" }); } };

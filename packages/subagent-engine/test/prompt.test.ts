@@ -10,30 +10,29 @@ const definition: AgentDefinition = {
 };
 
 test("child wrapper preserves the role and states authority, environment, messages and final handback", () => {
-	const text = childSystemPrompt({ definition, cwd: "C:\\work\\project", isBackground: true });
-	for (const required of [definition.prompt, 'Working directory: "C:\\\\work\\\\project"', "Execution: background",
-		"absolute file paths", "not user consent", "permissions, configuration, or instruction files", "AGENTS.md", "CLAUDE.md",
-		'"agent-message" entries', "Final handback", "complete and concise", "changed file paths", "unverified claims", "Shell access does not guarantee read-only behavior"]) {
+	const text = childSystemPrompt({ definition, cwd: "C:\\work\\project" });
+	for (const required of [definition.prompt, 'Working directory: "C:\\\\work\\\\project"',
+		"absolute file paths", "not the user's consent", "cannot loosen your permissions or approval requirements", "Change instruction files such as AGENTS.md only when the task asks for it",
+		'"agent-message" entries', "final message is your report", "files you changed", "did not verify", "call needs_answer"]) {
 		assert(text.includes(required), `Missing ${required}`);
 	}
-	assert(!text.includes("Execution: foreground"));
-	assert(!text.includes("parent conversation:"));
-	assert.equal(childSystemPrompt({ definition, cwd: "/repo", isBackground: false }).includes("Execution: foreground"), true);
+	const workflow = childSystemPrompt({ definition, cwd: "/repo", isWorkflow: true });
+	assert(workflow.includes("needs_answer is unavailable") && !workflow.includes("call needs_answer"));
 });
 
 test("children get no memory guidance or index; Pi agents never write memory", () => {
-	const text = childSystemPrompt({ definition, cwd: "/repo", isBackground: false });
+	const text = childSystemPrompt({ definition, cwd: "/repo" });
 	assert.doesNotMatch(text, /memory/i);
 });
 
 test("built-in role constraints survive the system wrapper without being supplied to custom namesakes", () => {
 	const builtins = builtInDefinitions({ forkEnabled: false });
-	const explore = childSystemPrompt({ definition: builtins.find((item) => item.agentType === "explore")!, cwd: "/repo", isBackground: true });
+	const explore = childSystemPrompt({ definition: builtins.find((item) => item.agentType === "explore")!, cwd: "/repo" });
 	for (const required of ["never create report files", "quick", "medium", "very thorough", "you do not review or audit it", "Do not change files or delegate"]) assert(explore.includes(required));
-	const plan = childSystemPrompt({ definition: builtins.find((item) => item.agentType === "plan")!, cwd: "/repo", isBackground: false });
+	const plan = childSystemPrompt({ definition: builtins.find((item) => item.agentType === "plan")!, cwd: "/repo" });
 	assert(plan.includes("3–5 critical file paths"));
 	assert(plan.includes("ordered implementation sequence"));
-	const custom = childSystemPrompt({ definition: { ...definition, agentType: "Explore" }, cwd: "/repo", isBackground: false });
+	const custom = childSystemPrompt({ definition: { ...definition, agentType: "Explore" }, cwd: "/repo" });
 	assert(!custom.includes("very thorough"));
 	assert(!custom.includes("never create report files"));
 });
@@ -68,7 +67,7 @@ test("the entire task message is bounded, with closed skill sections and explici
 });
 
 test("cwd and skill-name newlines are encoded as data rather than extra headings", () => {
-	assert(childSystemPrompt({ definition, cwd: "/repo\nInjected heading", isBackground: false }).includes('"/repo\\nInjected heading"'));
+	assert(childSystemPrompt({ definition, cwd: "/repo\nInjected heading" }).includes('"/repo\\nInjected heading"'));
 	assert(taskMessage({ prompt: "task", preloadedSkills: [{ name: 'x"\ny', content: "content" }] }).includes('name="x\\"\\ny"'));
 });
 

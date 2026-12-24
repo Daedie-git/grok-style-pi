@@ -33,6 +33,8 @@ export interface SessionSpec {
 	/** Computes the active tool names from what the child session can see. */
 	selectTools: (tools: ToolInfo[]) => string[];
 	depth: number;
+	/** Tokens at which the child summarises its conversation. Omitted: the user's own setting. */
+	contextLimit?: number;
 }
 
 export interface RunSpec {
@@ -80,6 +82,8 @@ interface RunState {
 	promptIncluded?: boolean;
 	/** Set once this run's prompt message carries its provenance tag. */
 	inputTagged?: boolean;
+	/** The run's assistant messages. The session's own list loses them when it summarises. */
+	replies: unknown[];
 }
 
 export class InProcessBackend {
@@ -129,7 +133,7 @@ export class InProcessBackend {
 		const state: RunState = {
 			runId: run.runId, listeners: new Set(), tracker: new UsageTracker(), turns: 0, maxTurns: run.maxTurns,
 			maxTurnsReached: false, toolsInFlight: 0, lastProgress: this.now(), pendingEnvelopes: new Map(), dispatched: false,
-			prompt: run.prompt,
+			prompt: run.prompt, replies: [],
 		};
 		const emit = (event: BackendEvent) => { for (const listener of state.listeners) listener(event); };
 		let resolveStarted!: () => void;
@@ -160,7 +164,6 @@ export class InProcessBackend {
 				return outcome;
 			}
 			const watchdog = this.armWatchdog(child, state, run.stallTimeoutMs);
-			const firstIndex = child.session.messages.length;
 			resolveStarted();
 			emit({ type: "started" });
 			let thrown: unknown;
@@ -172,11 +175,10 @@ export class InProcessBackend {
 				watchdog.cancel();
 				child.current = undefined;
 			}
-			const messages = child.session.messages.slice(firstIndex);
-			const lastAssistant = [...messages].reverse().find((message) => message.role === "assistant") as { stopReason?: string; errorMessage?: string } | undefined;
+			const lastAssistant = state.replies.at(-1) as { stopReason?: string; errorMessage?: string } | undefined;
 			const errorMessage = thrown ? String((thrown as Error).message ?? thrown) : lastAssistant?.stopReason === "error" ? lastAssistant.errorMessage ?? "Model request failed." : undefined;
 			const outcome = extractOutcome({
-				messages, maxTurnsReached: state.maxTurnsReached, background: run.background,
+				messages: state.replies, maxTurnsReached: state.maxTurnsReached, background: run.background,
 				aborted: state.killedBy ? { killedBy: state.killedBy } : undefined,
 				// Only an API error message can be a retryable cutoff; thrown setup errors never are (pre-push review #5).
 				error: errorMessage && !state.killedBy ? { message: errorMessage, retryable: !thrown && retryableApiError(errorMessage) } : undefined,
@@ -243,6 +245,11 @@ export class InProcessBackend {
 			extensionFactories: installers,
 		});
 		await runInChildScope({ agentId: spec.agentId, depth: spec.depth }, () => loader.reload());
+		// After the loader, which rereads the settings files and drops overrides.
+		if (spec.contextLimit) {
+			const reserveTokens = Math.max(settingsManager.getCompactionReserveTokens(spec.model), spec.model.contextWindow - spec.contextLimit);
+			settingsManager.applyOverrides({ compaction: { reserveTokens, modelOverrides: { [`${spec.model.provider}/${spec.model.id}`]: { reserveTokens } } } });
+		}
 		const { session } = await runInChildScope({ agentId: spec.agentId, depth: spec.depth }, () => createAgentSession({
 			cwd: spec.cwd, agentDir: spec.agentDir, modelRuntime: this.deps.modelRuntime, model: spec.model, thinkingLevel: spec.thinkingLevel,
 			settingsManager, resourceLoader: loader, sessionManager: SessionManager.open(spec.sessionFile, undefined, spec.cwd),
@@ -330,6 +337,7 @@ export class InProcessBackend {
 			case "message_end": {
 				const message = event.message;
 				if (message?.role === "assistant") {
+					state.replies.push(message);
 					state.tracker.onAssistantMessage(message as never);
 					if ((message as { usage?: unknown }).usage) emit({ type: "usage", usage: state.tracker.snapshot() });
 				}
@@ -355,6 +363,8 @@ export class InProcessBackend {
 				emit({ type: "tool", phase: "end", toolCallId: event.toolCallId!, toolName: event.toolName!, isError: event.isError });
 				break;
 			default:
+				// The failed attempt that Pi now repeats is not part of the result.
+				if (event.type === "auto_retry_start" || (event.type === "compaction_end" && event.willRetry)) state.replies.pop();
 				emit({ type: "progress", at: state.lastProgress, kind: event.type });
 		}
 	}
@@ -395,6 +405,7 @@ interface SessionEvent {
 	toolCallId?: string;
 	toolName?: string;
 	isError?: boolean;
+	willRetry?: boolean;
 }
 
 export function formatEnvelope(envelope: Envelope): string {

@@ -1,4 +1,4 @@
-// Role instructions for sidecars: the shared protocol, how this backend asks a question, then the role file.
+// Role instructions for sidecars: the shared protocol, then the role file. The runner's task message says when and how to ask.
 import { readFileSync } from "node:fs";
 import type { Backend, Role } from "./state.ts";
 
@@ -6,28 +6,23 @@ const SIDECAR_HOME = new URL("../sidecar/", import.meta.url);
 
 const PROTOCOL = `# Sidecar protocol
 
-You are a persistent sidecar for a Claude Code agent working for the same user. You keep context across requests.
+You are a persistent sidecar of a Claude Code agent that works for the same user. Your final reply to each request is the report, in Markdown.
 
-- Each request arrives as a user message. Do the work within your turn; your final reply is the report. Write it as complete Markdown.
-- Messages starting with \`[note]\` share context on ongoing work. Absorb them and reply \`noted\`.
-- Messages starting with \`# Answer from Claude\` answer a question you asked; continue the original task to completion.
-- Steering messages arrive while you work. Apply them to the current task; your report for it reflects the change.
-- The human may also talk to you directly in this pane. Answer them normally.
-- Read the repository's applicable instructions before working. Never discard unrelated changes. Keep scratch output under a project \`captures/\` directory and set \`TMPDIR\` there.`;
+- \`[note]\` messages only share context: reply \`noted\`.
+- A message that arrives while you work changes the current task. The user may write to you here too.
+- Follow the repository's own instructions. Leave changes you did not make. Put scratch files under the project's \`captures/\` and point \`TMPDIR\` there.`;
 
-const ASK = {
-	pi: "To tell Claude something before you finish, call SendMessage with to: \"main\", if you have it; nothing else but the report reaches Claude. If only Claude or the user can resolve a blocker, call needs_answer with the work state and ONE concrete question instead of finishing.",
-	claude: "Only your final reply reaches Claude. If only Claude or the user can resolve a blocker, end your reply with a final line `NEEDS_ANSWER: <one concrete question>` after the work state.",
-};
+/** The launcher recognises a Claude Code sidecar's question by this line; a pi sidecar has needs_answer. */
+export const CLAUDE_QUESTION = "When you need to ask, make the last line `NEEDS_ANSWER: <one concrete question>`; otherwise leave it out.";
 
 export function roleInstructions(role: Role, backend: Backend): string {
 	const file = readFileSync(new URL(`${role === "adversarial-reviewer" ? "reviewer" : role}.md`, SIDECAR_HOME), "utf8");
-	return [PROTOCOL, ASK[backend], file.trim()].join("\n\n");
+	return [PROTOCOL, ...(backend === "claude" ? [CLAUDE_QUESTION] : []), file.trim()].join("\n\n");
 }
 
 /** A Fleet profile's prompt replaces the role guidance and is always last. */
 export function profileInstructions(prompt: string): string {
-	return [PROTOCOL, ASK.pi, prompt].join("\n\n");
+	return [PROTOCOL, prompt].join("\n\n");
 }
 
 export function answerPrompt(text: string): string {

@@ -636,7 +636,7 @@ test("paneDefault runs a general-purpose Agent in a pane with the resolved model
 	assert.equal(fake.spawns[0].model, proxy.meta.model?.effective);
 	assert.equal(fake.spawns[0].thinking, proxy.meta.effort?.effective);
 	assert.equal(fake.spawns[0].subagentType, "general-purpose");
-	assert.match(fake.spawns[0].resolved?.instructions ?? "", /Complete the assigned scope yourself/);
+	assert.match(fake.spawns[0].resolved?.instructions ?? "", /Do what the assignment asks/);
 	assert.equal(fake.spawns[0].resolved?.allowedTools, undefined, "an unrestricted definition keeps every pane tool");
 });
 

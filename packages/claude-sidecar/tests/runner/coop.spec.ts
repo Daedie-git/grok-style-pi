@@ -86,12 +86,18 @@ test("coop-review and its follow-ups pass explicit options to the reviewers", as
 	};
 	const first = await run("--thinking", "medium", "coop-review");
 	assert.deepEqual(first.options, [["--thinking", "medium"], ["--thinking", "medium"]], first.stderr);
-	assert.deepEqual((await run("coop-review")).options, [[], []]);
+	const current = await run("coop-review");
+	assert.deepEqual(current.options, [[], []]);
+	assert.match((await run("--slot", "98", "diff")).stderr, /newer paired review/);
 	for (const [slot, agent, role] of [["98", "pi", "adversarial-reviewer"], ["99", "claude", "reviewer"]] as const) {
-		new SlotState(f.env.SIDECAR_STATE_DIR, `sc-w1-p1-${slot}`).write({ agentId: `a${slot}`, agent, role, review: first.review });
+		new SlotState(f.env.SIDECAR_STATE_DIR, `sc-w1-p1-${slot}`).write({ agentId: `a${slot}`, agent, role, review: current.review });
 	}
-	// `diff` on one slot of the pair reviews with both; its model belongs to the named slot.
-	assert.deepEqual((await run("--slot", "99", "--thinking", "low", "--model", "opus", "diff")).options, [["--thinking", "low"], ["--thinking", "low", "--model", "opus"]]);
+	assert.match((await run("--slot", "99", "--model", "opus", "diff")).stderr, /Pi slot/);
+	for (const slot of ["98", "99"]) {
+		const incomplete = await run("--slot", slot, "diff");
+		assert.deepEqual(incomplete.options, []);
+		assert.match(incomplete.stderr, /missing reviewer or verdict/);
+	}
 	const mismatch = await run("--slot", "99", "--agent", "pi", "diff");
 	assert.deepEqual(mismatch.options, []);
 	assert.match(mismatch.stderr, /slot 99 already runs claude/);

@@ -20,7 +20,7 @@ import { answerPrompt, claudeQuestion, notePrompt, profileInstructions, roleInst
 import { loadProfile, profileSkills, profileTools, type Profile } from "./profile.ts";
 import { gateCheck } from "../herdr-runner/src/publish-gate.ts";
 import { Rejections, rejectionPrompt } from "./rejections.ts";
-import { captureDiff, diffPrompt, freshnessBaseline, planPrompt, unreviewedSince } from "./review.ts";
+import { captureDiff, diffPrompt, freshnessBaseline, planPrompt, settlement, unreviewedSince } from "./review.ts";
 import { readReview, recordOutcome, reviewOutcomes, reviewRepo } from "../herdr-runner/src/review-record.ts";
 import { parseSessionStart, recordTranscript, recordedTranscript } from "./session.ts";
 import { REVIEW_AGENTS, SlotState, acquireLock, ownerName, requestId, slotName, stateDir, type Backend, type Role, type SlotRecord } from "./state.ts";
@@ -362,6 +362,10 @@ export class SidecarCli {
 			this.assertProfile(record, globals);
 			const role = record?.role ?? globals.role ?? "adversarial-reviewer";
 			if (options.review && !REVIEW_AGENTS[role]) throw new UsageError(`slot ${globals.slot} is not a reviewer; use another slot`);
+			if (kind === "diff" && options.review) {
+				const captured = readReview(options.review);
+				if (captured.fix && captured.parent !== record?.review) throw new UsageError("the slot's review changed while launching the fix check; retry");
+			}
 			if (kind === "reject" && options.review && options.review !== record?.review) throw new UsageError("the slot's review changed while launching the rejection; check its latest report");
 			options.prepare?.(record ? record.machine : globals.machine);
 			const checks = new Checks(this.dir, slot.name);
@@ -675,12 +679,10 @@ export class SidecarCli {
 		if (slots.pi === slots.claude) throw new UsageError("--pi-slot and --claude-slot must differ");
 		if (globals.machine || globals.remoteCwd) throw new UsageError("coop-review runs on this machine; diff reviews need the local checkout");
 		if (globals.model !== undefined) throw new UsageError("coop-review runs one pi and one Claude model, so --model is ambiguous; set SIDECAR_MODEL for pi or SIDECAR_CLAUDE_MODEL for Claude");
-		return this.runCoop(slots, words[0] || "HEAD", words[1] ?? "", { thinking: globals.thinking });
+		return this.runCoop(slots, words[0] || "HEAD", words[1] ?? "", globals.thinking);
 	}
 
-	/** `thinking` goes to both reviewers, `model` only to the slot it names. */
-	private async runCoop(slots: { pi: string; claude: string }, base: string, context: string, options: { parent?: string; thinking?: string; model?: { slot: string; id: string } }): Promise<number> {
-		const { parent, thinking, model } = options;
+	private async runCoop(slots: { pi: string; claude: string }, base: string, context: string, thinking?: string): Promise<number> {
 		const releases: Array<() => void> = [];
 		const now = new AbortController();
 		now.abort();
@@ -694,12 +696,12 @@ export class SidecarCli {
 			}
 			const names = [slots.pi, slots.claude].map((number) => slotName(this.owner, number));
 			const prior = names.map((name) => new SlotState(this.dir, name).read()?.review);
-			const review = captureDiff({ cwd: this.cwd, base, slots: names, dir: this.dir, parent: parent ?? (prior[0] === prior[1] ? prior[0] : undefined), warn: (text) => this.io.stderr(text) });
+			const review = captureDiff({ cwd: this.cwd, base, slots: names, dir: this.dir, parent: prior[0] === prior[1] ? prior[0] : undefined, warn: (text) => this.io.stderr(text) });
 			const report = join(this.dir, "reports", `${requestId("coop", this.owner)}.md`);
 			return await coopReview({
 				launch: (args, stdin, onStderr) => this.launchSelf(args, stdin, onStderr, review),
 				base, context, piSlot: slots.pi, claudeSlot: slots.claude, reportPath: report,
-				extra: (slot) => [...(thinking ? ["--thinking", thinking] : []), ...(model?.slot === slot ? ["--model", model.id] : [])],
+				extra: () => thinking ? ["--thinking", thinking] : [],
 				save: (text) => writeFileSync(report, text.endsWith("\n") ? text : text + "\n"),
 				readReport: (path) => readFileSync(path, "utf8"),
 				stdout: (text) => this.io.stdout(text), stderr: (text) => this.io.stderr(text),
@@ -745,19 +747,28 @@ export class SidecarCli {
 		let review = this.env.SIDECAR_COOP_RECORD;
 		if (!review) {
 			const prior = parent && readReview(parent);
-			if (prior && prior.slots.length === 2 && prior.worktree === toplevel(this.cwd)) {
-				const number = (name: string) => name === this.owner ? "1" : name.slice(this.owner.length + 1);
-				// The reviewers run as their own launchers; options for the named slot are checked here or passed on to it.
+			if (prior && prior.slots.length === 2 && prior.slots[1] === slot.name && prior.worktree === toplevel(this.cwd)) {
 				this.assertProfile(record, globals);
 				this.assertBinding(record!, globals);
-				return this.runCoop({ pi: number(prior.slots[0]), claude: number(prior.slots[1]) }, base, rest[1] ?? "",
-					{ parent, thinking: globals.thinking, model: globals.model ? { slot: number(slot.name), id: globals.model } : undefined });
+				if (globals.model) throw new UsageError("fix checks run on the Pi slot; specify its model there");
+				const pi = new SlotState(this.dir, prior.slots[0]);
+				const latest = pi.read()?.review;
+				if (!latest || (latest !== parent && readReview(latest).fix?.pair !== parent)) throw new UsageError("the Pi slot no longer has this paired review");
+				const number = pi.name === this.owner ? "1" : pi.name.slice(this.owner.length + 1);
+				this.io.stderr(`sidecar: checking fixes on Pi slot ${number}\n`);
+				return this.diff(pi, { ...globals, slot: number, agent: "pi", role: "adversarial-reviewer" }, rest);
 			}
 			review = captureDiff({ cwd: this.cwd, base, slots: [slot.name], dir: this.dir, parent, warn: (text) => this.io.stderr(text) });
 		}
 		const captured = readReview(review);
 		if (!captured.slots.includes(slot.name) || captured.worktree !== toplevel(this.cwd)) throw new UsageError("review does not match this slot and working tree");
-		return this.request(slot, globals, "diff", diffPrompt(captured, rest[1], new Rejections(this.dir, slot.name).unsettled()), { review });
+		let prompt = diffPrompt(captured, rest[1], new Rejections(this.dir, slot.name).unsettled());
+		if (captured.fix) {
+			const other = readReview(captured.fix.pair).slots[1];
+			const open = new Rejections(this.dir, other).unsettled();
+			if (open) prompt += `\n\nClaude reviewer's outstanding disputes (separate IDs; explain each disposition without updating your own R numbers):\n${open}`;
+		}
+		return this.request(slot, globals, "diff", prompt, { review });
 	}
 
 	private async reject(slot: SlotState, globals: Globals, rest: string[]): Promise<number> {
@@ -767,7 +778,7 @@ export class SidecarCli {
 		const review = slot.read()?.review;
 		const record = review ? readReview(review) : undefined;
 		const attached = record && review && record.worktree === toplevel(this.cwd) && reviewOutcomes(review, record).has(slot.name) ? review : undefined;
-		const context = attached ? `\n\nReassess your verdict for the exact change in \`${record!.diff}\` (base \`${record!.base}\`, tree \`${record!.tree}\`).` : "";
+		const context = attached ? `\n\nReassess your verdict for the exact change in \`${record!.diff}\` (base \`${record!.base}\`, tree \`${record!.tree}\`).${settlement(record!)}` : "";
 		return this.request(slot, globals, "reject", rejectionPrompt(id, text) + context, { review: attached });
 	}
 

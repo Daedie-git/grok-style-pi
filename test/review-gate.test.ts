@@ -353,7 +353,7 @@ test("a carried verdict needs the same old modes, ignores path order, and yields
 	answer.vote(coop, "p", "ship");
 	answer.git("branch", "old");
 	answer.advance(() => answer.commit("u", "1\n"));
-	answer.vote(answer.capture("p"), "p", "ship");
+	answer.vote(answer.capture("independent"), "independent", "ship");
 	assert.equal(answer.gate(), undefined, "an unfinished review without a blocker stays out of the way");
 	answer.vote(coop, "c", "fix-first");
 	assert.match(answer.gate() ?? "", /c reported fix-first/, "on the approved base");

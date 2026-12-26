@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { changeManifest, git, gitText, toplevel, treeManifest, workingTree, type Manifest } from "../herdr-runner/src/review-git.ts";
-import { createReview, readReview, reviewOutcomes, reviewRepo, reviews, type ReviewRecord } from "../herdr-runner/src/review-record.ts";
+import { createReview, fixContext, readReview, reviewOutcomes, reviewRepo, reviews, type ReviewRecord } from "../herdr-runner/src/review-record.ts";
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 // Bash hashed the path with its newline; the digest names the record, so it stays.
@@ -51,11 +51,22 @@ export function captureDiff({ cwd, base: ref, slots, dir, parent, warn }: DiffOp
 	if (!tree || !manifest) throw new Error("could not capture the working tree; not recorded as covering it");
 
 	const previous = parent && readReview(parent);
-	const followup = previous && previous.worktree === worktree && previous.base === base ? previous : undefined;
+	// A paired worker can fail before it writes its slot binding. Don't turn that slot into a standalone approval.
+	if (slots.length === 1) {
+		const latest = reviews(dir, repo).find(({ record }) => record.worktree === worktree && record.slots.length === 2 && record.slots.includes(slots[0]));
+		if (latest && latest.file !== parent && (!previous || previous.fix?.pair !== latest.file)) {
+			throw new Error("slot has a newer paired review; complete it before checking fixes");
+		}
+	}
+	const paired = previous && previous.worktree === worktree && (previous.fix || previous.slots.length === 2) && slots.length === 1;
+	const context = paired ? fixContext(parent!, repo, worktree, slots[0]) : undefined;
+	const followup = previous && previous.worktree === worktree && (context || previous.base === base) ? previous : undefined;
+	if (context && !git(worktree, ["merge-base", "--is-ancestor", followup!.base, base]).ok) throw new Error("fix check cannot expand coverage to a different target history");
 	const diffTrees = (before: string) => git(worktree, ["-c", "diff.relative=false", "diff", "--patch", "--binary", "--full-index", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--submodule=short", before, tree]);
 	const full = diffTrees(base);
 	if (!full.ok) throw new Error(`could not diff the captured tree: ${full.stderr}`);
 	const delta = followup && diffTrees(followup.tree);
+	if (context && !delta?.ok) throw new Error("cannot capture the exact fix delta from the previous review");
 	mkdirSync(join(dir, "requests"), { recursive: true });
 	const diff = join(dir, "requests", `${randomUUID()}.diff`);
 	writeFileSync(diff, Buffer.concat([
@@ -63,7 +74,7 @@ export function captureDiff({ cwd, base: ref, slots, dir, parent, warn }: DiffOp
 		Buffer.from(`\n# Full diff: ${base}..${tree}\n`), full.stdout,
 		...(delta?.ok ? [Buffer.from(`\n# Follow-up delta: ${followup!.tree}..${tree}\n`), delta.stdout] : []),
 	]));
-	return createReview(dir, { repo, worktree, base, tree, label, diff, manifest: manifest.lines, change: manifest.change, slots, created: Date.now(), parent: followup ? parent : undefined, round: followup ? followup.round + 1 : 0 });
+	return createReview(dir, { repo, worktree, base, tree, label, diff, manifest: manifest.lines, change: manifest.change, slots, created: Date.now(), parent: followup ? parent : undefined, round: followup ? followup.round + 1 : 0, fix: context?.fix });
 }
 
 export function diffPrompt(record: ReviewRecord, context: string | undefined, rejections: string): string {
@@ -71,17 +82,22 @@ export function diffPrompt(record: ReviewRecord, context: string | undefined, re
 	const rejected = rejections
 		? `\n## Findings Claude rejected earlier\nRe-check each against the captured change. Report one that still holds as a finding again. Add a section \`## Rejected findings re-check\` with one line per entry: \`R<n>: withdrawn\` or \`R<n>: stands\`, and the reason.\n${rejections}\n`
 		: "";
+	let scope = "The full diff is the change you are reviewing.";
+	if (record.fix) {
+		const { fix, reports } = fixContext(record.parent!, record.repo, root, record.slots[0]);
+		if (fix.history !== record.fix.history) throw new Error("prior reports changed during capture; retry the fix check");
+		const prior = readReview(record.parent!);
+		scope = `Fix check only: review the Follow-up delta (${prior.tree}..${tree}), affected callers and every open finding from both reviewers. The full diff is context, not a new review. Compare bases ${prior.base}..${sha} to distinguish upstream changes from integration edits. Read these reports in order:\n${reports.join("\n")}\nGive each open finding a disposition and evidence. Carry standing blockers into the verdict.${settlement(record)}`;
+	}
 	return `# Adversarial implementation review
 
 Find bugs in the change in \`${diff}\` (repository: \`${root}\`, base \`${label}\`, commit \`${sha}\`, target tree \`${tree}\`).
 
-The full diff is the change you are reviewing. Inspect captured file contents with \`git show ${tree}:<path>\` rather than trusting a mutable working tree. Inspect binary changes and submodule pointer changes explicitly; use the object IDs in the diff and say when you could not verify them.
-
-For a follow-up, re-check the fix delta if shown and issue a fresh verdict for the full captured change. If no fix delta is available, review the full diff.
+${scope} Inspect captured file contents with \`git show ${tree}:<path>\` rather than trusting a mutable working tree. Inspect binary changes and submodule pointer changes explicitly; use the object IDs in the diff and say when you could not verify them.
 
 Start the report with exactly one of \`Verdict: ship\`, \`Verdict: fix-first\`, or \`Verdict: rethink\`, then keep the usual human-readable verdict heading.
 
-Read the diff, then read the surrounding code it touches and its callers. Hunt for real defects: logic errors, broken invariants, lifecycle and ownership mistakes, races, missed error paths, edge inputs, stale callers, and behaviour that contradicts the intent below or earlier agreed decisions. When the repository has rules for code (its agent instructions, the documents they route to, a code-review skill), check every changed file against them thoroughly; a broken rule needs no failure scenario, so quote the rule and the line. Give every other finding a concrete failure scenario. Skip formatting the repository's rules do not require.
+Read the assigned changes, surrounding code and affected callers. Hunt for real defects: logic errors, broken invariants, lifecycle and ownership mistakes, races, missed error paths, edge inputs, stale callers, and behaviour that contradicts the intent below or earlier agreed decisions. When the repository has rules for code (its agent instructions, the documents they route to, a code-review skill), check every file in scope against them thoroughly; a broken rule needs no failure scenario, so quote the rule and the line. Give every other finding a concrete failure scenario. Skip formatting the repository's rules do not require.
 
 Give each finding an evidence status: \`reproduced\` (quote the command and its output; run the existing tests or a short script when that is the cheapest proof), \`statically supported\` (cite the code and the reasoning that establishes the defect), or \`inconclusive\` (the concern, the evidence, and the missing check).
 
@@ -90,6 +106,10 @@ ${rejected}
 
 ## Intent and context from Claude
 ${context || "(none)"}`;
+}
+
+export function settlement(record: ReviewRecord): string {
+	return record.fix?.open.length ? ` Only if you have settled ALL listed findings, put this exact line immediately after Verdict: ship, before the heading: \`Settled: ${record.fix.open.join(" ")}\`. F<n> identifies a report; suffixes identify numbered findings or standing rejections. A bare ID covers the entire report.` : "";
 }
 
 /** For repos that did not opt in, keep the old per-pane, per-worktree freshness rule. */
@@ -134,6 +154,15 @@ export function unreviewedSince(cwd: string, baseline: ReviewRecord | string | u
 	const lines = recorded.split("\n");
 	const base = lines[0].replace(/^base=/, "");
 	if (!git(cwd, ["rev-parse", "--verify", "--quiet", `${base}^{commit}`]).ok) throw new Error(`reviewed base ${base} no longer exists`);
+	if (typeof baseline === "object" && baseline.change && baseline.label !== "HEAD") {
+		// Git refs cannot contain spaces; label may append a merge-base annotation.
+		const ref = baseline.label.split(" ")[0];
+		const target = gitText(cwd, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`]);
+		const synced = target && gitText(cwd, ["merge-base", "--all", target, "HEAD"]);
+		if (synced && synced !== base && !synced.includes("\n") && manifest(synced).change === baseline.change) {
+			return { text: "nothing changed since the last diff review", code: 0 };
+		}
+	}
 	const before = new Set(lines.slice(1).filter(Boolean));
 	const now = new Set(manifest(base).lines);
 	const changed = new Set<string>();

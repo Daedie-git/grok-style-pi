@@ -18,6 +18,8 @@ export interface ReviewRecord {
 	slots: string[];
 	created: number;
 	parent?: string;
+	/** A Pi-only fix check, bound to the exact reports it received from the paired review and subsequent checks. */
+	fix?: { pair: string; history: string; open: string[] };
 	round: number;
 }
 
@@ -73,16 +75,79 @@ function entries(dir: string): string[] {
 	catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return []; throw error; }
 }
 
-export function reviewOutcomes(file: string, record: ReviewRecord): Map<string, Outcome> {
+function runs(file: string, record: ReviewRecord): Outcome[] {
 	const dir = file.slice(0, -5);
+	return entries(dir).map((name): Outcome => JSON.parse(readFileSync(join(dir, name), "utf8")))
+		.filter(({ slot }) => record.slots.includes(slot))
+		.sort((a, b) => a.started - b.started || (a.report < b.report ? -1 : a.report > b.report ? 1 : 0));
+}
+
+export function reviewOutcomes(file: string, record: ReviewRecord): Map<string, Outcome> {
 	const outcomes = new Map<string, Outcome>();
-	for (const name of entries(dir)) {
-		const outcome: Outcome = JSON.parse(readFileSync(join(dir, name), "utf8"));
-		if (!record.slots.includes(outcome.slot)) continue;
-		const prior = outcomes.get(outcome.slot);
-		if (!prior || outcome.started > prior.started || (outcome.started === prior.started && outcome.report > prior.report)) outcomes.set(outcome.slot, outcome);
-	}
+	for (const outcome of runs(file, record)) outcomes.set(outcome.slot, outcome);
 	return outcomes;
+}
+
+function standing(text: string): string[] {
+	return [...text.matchAll(/^\s*(?:[-*]\s+)?`?(R\d+): *stands\b/gm)].map((match) => match[1]);
+}
+
+function settled(text: string, open: string[]): boolean {
+	const [verdict, disposition] = text.split(/\r?\n/, 2);
+	return verdict.trimEnd() === "Verdict: ship" && (!open.length || disposition === `Settled: ${open.join(" ")}`)
+		&& !standing(text).length;
+}
+
+/** Include original reports even after a rejection changes a vote. Recompute at publication so a late answer cannot be lost. */
+export function fixContext(parent: string, repo: string, worktree: string, pi: string) {
+	const chain: Array<{ file: string; record: ReviewRecord }> = [];
+	const seen = new Set<string>();
+	const reports: string[] = [], open: string[] = [];
+	const hash = createHash("sha256");
+	let pair = parent;
+	for (;;) {
+		if (seen.has(pair)) throw new Error("cyclic fix review history");
+		seen.add(pair);
+		const record = readReview(pair);
+		if (record.repo !== repo || record.worktree !== worktree || record.slots[0] !== pi || record.slots.length !== (record.fix ? 1 : 2)) throw new Error("fix check needs its original paired review");
+		chain.unshift({ file: pair, record });
+		if (!record.fix) break;
+		if (!record.parent) throw new Error("missing fix review parent");
+		pair = record.parent;
+	}
+	for (const [index, { file, record }] of chain.entries()) {
+		const outcomes = runs(file, record);
+		for (const [i, slot] of record.slots.entries()) {
+			const votes = outcomes.filter((vote) => vote.slot === slot);
+			if (!votes.length || votes.some((vote) => vote.agent !== (i ? "claude" : "pi")) || (!index && (!votes[0].verdict || !votes.at(-1)?.verdict))) {
+				throw new Error(`missing reviewer or verdict for ${slot}; complete the paired review before checking fixes`);
+			}
+		}
+		const checked = record.fix?.history === hash.copy().digest("hex");
+		for (const vote of outcomes) {
+			const text = readFileSync(vote.report, "utf8");
+			if (checked && vote === outcomes.at(-1) && vote.verdict === "ship" && settled(text, record.fix!.open)) open.length = 0;
+			hash.update(JSON.stringify([file, vote, text]));
+			const id = `F${reports.length + 1}`;
+			reports.push(`${id} (${vote.agent}, ${vote.verdict ?? "no verdict"}): ${vote.report}`);
+			// A standing rejection remains open even if the reviewer also wrote ship.
+			const findings = standing(text);
+			if (vote.verdict !== "ship") {
+				findings.push(...[...text.matchAll(/^### (\d+)\.\s/gm)].map((match) => match[1]));
+				if (!findings.length) open.push(id); // Free-form reports need a whole-report disposition.
+			}
+			open.push(...findings.map((finding) => `${id}.${finding}`));
+		}
+	}
+	return { fix: { pair, history: hash.digest("hex"), open: [...new Set(open)] }, reports };
+}
+
+export function checkFix(record: ReviewRecord, vote: Outcome): void {
+	if (!record.parent || record.slots.length !== 1 || vote.agent !== "pi") throw new Error("invalid fix reviewer or parent");
+	const { fix } = fixContext(record.parent, record.repo, record.worktree, vote.slot);
+	if (fix.pair !== record.fix?.pair || fix.history !== record.fix.history) throw new Error("prior review reports changed; check fixes again");
+	const body = readFileSync(vote.report, "utf8");
+	if (!settled(body, fix.open)) throw new Error(`unsettled findings; see ${vote.report}`);
 }
 
 /** Replay uses the original run ID and start time, so it cannot supersede a newer response. */

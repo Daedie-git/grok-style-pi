@@ -1,18 +1,13 @@
 ---
 name: sidecar-review
-description: Second-opinion review by a persistent pi or Claude Code agent in Herdr, and the way to run agents on GPT models (Sol, Astra) such as implementers, since the Agent tool runs only Claude models. Use after your own implementation, before complex plans, at milestones to brief the reviewer, when the user asks for a sidecar review, and when the user asks for agents or implementers on a GPT model. A plain user request to review code is not a sidecar request; do that review yourself. Requires a herdr pane (HERDR_ENV=1) or a Herdr app terminal (HC_TERMINAL_ID).
+description: Second-opinion review by a persistent pi or Claude Code agent in Herdr, and the way to run agents on GPT models (Sol, Astra) such as implementers, since the Agent tool runs only Claude models. Use for implementation reviews, requested plan or sidecar reviews, and agents or implementers on a GPT model. A plain user request to review code is not a sidecar request; do that review yourself. Requires a herdr pane (HERDR_ENV=1) or a Herdr app terminal (HC_TERMINAL_ID).
 ---
 
 # Sidecar review
 
 Persistent pi or Claude Code agents in Herdr panes review or implement work and remember their own history: notes you sent, past reviews, findings you rejected. No agent starts at Claude startup; the first `note`, `plan`, `diff`, or `ask` starts the selected sidecar. You drive it with the `mcp__claude-sidecar__sidecar` tool: `args` holds the words after `sidecar` in the command lines below, one string each, and `cwd` the checkout the request concerns. It can edit files and commit anywhere, including your checkout, when you or the user ask it to change code (`sidecar ask`, naming the checkout or worktree). When you or the user ask, it can also push and comment on, approve or merge GitLab/GitHub merge requests; it does not do so on its own initiative. Reviewers follow the repository's code-review skill when it has one; local pi slots also load the repository's `.claude/skills`.
 
-## Which review to run
-
-- The user asks you to review something: run your own review process (the repository's code-review skill or your own), not a sidecar.
-- The user asks for a sidecar review: run `diff` (or `plan`) on an adversarial-reviewer slot.
-- The user asks for a co-op review: run `coop-review`.
-- You finished an implementation: see Implementation review.
+For who reviews what and when, follow “Reviewing changes” in the shared agent instructions or the repository's `review-workflow` where present.
 
 ## Notification safety
 
@@ -53,7 +48,6 @@ Use `--machine NAME` only when the user asks to run a sidecar on another machine
 
 ```bash
 sidecar --slot 2 --machine laptop ask "Run the integration tests there and report."
-sidecar --slot 2 diff <base> "Intent of the change"
 ```
 
 The sidecar works in the machine's own checkout of the repository, at the same path unless `--remote-cwd DIR` says where. It does not see your uncommitted changes, and the checkout may lack your commits; `diff` and `plan` run on local slots only, so send a remote sidecar what to review in an `ask`. **Anything a remote sidecar edits or commits lands in the machine's checkout, not yours**; ask it to push or report the patch, and say so in the request. Reports come back as usual. If the command says the machine is unreachable or runs an older grok-style-pi, tell the user; do not retry with another machine.
@@ -92,43 +86,19 @@ sidecar --slot 3 steer "Stop refactoring; the user wants only the failing test f
 
 For a busy slot, it exits 0 once queued and 1 when refused (a run that just ended, or a Claude Code sidecar that has not received its request yet, runs hooks too old to steer, or is already finishing after an earlier steer; wait for its report, then `ask`). A steer is applied after the sidecar's current tool call finishes, not mid-command; a Claude Code sidecar that is writing its final answer reads one steer before the turn ends.
 
-## Plan review
-
-Send a plan when it is **complex**: it spans subsystems, decides ownership, lifecycle, scheduling, persistence, or concurrency, migrates data or APIs, or would warrant an ADR. A plan that is a local, mechanical change goes straight to implementation.
-
-Write the plan to a file, then send it and keep refining while it runs:
+## Review commands
 
 ```bash
-sidecar plan path/to/plan.md "What the user asked for and constraints they stated"
+sidecar coop-review [--pi-slot N] [--claude-slot M] <base> "Intent and constraints"
+sidecar --slot 98 diff <base> "Fixed #1 and #3; explain any disagreements here"
+sidecar plan path/to/plan.md "User's goal and constraints"
 ```
 
-## Implementation review
+`coop-review` reserves Pi (default 98) and Claude Code (99) for independent reviews of one capture. It fails if either slot is busy. Exit 3 names the slot to `answer`; cancellation leaves workers running. Compare both reports and verify the findings.
 
-When your user-level instructions call for a review of finished work ("Reviewing changes" in `~/.claude/CLAUDE.md`), run an adversarial review of the diff while you do your own review in parallel:
+`diff` on either paired slot routes to the Pi reviewer (use GPT for the shared workflow). It supplies the exact delta since the last capture, both original reports, subsequent reports and outstanding disputes. The reviewer checks fixes, affected callers and open findings. A `ship` must include the requested `Settled:` line when there are findings. A missing first verdict needs completing, not a standalone approval. `diff` on an independent slot records a standalone review; use `ask` for partial work that must not clear the gate.
 
-```bash
-sidecar diff <base> "Intent of the change and anything non-obvious"
-```
-
-When those instructions call for a second, independent reviewer, run `coop-review` instead: an adversarial and a same-model review, independently.
-
-`<base>` is a single ref, not an `A..B` or `A...B` range. The launcher captures tracked and non-ignored untracked content in one Git tree without changing the index or worktree. It compares that tree with the merge-base of the given ref and `HEAD`. Review the **full branch delta** with `diff`, not `ask`; separately reviewed slices do not compose. When a review workflow splits the review into passes (one area, or the separate rules review), assign those passes with `ask`, never `diff`: the launcher records a `diff` verdict against the whole tree, so a scoped `diff` either blocks or falsely clears the push gate. Keep `diff` for the integrated review of the whole change.
-
-Each finding carries a failure scenario, or for a broken repository rule the quoted rule, and an evidence status: `reproduced` (with the command and output), `statically supported`, or `inconclusive`. Each finding states its origin, `introduced` or `pre-existing`; pre-existing ones come last and do not block. A long request prints a status line to stderr every minute (`SIDECAR_PROGRESS_S`, `0` disables it). Before you report done or push, run `sidecar unreviewed`: it lists files changed since the last diff review and exits 1 if there are any. Send your own edits back through `diff`; files that only a rebase or merge brought in need no new review.
-
-With `git config sidecar.reviewGate true`, the Claude and Pi Bash guards follow literal `cd` and `git -C` and allow only the current branch as the source for `git push`, `gh pr create`, `glab mr create` and `az repos pr create`; they refuse bulk pushes, multiple refspecs and Git repository overrides. Review committed HEAD against `branch.<name>.sidecarReviewBase` (set it for non-default targets) or the upstream remote's default branch (`origin` if there is no upstream remote); the integration tip must differ from HEAD, and the gate ignores working-tree edits and the destination. Every required reviewer in the newest completed match for that change must say `ship`, and a newer matching non-ship verdict still blocks. A rebase or merge keeps its verdict while the new base touched none of the changed files, so do not ask for a re-verdict then; try the push, and review again only if the gate calls the review stale.
-
-Push the reviewed HEAD before creating a PR/MR: the guard checks the local remote-tracking ref, not the live remote. It does not cover dynamic `cd "$R"` or `git -C "$R"` paths from outside a Git repo, script files, aliases, Pi in-process children, Windows, humans or intermediate commits. Without opt-in, Claude in Herdr retains the legacy freshness check. With the user's go-ahead, or for version-only or docs-only pushes, prefix a command with `SIDECAR_REVIEW_SKIP='<non-empty reason>'`. This is trust-based and logged. Tell the user when you use it.
-
-## Co-op review
-
-Run `coop-review` when a change needs a second, independent reviewer, or when the user asks for a co-op review:
-
-```bash
-sidecar coop-review [--pi-slot N] [--claude-slot M] <base> "Intent of the change"
-```
-
-A pi adversarial reviewer (slot 98) and a Claude Code reviewer (slot 99) review the diff independently and in parallel. The slots are dedicated and the command reserves them for the whole run and fails at once if one is busy or in another coop-review. The report lists both reviews of the same captured tree. Cross-reference them yourself: match findings that describe the same defect, verify each against the code, and handle them as in Handle the report, rejecting through the slot that raised the finding. After fixing, run `coop-review` with the same slots and base, or `sidecar --slot N diff <base> "Fixed #1 and #3"` on either reviewer slot. Both reviewers see the fix delta and must reissue a verdict; an earlier approval is not carried forward. Exit 3 names the slot that asked; reply with `sidecar --slot N answer` to finish that review without recapturing the change. Cancelling it (exit 130/143) stops nothing: the reviewers finish their requests and the slots stay busy until then. It runs locally and does not accept `--slot`, `--agent` or `--role`.
+`<base>` is one ref. The launcher compares its merge-base with HEAD to a snapshot including non-ignored untracked files. `unreviewed` checks working-tree freshness, not verdicts. With `sidecar.reviewGate` enabled, publish only the reviewed committed HEAD, pushing before PR creation. Set `branch.<name>.sidecarReviewBase` for a non-default target. See the plugin README, “Review coverage and the push gate”, for exact matching, limits and overrides.
 
 ## Reviewing a merge request
 
@@ -140,9 +110,8 @@ The command's first stdout line is `# Sidecar report (<local path>)`, printed be
 
 1. Check each finding against the code. Mark it **confirmed** or **rejected** with the reason.
 2. Fix the confirmed ones.
-3. Reject each finding through `reject`, one per call: `sidecar reject "#2 (title): <reason with evidence>"`. The reviewer re-checks and answers `R<n>: withdrawn` with what convinced it, or `R<n>: stands` with its evidence: a reproduction, or the code and reasoning that establish it. A standing finding is a defect until you fix it or disprove it with new evidence. The reviewer also reissues its verdict for that exact change. Later diff reviews on that slot re-check every rejection not yet withdrawn. `reject --overrule R<n> REASON` settles one against the reviewer but does not change the recorded verdict; tell the user with the reviewer's failure scenario, or the quoted rule and how the changed line breaks it.
-4. After fixing, send the fix back through `diff` on the slot that raised the findings: `sidecar --slot N diff <base> "Fixed #1 and #3 in <files>."` If serious findings remain after three follow-up rounds, step back and bring the user a simpler design.
-5. Tell the user, in your final summary, which sidecar findings you fixed, which you rejected and why, and which you overruled.
+3. To dispute a finding on its original slot, use `sidecar --slot N reject "#2 (title): <reason with evidence>"`. The reviewer re-checks and answers `R<n>: withdrawn` with what convinced it, or `R<n>: stands` with its evidence: a reproduction, or the code and reasoning that establish it. A standing finding is a defect until you fix it or disprove it with new evidence. The reviewer also reissues its verdict for that exact change. Later diff reviews on that slot re-check every rejection not yet withdrawn. `reject --overrule R<n> REASON` settles one against the reviewer but does not change the recorded verdict; tell the user with the reviewer's failure scenario, or the quoted rule and how the changed line breaks it.
+4. Tell the user, in your final summary, which sidecar findings you fixed, which you rejected and why, and which you overruled.
 
 Done when every finding is fixed, withdrawn by the reviewer, or overruled, and the user has that list.
 

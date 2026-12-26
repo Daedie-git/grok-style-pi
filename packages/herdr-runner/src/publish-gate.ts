@@ -2,7 +2,7 @@
 import { homedir } from "node:os";
 import { publishDirs, type Publication } from "./publish-dirs.ts";
 import { gitText, treeManifest } from "./review-git.ts";
-import { logOverride, reviewOutcomes, reviewRepo, reviews, type ReviewRecord } from "./review-record.ts";
+import { checkFix, logOverride, reviewOutcomes, reviewRepo, reviews, type ReviewRecord } from "./review-record.ts";
 
 export interface GateContext {
 	dir: string;
@@ -138,7 +138,11 @@ export function gateCheck(command: string, env: GateContext): string | undefined
 			const matches = all.filter(({ record }) => covers(record));
 			const base = `base ${outgoing.base} from ${outgoing.integration}, tree ${outgoing.tree}`;
 			const outcomes = matches.map(({ file, record }) => ({ record, bySlot: reviewOutcomes(file, record) }));
-			const approved = outcomes.findIndex(({ record, bySlot }) => record.slots.every((slot) => bySlot.get(slot)?.verdict === "ship"));
+			const approved = outcomes.findIndex(({ record, bySlot }) => {
+				if (!record.slots.length || !record.slots.every((slot) => bySlot.get(slot)?.verdict === "ship")) return false;
+				if (record.fix) checkFix(record, bySlot.get(record.slots[0])!);
+				return true;
+			});
 			// An older capture can still get a verdict, such as an answered question. It counts unless every approval was requested later.
 			const since = Math.min(...[...outcomes[approved]?.bySlot.values() ?? []].map(({ started }) => started));
 			const blockers = outcomes.flatMap(({ bySlot }, index) => [...bySlot.values()]

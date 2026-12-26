@@ -3,7 +3,9 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { EXIT } from "../../src/cli.ts";
+import { fileURLToPath } from "node:url";
+import { EXIT, SidecarCli } from "../../src/cli.ts";
+import { handleClaudeHook } from "../../herdr-runner/src/claude.ts";
 import { bashQuote } from "../../herdr-runner/src/review-git.ts";
 import { Rejections } from "../../src/rejections.ts";
 import { captureDiff } from "../../src/review.ts";
@@ -129,7 +131,7 @@ test("answer and wait record the same review, including after a saved report los
 	assert.equal(readdirSync(outcomes).length, 1);
 });
 
-test("co-op workers read one artifact and both have to re-issue their verdict after a fix", async (t) => {
+test("explicit paired reruns still share one artifact and collect both verdicts", async (t) => {
 	const f = fixture(t, ship);
 	f.client.split = ({ cwd }) => f.client.createTab({ cwd });
 	const { repo } = repoIn(f.root);
@@ -158,6 +160,109 @@ test("co-op workers read one artifact and both have to re-issue their verdict af
 	assert.ok(prompt(2));
 	assert.equal(prompt(2), prompt(3));
 	assert.equal(reviewOutcomes(next, followup).size, 2);
+});
+
+test("either paired slot checks just the fixes with Pi; the push hook verifies the pair, findings and exact change", async (t) => {
+	let reply = "Verdict: ship";
+	const f = fixture(t, () => ({ type: "completed", result: reply }));
+	f.client.split = ({ cwd }) => f.client.createTab({ cwd });
+	const getAgent = f.client.getAgent;
+	f.client.getAgent = async (name) => [...f.panes.values()].find((pane) => pane.name === name) ?? getAgent(name);
+	f.client.startClaude = async ({ name, paneId }) => { f.panes.set(paneId, { name, paneId, focused: false }); };
+	f.client.promptAgent = async (_name, prompt) => {
+		f.prompts.push(prompt);
+		const store = f.store()!, agent = (await store.listAgents()).find((a) => a.runtime === "claude-code")!;
+		await handleClaudeHook(store, agent.id, { session_id: agent.sessionId!, hook_event_name: "UserPromptSubmit", prompt });
+		await handleClaudeHook(store, agent.id, { session_id: agent.sessionId!, hook_event_name: "Stop", last_assistant_message: reply });
+	};
+	const { repo, git } = repoIn(f.root);
+	git("branch", "target");
+	git("switch", "-qc", "work");
+	git("config", "sidecar.reviewGate", "true");
+	git("config", "branch.work.sidecarReviewBase", "target");
+	git("commit", "-qam", "change");
+	const gate = () => {
+		const result = spawnSync(fileURLToPath(new URL("../../scripts/push-gate", import.meta.url)), {
+			cwd: repo, env: f.env, input: hook("git push", repo), encoding: "utf8",
+		});
+		assert.equal(result.status, 0, result.stderr);
+		return result.stdout ? JSON.parse(result.stdout).hookSpecificOutput.permissionDecisionReason : "";
+	};
+	const run = (slot: string, ...args: string[]) => f.runWith({ cwd: repo }, "--slot", slot, ...args);
+	const check = (slot: string) => run(slot, "diff", "target", "fixed both");
+	let errors = "";
+	const pair = new SidecarCli({ stdout() {}, stderr(text) { errors += text; }, stdin: async () => "" }, { env: f.env, cwd: repo, parent: { client: f.client } });
+	// Use the real coop command and both worker CLIs, serializing only the fake pane transport.
+	let worker = Promise.resolve();
+	Object.assign(pair, { launchSelf: (args: string[], _stdin: string, _stderr: unknown, file: string) => {
+		const result = worker.then(() => {
+			reply = args[1] === "7" ? "Verdict: ship" : "Verdict: fix-first\n### 1. leak\n### 2. race";
+			return f.runWith({ cwd: repo, env: { SIDECAR_COOP_RECORD: file } }, ...args);
+		});
+		worker = result.then(({ stderr }) => { errors += stderr; });
+		return result;
+	} });
+	assert.equal(await pair.run(["coop-review", "--pi-slot", "7", "--claude-slot", "8", "target"]), EXIT.report, errors);
+	const dir = f.env.SIDECAR_STATE_DIR, key = reviewRepo(repo)!;
+	const [first] = reviews(dir, key);
+	assert.match(gate(), /fix-first/);
+	const votes = first.file.slice(0, -5);
+	const claude = join(votes, readdirSync(votes).find((name) => name.startsWith(first.record.slots[1]))!);
+	const vote = readFileSync(claude, "utf8");
+	writeFileSync(join(repo, "a.txt"), "fixed\n");
+	git("commit", "-qam", "fix");
+	for (const missing of [true, false]) {
+		if (missing) rmSync(claude);
+		else writeFileSync(claude, JSON.stringify({ ...JSON.parse(vote), verdict: null }));
+		for (const slot of ["7", "8"]) assert.match((await check(slot)).stderr, /missing reviewer or verdict/);
+		assert.match(gate(), /stale review/);
+	}
+	writeFileSync(claude, vote);
+	reply = "Verdict: ship\nSettled: F2.1";
+	const partial = await check("8");
+	assert.equal(partial.code, EXIT.report, partial.stderr);
+	assert.equal(f.prompts.length, 3);
+	for (const { report } of reviewOutcomes(first.file, first.record).values()) assert.ok(f.prompts[2].includes(report));
+	assert.match(f.prompts[2], /Settled: F2.1 F2.2/);
+	assert.match(gate(), /unsettled findings/);
+	const [fix] = reviews(dir, key);
+	assert.deepEqual(fix.record.slots, [first.record.slots[0]]);
+	assert.match(readFileSync(fix.record.diff, "utf8"), /# Follow-up delta:[\s\S]*-two\n\+fixed/);
+	reply = "Verdict: ship\nSettled: F2.1 F2.2";
+	assert.equal((await check("7")).code, EXIT.report);
+	assert.equal(gate(), "");
+	rmSync(claude);
+	assert.match(gate(), /missing reviewer/);
+	writeFileSync(claude, JSON.stringify({ ...JSON.parse(vote), verdict: null }));
+	assert.match(gate(), /missing reviewer or verdict/);
+	writeFileSync(claude, vote);
+	git("switch", "-q", "target");
+	writeFileSync(join(repo, "other"), "upstream");
+	git("add", "."); git("commit", "-qm", "independent");
+	git("switch", "-q", "work"); git("rebase", "-q", "target");
+	assert.equal(gate(), "");
+	assert.equal((await f.runWith({ cwd: repo }, "unreviewed")).code, 0);
+	writeFileSync(join(repo, "a.txt"), "integration edit\n");
+	git("commit", "-qam", "integration");
+	assert.match(gate(), /stale review/);
+	assert.equal((await f.runWith({ cwd: repo }, "unreviewed")).code, 1);
+	reply = "Verdict: ship";
+	assert.equal((await check("8")).code, EXIT.report);
+	assert.doesNotMatch(f.prompts.at(-1)!, /Settled: F2/);
+	assert.equal(gate(), "");
+	assert.equal(reviews(dir, key)[0].record.parent, reviews(dir, key)[1].file);
+	reply = "Verdict: ship\nR1: stands\nStill leaks"; // A contradictory vote cannot close an explicit objection.
+	assert.equal((await run("8", "reject", "not a leak")).code, EXIT.report);
+	assert.match(gate(), /reports changed/);
+	reply = "Verdict: ship";
+	assert.equal((await check("7")).code, EXIT.report);
+	assert.match(f.prompts.at(-1)!, /R1 \(stands\): not a leak/);
+	assert.match(gate(), /unsettled findings/);
+	const line = /Settled: [F.R0-9 ]+/.exec(f.prompts.at(-1)!)![0];
+	assert.match(line, /F3\.R1/);
+	reply = `Verdict: ship\n${line}`;
+	assert.equal((await check("8")).code, EXIT.report);
+	assert.equal(gate(), "");
 });
 
 test("a rejection can update the same artifact's verdict; a third follow-up warns about the design", async (t) => {

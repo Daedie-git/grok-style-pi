@@ -9,7 +9,7 @@ import { handleClaudeHook } from "../../herdr-runner/src/claude.ts";
 import { bashQuote } from "../../herdr-runner/src/review-git.ts";
 import { Rejections } from "../../src/rejections.ts";
 import { captureDiff } from "../../src/review.ts";
-import { readReview, reviewOutcomes, reviewRepo, reviews } from "../../herdr-runner/src/review-record.ts";
+import { readReview, recordOutcome, reviewOutcomes, reviewRepo, reviews } from "../../herdr-runner/src/review-record.ts";
 import { fixture } from "./fixture.ts";
 
 function repoIn(root: string) {
@@ -168,7 +168,7 @@ test("either paired slot checks just the fixes with Pi; the push hook verifies t
 	f.client.split = ({ cwd }) => f.client.createTab({ cwd });
 	const getAgent = f.client.getAgent;
 	f.client.getAgent = async (name) => [...f.panes.values()].find((pane) => pane.name === name) ?? getAgent(name);
-	f.client.startClaude = async ({ name, paneId }) => { f.panes.set(paneId, { name, paneId, focused: false }); };
+	f.client.startClaude = async ({ name, paneId, args }) => { f.panes.set(paneId, { name, paneId, session: args[1], focused: false }); };
 	f.client.promptAgent = async (_name, prompt) => {
 		f.prompts.push(prompt);
 		const store = f.store()!, agent = (await store.listAgents()).find((a) => a.runtime === "claude-code")!;
@@ -196,7 +196,7 @@ test("either paired slot checks just the fixes with Pi; the push hook verifies t
 	let worker = Promise.resolve();
 	Object.assign(pair, { launchSelf: (args: string[], _stdin: string, _stderr: unknown, file: string) => {
 		const result = worker.then(() => {
-			reply = args[1] === "7" ? "Verdict: ship" : "Verdict: fix-first\n### 1. leak\n### 2. race";
+			reply = args[1] === "7" ? "Verdict: ship" : "Verdict: fix-first\n### 1. leak\n2. race";
 			return f.runWith({ cwd: repo, env: { SIDECAR_COOP_RECORD: file } }, ...args);
 		});
 		worker = result.then(({ stderr }) => { errors += stderr; });
@@ -214,27 +214,31 @@ test("either paired slot checks just the fixes with Pi; the push hook verifies t
 	for (const missing of [true, false]) {
 		if (missing) rmSync(claude);
 		else writeFileSync(claude, JSON.stringify({ ...JSON.parse(vote), verdict: null }));
-		for (const slot of ["7", "8"]) assert.match((await check(slot)).stderr, /missing reviewer or verdict/);
+		for (const slot of ["7", "8"]) assert.match((await check(slot)).stderr, /claude reviewer .*8 .*verdict.*coop-review/);
 		assert.match(gate(), /stale review/);
 	}
 	writeFileSync(claude, vote);
-	reply = "Verdict: ship\nSettled: F2.1";
+	reply = "Verdict: fix-first\nThe race still stands";
 	const partial = await check("8");
 	assert.equal(partial.code, EXIT.report, partial.stderr);
 	assert.equal(f.prompts.length, 3);
 	for (const { report } of reviewOutcomes(first.file, first.record).values()) assert.ok(f.prompts[2].includes(report));
-	assert.match(f.prompts[2], /Settled: F2.1 F2.2/);
-	assert.match(gate(), /unsettled findings/);
+	assert.match(f.prompts[2], /each open finding of either reviewer.*Never ship while one stands/);
+	assert.match(gate(), /fix-first/);
 	const [fix] = reviews(dir, key);
 	assert.deepEqual(fix.record.slots, [first.record.slots[0]]);
 	assert.match(readFileSync(fix.record.diff, "utf8"), /# Follow-up delta:[\s\S]*-two\n\+fixed/);
-	reply = "Verdict: ship\nSettled: F2.1 F2.2";
+	const report = reviewOutcomes(fix.file, fix.record).get(first.record.slots[0])!.report;
+	writeFileSync(report, "Verdict: ship");
+	assert.match(gate(), /fix-first/, "editing report prose does not replace a vote");
+	reply = "Verdict: ship  \nR1: withdrawn\n```\nR1: stands\n```";
 	assert.equal((await check("7")).code, EXIT.report);
+	assert.ok(f.prompts.at(-1)!.includes(report));
 	assert.equal(gate(), "");
 	rmSync(claude);
-	assert.match(gate(), /missing reviewer/);
+	assert.match(gate(), /claude reviewer .*verdict/);
 	writeFileSync(claude, JSON.stringify({ ...JSON.parse(vote), verdict: null }));
-	assert.match(gate(), /missing reviewer or verdict/);
+	assert.match(gate(), /claude reviewer .*verdict/);
 	writeFileSync(claude, vote);
 	git("switch", "-q", "target");
 	writeFileSync(join(repo, "other"), "upstream");
@@ -247,22 +251,104 @@ test("either paired slot checks just the fixes with Pi; the push hook verifies t
 	assert.match(gate(), /stale review/);
 	assert.equal((await f.runWith({ cwd: repo }, "unreviewed")).code, 1);
 	reply = "Verdict: ship";
-	assert.equal((await check("8")).code, EXIT.report);
-	assert.doesNotMatch(f.prompts.at(-1)!, /Settled: F2/);
+	const integrated = await check("8");
+	assert.equal(integrated.code, EXIT.report, integrated.stderr);
 	assert.equal(gate(), "");
 	assert.equal(reviews(dir, key)[0].record.parent, reviews(dir, key)[1].file);
-	reply = "Verdict: ship\nR1: stands\nStill leaks"; // A contradictory vote cannot close an explicit objection.
+	reply = "Verdict: fix-first\nR1: stands\nStill leaks";
 	assert.equal((await run("8", "reject", "not a leak")).code, EXIT.report);
-	assert.match(gate(), /reports changed/);
+	assert.equal((await run("7", "reject", "not a race")).code, EXIT.report);
+	assert.match(gate(), /fix-first/);
 	reply = "Verdict: ship";
 	assert.equal((await check("7")).code, EXIT.report);
 	assert.match(f.prompts.at(-1)!, /R1 \(stands\): not a leak/);
-	assert.match(gate(), /unsettled findings/);
-	const line = /Settled: [F.R0-9 ]+/.exec(f.prompts.at(-1)!)![0];
-	assert.match(line, /F3\.R1/);
-	reply = `Verdict: ship\n${line}`;
-	assert.equal((await check("8")).code, EXIT.report);
+	assert.match(f.prompts.at(-1)!, /R1 \(stands\): not a race/);
 	assert.equal(gate(), "");
+	// A failed new pairing must not redirect through Claude's stale slot binding.
+	const newer = captureDiff({ cwd: repo, dir, base: "target", slots: ["sc-w1-p1-6", first.record.slots[1]], warn: assert.fail });
+	recordOutcome({ file: newer, started: Date.now() }, "sc-w1-p1-6", "run", "pi", report, reply, "");
+	for (const slot of ["6", "8"]) assert.match((await check(slot)).stderr, /claude reviewer .*8 .*coop-review/);
+});
+
+function pairedCapture(cwd: string, dir: string, base: string) {
+	const slots = ["sc-w1-p1-98", "sc-w1-p1-99"];
+	const file = captureDiff({ cwd, dir, base, slots, warn: assert.fail });
+	for (const [i, slot] of slots.entries()) {
+		const report = `${file}.${slot}.md`;
+		writeFileSync(report, ship().result);
+		recordOutcome({ file, started: Date.now() }, slot, slot, i ? "claude" : "pi", report, ship().result, "");
+	}
+	return file;
+}
+
+test("same slots in linked worktrees recover from failed, verdictless and forgotten checks without skipping edits", async (t) => {
+	let mode = "ship";
+	const f = fixture(t, () => mode === "fail" ? { type: "failed", error: "rate limited" } : mode === "none" ? { type: "completed", result: "incomplete" } : ship());
+	f.client.split = ({ cwd }) => f.client.createTab({ cwd });
+	const { repo, git } = repoIn(f.root), dir = f.env.SIDECAR_STATE_DIR, other = join(f.root, "other");
+	git("branch", "target");
+	git("worktree", "add", "-qb", "other", other, "target");
+	const a = pairedCapture(repo, dir, "target");
+	const check = (cwd: string, slot: string) => f.runWith({ cwd }, "--slot", slot, "diff", "target");
+	const latest = () => reviews(dir, reviewRepo(repo)!)[0].record;
+	assert.equal((await check(repo, "98")).code, EXIT.report);
+	const baseline = reviews(dir, reviewRepo(repo)!)[0].file;
+	const b = pairedCapture(other, dir, "target");
+	assert.equal((await check(other, "99")).code, EXIT.report);
+	assert.equal(latest().fix?.pair, b);
+	writeFileSync(join(repo, "a.txt"), "three\n");
+	mode = "fail";
+	assert.equal((await check(repo, "98")).code, EXIT.noReport);
+	mode = "none";
+	assert.equal((await check(repo, "99")).code, EXIT.report);
+	assert.equal(latest().parent, baseline);
+	writeFileSync(join(repo, "a.txt"), "four\n");
+	mode = "ship";
+	assert.equal((await check(repo, "98")).code, EXIT.report);
+	assert.equal(latest().fix?.pair, a);
+	assert.equal(latest().parent, baseline);
+	assert.match(readFileSync(latest().diff, "utf8"), /# Follow-up delta:[\s\S]*-two\n\+four/);
+	assert.equal((await f.runWith({ cwd: repo }, "--slot", "98", "stop", "--fresh")).code, 0);
+	const fresh = await check(repo, "99");
+	assert.equal(fresh.code, EXIT.report, fresh.stderr);
+	assert.equal(latest().fix?.pair, a);
+	assert.equal((await check(other, "98")).code, EXIT.report);
+	assert.equal(latest().fix?.pair, b);
+});
+
+test("a squash-merged target and a narrower intermediate base allow checks, but a new branch needs its own pair", async (t) => {
+	const f = fixture(t, ship);
+	const { repo, git } = repoIn(f.root), dir = f.env.SIDECAR_STATE_DIR;
+	git("branch", "target");
+	git("switch", "-qc", "lower");
+	git("commit", "-qam", "lower");
+	git("switch", "-qc", "top");
+	git("config", "sidecar.reviewGate", "true");
+	git("config", "branch.top.sidecarReviewBase", "target");
+	writeFileSync(join(repo, "top"), "change");
+	git("add", "."); git("commit", "-qm", "top");
+	const pair = pairedCapture(repo, dir, "lower");
+	git("switch", "-q", "target"); git("merge", "--squash", "lower"); git("commit", "-qm", "squash");
+	git("switch", "-q", "top"); git("rebase", "--onto", "target", "lower");
+	const gate = async () => (await f.runWith({ cwd: repo, stdin: hook("git push", repo) }, "push-gate")).stdout;
+	const check = (base: string, slot = "98") => f.runWith({ cwd: repo }, "--slot", slot, "diff", base);
+	assert.equal(await gate(), "");
+	writeFileSync(join(repo, "top"), "fixed"); git("commit", "-qam", "fix");
+	assert.equal((await check("target")).code, EXIT.report);
+	assert.match(f.prompts.at(-1)!, /leaves the new base's tree unchanged/);
+	assert.equal(await gate(), "");
+	writeFileSync(join(repo, "top"), "again"); git("commit", "-qam", "another");
+	assert.equal((await check("HEAD")).code, EXIT.report);
+	assert.match(await gate(), /stale review/);
+	assert.equal((await check("target", "99")).code, EXIT.report);
+	assert.match(f.prompts.at(-1)!, /anything in the full change not covered/);
+	assert.equal(await gate(), "");
+	git("switch", "-qc", "unrelated", "target");
+	for (const slot of ["98", "99"]) assert.match((await check("target", slot)).stderr, /another branch.*coop-review/);
+	git("switch", "-q", "top");
+	writeFileSync(pair, JSON.stringify({ ...readReview(pair), branch: undefined }));
+	assert.equal((await check("target")).code, EXIT.report, "pre-branch pair");
+	assert.equal(reviews(dir, reviewRepo(repo)!)[0].record.fix?.pair, pair);
 });
 
 test("a rejection can update the same artifact's verdict; a third follow-up warns about the design", async (t) => {

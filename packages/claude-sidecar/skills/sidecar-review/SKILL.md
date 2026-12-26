@@ -96,7 +96,7 @@ sidecar plan path/to/plan.md "User's goal and constraints"
 
 `coop-review` reserves Pi (default 98) and Claude Code (99) for independent reviews of one capture. It fails if either slot is busy. Exit 3 names the slot to `answer`; cancellation leaves workers running. Compare both reports and verify the findings.
 
-`diff` on either paired slot routes to the Pi reviewer (use GPT for the shared workflow). It supplies the exact delta since the last capture, both original reports, subsequent reports and outstanding disputes. The reviewer checks fixes, affected callers and open findings. A `ship` must include the requested `Settled:` line when there are findings. A missing first verdict needs completing, not a standalone approval. `diff` on an independent slot records a standalone review; use `ask` for partial work that must not clear the gate.
+`diff` on either paired slot sends GPT the delta since the last verdict in this worktree and branch, both reviewers’ reports and outstanding disputes. Check affected callers and any newly exposed scope if the base changed. `ship` settles both reviewers’ open findings. Retry interrupted checks with `diff`; missing initial verdicts need completing. On a new branch run `coop-review`. Independent slots still support standalone `diff`. Unfinished slices on a work branch need no review.
 
 `<base>` is one ref. The launcher compares its merge-base with HEAD to a snapshot including non-ignored untracked files. `unreviewed` checks working-tree freshness, not verdicts. With `sidecar.reviewGate` enabled, publish only the reviewed committed HEAD, pushing before PR creation. Set `branch.<name>.sidecarReviewBase` for a non-default target. See the plugin README, “Review coverage and the push gate”, for exact matching, limits and overrides.
 
@@ -109,11 +109,9 @@ When the review targets a GitLab/GitHub merge request, post each confirmed findi
 The command's first stdout line is `# Sidecar report (<local path>)`, printed before the wait; the full Markdown report is saved there and prints on completion. If output was truncated, run `sidecar --slot N report` to recover the latest saved report in full. This exits 0 after printing; it does not answer or clear a pending question. Every finding is a claim to verify, not an instruction:
 
 1. Check each finding against the code. Mark it **confirmed** or **rejected** with the reason.
-2. Fix the confirmed ones.
+2. Fix confirmed blockers. Report low-severity findings without reopening a passed review.
 3. To dispute a finding on its original slot, use `sidecar --slot N reject "#2 (title): <reason with evidence>"`. The reviewer re-checks and answers `R<n>: withdrawn` with what convinced it, or `R<n>: stands` with its evidence: a reproduction, or the code and reasoning that establish it. A standing finding is a defect until you fix it or disprove it with new evidence. The reviewer also reissues its verdict for that exact change. Later diff reviews on that slot re-check every rejection not yet withdrawn. `reject --overrule R<n> REASON` settles one against the reviewer but does not change the recorded verdict; tell the user with the reviewer's failure scenario, or the quoted rule and how the changed line breaks it.
 4. Tell the user, in your final summary, which sidecar findings you fixed, which you rejected and why, and which you overruled.
-
-Done when every finding is fixed, withdrawn by the reviewer, or overruled, and the user has that list.
 
 ## Long-running requests
 

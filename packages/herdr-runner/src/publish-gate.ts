@@ -2,7 +2,7 @@
 import { homedir } from "node:os";
 import { publishDirs, type Publication } from "./publish-dirs.ts";
 import { gitText, treeManifest } from "./review-git.ts";
-import { checkFix, logOverride, reviewOutcomes, reviewRepo, reviews, type ReviewRecord } from "./review-record.ts";
+import { logOverride, readReview, requirePair, reviewOutcomes, reviewRepo, reviews, type ReviewRecord } from "./review-record.ts";
 
 export interface GateContext {
 	dir: string;
@@ -140,7 +140,11 @@ export function gateCheck(command: string, env: GateContext): string | undefined
 			const outcomes = matches.map(({ file, record }) => ({ record, bySlot: reviewOutcomes(file, record) }));
 			const approved = outcomes.findIndex(({ record, bySlot }) => {
 				if (!record.slots.length || !record.slots.every((slot) => bySlot.get(slot)?.verdict === "ship")) return false;
-				if (record.fix) checkFix(record, bySlot.get(record.slots[0])!);
+				if (record.fix) {
+					const pair = readReview(record.fix.pair);
+					if (pair.repo !== repo || pair.worktree !== record.worktree || pair.slots[0] !== record.slots[0] || bySlot.get(pair.slots[0])?.agent !== "pi") return false;
+					requirePair(record.fix.pair, pair);
+				}
 				return true;
 			});
 			// An older capture can still get a verdict, such as an answered question. It counts unless every approval was requested later.

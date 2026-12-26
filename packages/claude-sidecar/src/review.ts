@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { changeManifest, git, gitText, toplevel, treeManifest, workingTree, type Manifest } from "../herdr-runner/src/review-git.ts";
-import { createReview, fixContext, readReview, reviewOutcomes, reviewRepo, reviews, type ReviewRecord } from "../herdr-runner/src/review-record.ts";
+import { createReview, readReview, requirePair, reviewOutcomes, reviewRepo, reviewRuns, reviews, type ReviewRecord } from "../herdr-runner/src/review-record.ts";
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 // Bash hashed the path with its newline; the digest names the record, so it stays.
@@ -50,23 +50,27 @@ export function captureDiff({ cwd, base: ref, slots, dir, parent, warn }: DiffOp
 	const manifest = tree && treeManifest(worktree, base, tree);
 	if (!tree || !manifest) throw new Error("could not capture the working tree; not recorded as covering it");
 
-	const previous = parent && readReview(parent);
-	// A paired worker can fail before it writes its slot binding. Don't turn that slot into a standalone approval.
+	const branch = gitText(cwd, ["symbolic-ref", "--quiet", "HEAD"]) ?? "";
+	let fix: ReviewRecord["fix"];
 	if (slots.length === 1) {
-		const latest = reviews(dir, repo).find(({ record }) => record.worktree === worktree && record.slots.length === 2 && record.slots.includes(slots[0]));
-		if (latest && latest.file !== parent && (!previous || previous.fix?.pair !== latest.file)) {
-			throw new Error("slot has a newer paired review; complete it before checking fixes");
+		const all = reviews(dir, repo).filter(({ record }) => record.worktree === worktree);
+		const pairs = all.filter(({ record }) => record.slots.length === 2 && record.slots.includes(slots[0]));
+		const pair = pairs.find(({ record }) => record.branch === branch || record.branch === undefined);
+		if (pairs.length && !pair) throw new Error("this slot reviewed another branch; run sidecar coop-review <base> here");
+		if (pair) {
+			requirePair(pair.file, pair.record);
+			slots = [pair.record.slots[0]];
+			fix = { pair: pair.file };
+			parent = all.find(({ file, record }) => record.fix?.pair === pair.file && reviewOutcomes(file, record).get(slots[0])?.verdict)?.file ?? pair.file;
 		}
 	}
-	const paired = previous && previous.worktree === worktree && (previous.fix || previous.slots.length === 2) && slots.length === 1;
-	const context = paired ? fixContext(parent!, repo, worktree, slots[0]) : undefined;
-	const followup = previous && previous.worktree === worktree && (context || previous.base === base) ? previous : undefined;
-	if (context && !git(worktree, ["merge-base", "--is-ancestor", followup!.base, base]).ok) throw new Error("fix check cannot expand coverage to a different target history");
+	const previous = parent && readReview(parent);
+	const followup = previous && previous.worktree === worktree && (fix || previous.base === base) ? previous : undefined;
 	const diffTrees = (before: string) => git(worktree, ["-c", "diff.relative=false", "diff", "--patch", "--binary", "--full-index", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--submodule=short", before, tree]);
 	const full = diffTrees(base);
 	if (!full.ok) throw new Error(`could not diff the captured tree: ${full.stderr}`);
 	const delta = followup && diffTrees(followup.tree);
-	if (context && !delta?.ok) throw new Error("cannot capture the exact fix delta from the previous review");
+	if (fix && !delta?.ok) throw new Error("cannot capture the exact fix delta from the previous review");
 	mkdirSync(join(dir, "requests"), { recursive: true });
 	const diff = join(dir, "requests", `${randomUUID()}.diff`);
 	writeFileSync(diff, Buffer.concat([
@@ -74,20 +78,22 @@ export function captureDiff({ cwd, base: ref, slots, dir, parent, warn }: DiffOp
 		Buffer.from(`\n# Full diff: ${base}..${tree}\n`), full.stdout,
 		...(delta?.ok ? [Buffer.from(`\n# Follow-up delta: ${followup!.tree}..${tree}\n`), delta.stdout] : []),
 	]));
-	return createReview(dir, { repo, worktree, base, tree, label, diff, manifest: manifest.lines, change: manifest.change, slots, created: Date.now(), parent: followup ? parent : undefined, round: followup ? followup.round + 1 : 0, fix: context?.fix });
+	return createReview(dir, { repo, worktree, base, tree, label, diff, manifest: manifest.lines, change: manifest.change, slots, created: Date.now(), parent: followup ? parent : undefined, round: followup ? followup.round + 1 : 0, branch, fix });
 }
 
-export function diffPrompt(record: ReviewRecord, context: string | undefined, rejections: string): string {
+export function diffPrompt(dir: string, record: ReviewRecord, context: string | undefined, rejections: string): string {
 	const { diff, worktree: root, label, base: sha, tree } = record;
 	const rejected = rejections
 		? `\n## Findings Claude rejected earlier\nRe-check each against the captured change. Report one that still holds as a finding again. Add a section \`## Rejected findings re-check\` with one line per entry: \`R<n>: withdrawn\` or \`R<n>: stands\`, and the reason.\n${rejections}\n`
 		: "";
 	let scope = "The full diff is the change you are reviewing.";
 	if (record.fix) {
-		const { fix, reports } = fixContext(record.parent!, record.repo, root, record.slots[0]);
-		if (fix.history !== record.fix.history) throw new Error("prior reports changed during capture; retry the fix check");
-		const prior = readReview(record.parent!);
-		scope = `Fix check only: review the Follow-up delta (${prior.tree}..${tree}), affected callers and every open finding from both reviewers. The full diff is context, not a new review. Compare bases ${prior.base}..${sha} to distinguish upstream changes from integration edits. Read these reports in order:\n${reports.join("\n")}\nGive each open finding a disposition and evidence. Carry standing blockers into the verdict.${settlement(record)}`;
+		const prior = readReview(record.parent!), { pair } = record.fix;
+		const reports = reviews(dir, record.repo).reverse().filter(({ file, record }) => file === pair || record.fix?.pair === pair)
+			.flatMap(({ file, record }) => reviewRuns(file, record).map((vote) => `${vote.agent}: ${vote.report}`));
+		const merged = prior.base !== sha && gitText(root, ["merge-tree", "--write-tree", sha, prior.base]);
+		const absorbed = merged && merged === gitText(root, ["rev-parse", `${sha}^{tree}`]) ? " Merging the old base into the new base leaves the new base's tree unchanged." : "";
+		scope = `Fix check: review the Follow-up delta (${prior.tree}..${tree}), affected callers and anything in the full change not covered by the last review (old base ${prior.base}, new base ${sha}).${absorbed} Read every report:\n${reports.join("\n")}\nGive each open finding of either reviewer a disposition with evidence. Never ship while one stands.`;
 	}
 	return `# Adversarial implementation review
 
@@ -106,10 +112,6 @@ ${rejected}
 
 ## Intent and context from Claude
 ${context || "(none)"}`;
-}
-
-export function settlement(record: ReviewRecord): string {
-	return record.fix?.open.length ? ` Only if you have settled ALL listed findings, put this exact line immediately after Verdict: ship, before the heading: \`Settled: ${record.fix.open.join(" ")}\`. F<n> identifies a report; suffixes identify numbered findings or standing rejections. A bare ID covers the entire report.` : "";
 }
 
 /** For repos that did not opt in, keep the old per-pane, per-worktree freshness rule. */

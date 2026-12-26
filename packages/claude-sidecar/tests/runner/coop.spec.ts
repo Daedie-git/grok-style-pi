@@ -88,16 +88,20 @@ test("coop-review and its follow-ups pass explicit options to the reviewers", as
 	assert.deepEqual(first.options, [["--thinking", "medium"], ["--thinking", "medium"]], first.stderr);
 	const current = await run("coop-review");
 	assert.deepEqual(current.options, [[], []]);
-	assert.match((await run("--slot", "98", "diff")).stderr, /newer paired review/);
+	assert.match((await run("--slot", "98", "diff")).stderr, /pi reviewer .*98 .*coop-review/);
 	for (const [slot, agent, role] of [["98", "pi", "adversarial-reviewer"], ["99", "claude", "reviewer"]] as const) {
 		new SlotState(f.env.SIDECAR_STATE_DIR, `sc-w1-p1-${slot}`).write({ agentId: `a${slot}`, agent, role, review: current.review });
 	}
-	assert.match((await run("--slot", "99", "--model", "opus", "diff")).stderr, /Pi slot/);
 	for (const slot of ["98", "99"]) {
 		const incomplete = await run("--slot", slot, "diff");
 		assert.deepEqual(incomplete.options, []);
-		assert.match(incomplete.stderr, /missing reviewer or verdict/);
+		assert.match(incomplete.stderr, /pi reviewer .*98 .*coop-review/);
 	}
+	const { recordOutcome } = await import("../../herdr-runner/src/review-record.ts");
+	for (const [slot, agent] of [["98", "pi"], ["99", "claude"]]) {
+		recordOutcome({ file: current.review, started: Date.now() }, `sc-w1-p1-${slot}`, slot, agent, "report", "Verdict: ship", "");
+	}
+	assert.match((await run("--slot", "99", "--model", "opus", "diff")).stderr, /Pi slot/);
 	const mismatch = await run("--slot", "99", "--agent", "pi", "diff");
 	assert.deepEqual(mismatch.options, []);
 	assert.match(mismatch.stderr, /slot 99 already runs claude/);

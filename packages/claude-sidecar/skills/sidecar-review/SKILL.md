@@ -94,7 +94,7 @@ sidecar --slot 98 diff <base> "Fixed #1 and #3; explain any disagreements here"
 sidecar plan path/to/plan.md "User's goal and constraints"
 ```
 
-`coop-review` reserves Pi (default 98) and Claude Code (99) for independent reviews of one capture. It fails if either slot is busy. Exit 3 names the slot to `answer`; cancellation leaves workers running. Compare both reports and verify the findings.
+Create the branch first. `coop-review` reserves Pi (default 98) and Claude Code (99) for independent reviews of one capture. It fails if either slot is busy. Exit 3 names the slot to `answer`; cancellation leaves workers running. Compare both reports and verify the findings.
 
 `diff` on either paired slot sends GPT the delta since the last verdict in this worktree and branch, both reviewers’ reports and outstanding disputes. Check affected callers and any newly exposed scope if the base changed. `ship` settles both reviewers’ open findings. Retry interrupted checks with `diff`; missing initial verdicts need completing. On a new branch run `coop-review`. Independent slots still support standalone `diff`. Unfinished slices on a work branch need no review.
 

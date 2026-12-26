@@ -98,7 +98,7 @@ function coversChange(cwd: string, outgoing: { base: string; tree: string }): (r
 /** Why a supported publish should be denied, or undefined when preflight passes. */
 export function gateCheck(command: string, env: GateContext): string | undefined {
 	if (!/push|create|["'\\]/.test(command)) return undefined;
-	const deny = (why: string) => `Sidecar review gate: ${why}. Review the full HEAD delta against the integration branch with \`sidecar diff <base>\` (or \`sidecar coop-review <base>\`) and get a ship verdict from every required reviewer. If a review override is authorized, set SIDECAR_REVIEW_SKIP=<reason> and tell the user.`;
+	const deny = (why: string) => `Sidecar review gate: ${why}. Review the full HEAD delta against the integration branch. If the pair covered less, run \`sidecar coop-review <base>\`; otherwise use \`sidecar diff <base>\` for fixes. Get a ship verdict from every required reviewer. If a review override is authorized, set SIDECAR_REVIEW_SKIP=<reason> and tell the user.`;
 	const publications = publishDirs(command, env.cwd, env.home ?? homedir());
 	if (!publications.length) return undefined;
 	const gitEnvironment = Object.fromEntries(Object.keys(process.env).filter((key) => /^(?:GIT_DIR|GIT_WORK_TREE|GIT_NAMESPACE|GIT_CONFIG(?:_\w+)?)$/.test(key)).map((key) => [key, undefined]));

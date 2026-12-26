@@ -54,12 +54,16 @@ export function captureDiff({ cwd, base: ref, slots, dir, parent, warn }: DiffOp
 	let fix: ReviewRecord["fix"];
 	if (slots.length === 1) {
 		const all = reviews(dir, repo).filter(({ record }) => record.worktree === worktree);
-		const pairs = all.filter(({ record }) => record.slots.length === 2 && record.slots.includes(slots[0]));
-		const pair = pairs.find(({ record }) => record.branch === branch || record.branch === undefined);
-		if (pairs.length && !pair) throw new Error("this slot reviewed another branch; run sidecar coop-review <base> here");
+		const pairs = all.filter(({ record }) => record.slots.length === 2);
+		const latest = (slot: string) => pairs.find(({ record }) => record.branch === branch && record.slots.includes(slot));
+		const pair = latest(slots[0]);
+		if (!pair && pairs.some(({ record }) => record.slots.includes(slots[0]))) throw new Error(`this slot reviewed another branch or has no recorded branch; run sidecar coop-review ${ref} here`);
 		if (pair) {
+			const pi = pair.record.slots[0];
+			if (latest(pi) !== pair) throw new Error(`Pi slot ${pi} has a newer paired review; use that slot or run sidecar coop-review ${ref}`);
 			requirePair(pair.file, pair.record);
-			slots = [pair.record.slots[0]];
+			if (base !== pair.record.base && git(worktree, ["merge-base", "--is-ancestor", base, pair.record.base]).ok) throw new Error(`the paired review covered less than this base; run sidecar coop-review ${ref}`);
+			slots = [pi];
 			fix = { pair: pair.file };
 			parent = all.find(({ file, record }) => record.fix?.pair === pair.file && reviewOutcomes(file, record).get(slots[0])?.verdict)?.file ?? pair.file;
 		}

@@ -90,10 +90,10 @@ export function reviewOutcomes(file: string, record: ReviewRecord): Map<string, 
 }
 
 export function requirePair(file: string, pair: ReviewRecord): void {
-	const votes = reviewOutcomes(file, pair);
+	const votes = reviewRuns(file, pair);
 	for (const [index, agent] of ["pi", "claude"].entries()) {
-		const slot = pair.slots[index], vote = votes.get(slot);
-		if (vote?.agent !== agent || !vote.verdict) throw new Error(`${agent} reviewer ${slot} still needs a verdict; finish its request or rerun sidecar coop-review <base> with the same slots`);
+		const slot = pair.slots[index];
+		if (!votes.some((vote) => vote.slot === slot && vote.agent === agent && vote.verdict)) throw new Error(`${agent} reviewer ${slot} still needs a verdict; finish its request or rerun sidecar coop-review <base> with the same slots`);
 	}
 }
 

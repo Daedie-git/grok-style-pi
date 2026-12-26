@@ -240,6 +240,8 @@ test("either paired slot checks just the fixes with Pi; the push hook verifies t
 	writeFileSync(claude, JSON.stringify({ ...JSON.parse(vote), verdict: null }));
 	assert.match(gate(), /claude reviewer .*verdict/);
 	writeFileSync(claude, vote);
+	recordOutcome({ file: first.file, started: Date.now() }, first.record.slots[1], "reply", "claude", report, "No verdict", "");
+	assert.equal(gate(), "", "a later reply without a verdict does not undo the initial review");
 	git("switch", "-q", "target");
 	writeFileSync(join(repo, "other"), "upstream");
 	git("add", "."); git("commit", "-qm", "independent");
@@ -328,10 +330,12 @@ test("a squash-merged target and a narrower intermediate base allow checks, but 
 	writeFileSync(join(repo, "top"), "change");
 	git("add", "."); git("commit", "-qm", "top");
 	const pair = pairedCapture(repo, dir, "lower");
-	git("switch", "-q", "target"); git("merge", "--squash", "lower"); git("commit", "-qm", "squash");
-	git("switch", "-q", "top"); git("rebase", "--onto", "target", "lower");
 	const gate = async () => (await f.runWith({ cwd: repo, stdin: hook("git push", repo) }, "push-gate")).stdout;
 	const check = (base: string, slot = "98") => f.runWith({ cwd: repo }, "--slot", slot, "diff", base);
+	assert.match(await gate(), /covered less.*sidecar coop-review/);
+	assert.match((await check("target")).stderr, /covered less.*sidecar coop-review target/);
+	git("switch", "-q", "target"); git("merge", "--squash", "lower"); git("commit", "-qm", "squash");
+	git("switch", "-q", "top"); git("rebase", "--onto", "target", "lower");
 	assert.equal(await gate(), "");
 	writeFileSync(join(repo, "top"), "fixed"); git("commit", "-qam", "fix");
 	assert.equal((await check("target")).code, EXIT.report);
@@ -347,8 +351,22 @@ test("a squash-merged target and a narrower intermediate base allow checks, but 
 	for (const slot of ["98", "99"]) assert.match((await check("target", slot)).stderr, /another branch.*coop-review/);
 	git("switch", "-q", "top");
 	writeFileSync(pair, JSON.stringify({ ...readReview(pair), branch: undefined }));
-	assert.equal((await check("target")).code, EXIT.report, "pre-branch pair");
-	assert.equal(reviews(dir, reviewRepo(repo)!)[0].record.fix?.pair, pair);
+	assert.equal(await gate(), "", "existing approvals survive a branchless pair");
+	writeFileSync(join(repo, "top"), "new fix");
+	assert.match((await check("target")).stderr, /no recorded branch.*coop-review/);
+});
+
+test("an old Claude slot cannot bypass Pi's newer incomplete pair", async (t) => {
+	const f = fixture(t, ship);
+	const { repo } = repoIn(f.root), dir = f.env.SIDECAR_STATE_DIR;
+	pairedCapture(repo, dir, "HEAD");
+	const slots = ["sc-w1-p1-98", "sc-w1-p1-100"];
+	const file = captureDiff({ cwd: repo, dir, base: "HEAD", slots, warn: assert.fail });
+	recordOutcome({ file, started: Date.now() }, slots[0], "pi", "pi", `${file}.md`, ship().result, "");
+	const check = (slot: string) => f.runWith({ cwd: repo }, "--slot", slot, "diff", "HEAD");
+	assert.match((await check("98")).stderr, /claude reviewer .*100 .*verdict/);
+	assert.match((await check("99")).stderr, /newer paired review.*coop-review/);
+	assert.equal(f.prompts.length, 0);
 });
 
 test("a rejection can update the same artifact's verdict; a third follow-up warns about the design", async (t) => {

@@ -62,7 +62,7 @@ export function captureDiff({ cwd, base: ref, slots, dir, parent, warn }: DiffOp
 			const pi = pair.record.slots[0];
 			if (latest(pi) !== pair) throw new Error(`Pi slot ${pi} has a newer paired review; use that slot or run sidecar coop-review ${ref}`);
 			requirePair(pair.file, pair.record);
-			if (base !== pair.record.base && git(worktree, ["merge-base", "--is-ancestor", base, pair.record.base]).ok) throw new Error(`the paired review covered less than this base; run sidecar coop-review ${ref}`);
+			if (!contains(worktree, base, pair.record.base)) throw new Error(`the paired review may have covered less than this base; run sidecar coop-review ${ref}`);
 			slots = [pi];
 			fix = { pair: pair.file };
 			parent = all.find(({ file, record }) => record.fix?.pair === pair.file && reviewOutcomes(file, record).get(slots[0])?.verdict)?.file ?? pair.file;
@@ -85,6 +85,12 @@ export function captureDiff({ cwd, base: ref, slots, dir, parent, warn }: DiffOp
 	return createReview(dir, { repo, worktree, base, tree, label, diff, manifest: manifest.lines, change: manifest.change, slots, created: Date.now(), parent: followup ? parent : undefined, round: followup ? followup.round + 1 : 0, branch, fix });
 }
 
+/** Whether `base` already holds what `old` brought, also after a squash merge. Otherwise a change since `base` can include commits that a review since `old` never saw. */
+function contains(cwd: string, base: string, old: string): boolean {
+	const merged = gitText(cwd, ["merge-tree", "--write-tree", base, old]);
+	return merged !== undefined && merged === gitText(cwd, ["rev-parse", `${base}^{tree}`]);
+}
+
 export function diffPrompt(dir: string, record: ReviewRecord, context: string | undefined, rejections: string): string {
 	const { diff, worktree: root, label, base: sha, tree } = record;
 	const rejected = rejections
@@ -95,8 +101,7 @@ export function diffPrompt(dir: string, record: ReviewRecord, context: string | 
 		const prior = readReview(record.parent!), { pair } = record.fix;
 		const reports = reviews(dir, record.repo).reverse().filter(({ file, record }) => file === pair || record.fix?.pair === pair)
 			.flatMap(({ file, record }) => reviewRuns(file, record).map((vote) => `${vote.agent}: ${vote.report}`));
-		const merged = prior.base !== sha && gitText(root, ["merge-tree", "--write-tree", sha, prior.base]);
-		const absorbed = merged && merged === gitText(root, ["rev-parse", `${sha}^{tree}`]) ? " Merging the old base into the new base leaves the new base's tree unchanged." : "";
+		const absorbed = prior.base !== sha && contains(root, sha, prior.base) ? " Merging the old base into the new base leaves the new base's tree unchanged." : "";
 		scope = `Fix check: review the Follow-up delta (${prior.tree}..${tree}), affected callers and anything in the full change not covered by the last review (old base ${prior.base}, new base ${sha}).${absorbed} Read every report:\n${reports.join("\n")}\nGive each open finding of either reviewer a disposition with evidence. Never ship while one stands.`;
 	}
 	return `# Adversarial implementation review

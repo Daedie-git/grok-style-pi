@@ -333,7 +333,13 @@ test("a squash-merged target and a narrower intermediate base allow checks, but 
 	const gate = async () => (await f.runWith({ cwd: repo, stdin: hook("git push", repo) }, "push-gate")).stdout;
 	const check = (base: string, slot = "98") => f.runWith({ cwd: repo }, "--slot", slot, "diff", base);
 	assert.match(await gate(), /covered less.*sidecar coop-review/);
-	assert.match((await check("target")).stderr, /covered less.*sidecar coop-review target/);
+	assert.match((await check("target")).stderr, /may have covered less.*sidecar coop-review target/);
+	// The whole stack on a newer target still brings `lower`, which the pair never saw.
+	git("switch", "-q", "target"); writeFileSync(join(repo, "upstream"), "unrelated"); git("add", "."); git("commit", "-qm", "upstream");
+	git("switch", "-q", "top"); git("rebase", "-q", "target");
+	assert.match((await check("target")).stderr, /may have covered less.*sidecar coop-review target/);
+	assert.match(await gate(), /coop-review/);
+	git("reset", "-q", "--hard", "ORIG_HEAD");
 	git("switch", "-q", "target"); git("merge", "--squash", "lower"); git("commit", "-qm", "squash");
 	git("switch", "-q", "top"); git("rebase", "--onto", "target", "lower");
 	assert.equal(await gate(), "");

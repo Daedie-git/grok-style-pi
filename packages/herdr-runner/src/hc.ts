@@ -1,4 +1,6 @@
 import { spawn } from "node:child_process";
+import fs from "node:fs";
+import { basename } from "node:path";
 import { HerdrCliError, type HerdrAgentRef, type HerdrClient, type HerdrMachine } from "./client.ts";
 
 /**
@@ -28,7 +30,7 @@ export async function hcCoreId(call: HcCall): Promise<string> {
 
 /** Finds a subagent's terminal: hc cannot rename, so its name is only for the app's list. */
 export const HC_AGENT_LABEL = "herdr-subagents.agent";
-/** `<pid>:<session file name>`, written by the Pi that runs in the terminal. */
+/** `<pid>:<session file name>`, published by Pi or the Claude sidecar CLI for its owner. */
 export const HC_SESSION_LABEL = "herdr-subagents.session";
 export const HC_ACTIVE_PANES_LABEL = "pi-subagents.active";
 
@@ -136,7 +138,7 @@ export function hcSession(terminal: HcTerminal): string | undefined {
 		const session = published.slice(colon + 1);
 		if (colon <= 0 || !Number.isSafeInteger(pid) || pid <= 0 || !session) return undefined;
 		// Pi retitles itself, so its argv cannot tell; its PID ties the label to the process that wrote it.
-		if (pid === terminal.foreground.pid) return session;
+		if (pid === terminal.foreground.pid || furyBotPi(terminal, pid)) return session;
 		// Windows reports the dedicated pi.cmd launcher's PID, not its Node child. Its one-shot command and
 		// unchanged root PID prove only the original launch session, never a label left by another conversation.
 		const launched = launchSession(terminal);
@@ -145,6 +147,23 @@ export function hcSession(terminal: HcTerminal): string | undefined {
 	// A subagent's launched program, still in the foreground, runs the session it was started with.
 	if (!terminal.labels?.[HC_AGENT_LABEL] || terminal.foreground.pid !== terminal.pid) return undefined;
 	return launchSession(terminal);
+}
+
+/** hc reports the group leader. Require a FuryBot launch: a manual join can hide a suspended Pi in the shell. */
+function furyBotPi(terminal: HcTerminal, pid: number): boolean {
+	if (process.platform !== "linux" || terminal.address.includes("/")) return false;
+	if (terminal.foreground?.name !== "furybot" || terminal.status?.app !== "pi") return false;
+	if (!terminal.argv?.some(arg => basename(arg) === "furybot")) return false;
+	let stat: string;
+	try { stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8"); }
+	catch { return false; } // Exited or inaccessible: the label alone proves nothing.
+	// proc_pid_stat(5), fields 1–8: require a live agent in this terminal's session, directly under the
+	// reported supervisor and still in its foreground group. A surviving background child is not enough.
+	const end = stat.lastIndexOf(")"); // The process name itself may contain spaces and parentheses.
+	if (stat.slice(0, end + 1) !== `${pid} (pi)`) return false;
+	const [state, parent, group, session, tty, foreground] = stat.slice(end + 2).split(" ", 6);
+	return /^[RSDTt]$/.test(state) && Number(tty) > 0 && Number(session) === terminal.pid
+		&& Number(parent) === terminal.foreground.pid && group === parent && foreground === group;
 }
 
 function launchSession(terminal: HcTerminal): string | undefined {

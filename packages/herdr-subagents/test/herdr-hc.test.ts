@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { createInterface } from "node:readline";
+import fs, { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -349,14 +352,18 @@ async function fixture(t: test.TestContext, tag = hcSessionTag("core-a"), window
 	});
 	const record = await runner.resolve(ref.agentId);
 	binding = await runner.store.attach(record.paneId, record.sessionFile, JSON.parse(readFileSync(record.sessionFile, "utf8").split("\n")[0]).id);
-	const complete = async () => {
+	const start = async () => {
 		assert.ok(binding);
 		await runner.store.claimNextCommand(ref.agentId, binding.token, false);
 		await runner.store.recordExecutionEvent(ref, binding.token, { type: "live" }, now);
+	};
+	const complete = async () => {
+		await start();
+		assert.ok(binding);
 		await runner.store.recordExecutionEvent(ref, binding.token, { type: "completed", result: "remembered" }, now);
 		await runner.store.acknowledgeNotice(ref.runId);
 	};
-	return { root, runner, hc, ref, parent, binding, complete, advance: (ms = 901_000) => { now += ms; } };
+	return { root, runner, hc, ref, parent, binding, start, complete, advance: (ms = 901_000) => { now += ms; } };
 }
 
 test("an hc subagent runs in a child terminal, closes when done and reopens cold", async (t) => {
@@ -383,6 +390,171 @@ test("an hc subagent runs in a child terminal, closes when done and reopens cold
 	assert.equal(reopened.sessionFile, record.sessionFile);
 	assert.deepEqual(f.hc.runs()[1].params.argv, ["pi", "--session", record.sessionFile, "--model", "test-model", "--thinking", "medium"]);
 	assert.equal((await f.runner.store.launches()).find((item) => item.agentId === record.id)?.stage, "published");
+});
+
+/** Run two Pi-titled processes in a private foreground group, with the child publishing B over A. */
+async function nestedPi(t: test.TestContext, root: string, terminal: Terminal) {
+	const file = join(root, "nested.cjs");
+	writeFileSync(file, `
+		process.title = 'pi';
+		if (process.argv[2]) {
+			console.log(process.ppid + ' ' + process.pid);
+			process.stdin.once('data', () => process.exit());
+			setTimeout(() => process.exit(1), 15000);
+		} else {
+			require('node:child_process').spawn(process.execPath, [__filename, 'child'], { stdio: 'inherit' });
+		}
+	`);
+	const pty = spawn("script", ["-qec", 'exec "$NODE" "$FILE"', "/dev/null"], {
+		env: { ...process.env, SHELL: "/bin/sh", NODE: process.execPath, FILE: file },
+	});
+	const closed = once(pty, "close");
+	t.after(async () => { pty.stdin.end("\n"); await closed; });
+	const lines = createInterface({ input: pty.stdout });
+	const [line] = await Promise.race([once(lines, "line"), closed.then(() => { throw new Error("nested Pi exited before ready"); })]);
+	const [parent, child] = line.split(" ").map(Number);
+	terminal.pid = parent;
+	terminal.foreground = { pid: parent, name: "pi", argv: ["pi"], cwd: root };
+	terminal.labels[HC_SESSION_LABEL] = `${child}:B.jsonl`;
+	// A FuryBot launch alone cannot make a nested Pi a direct child of FuryBot.
+	terminal.argv = ["/bin/furybot", "open", "other", "--here"];
+	assert.equal(hcSession({ ...terminal, foreground: { ...terminal.foreground, name: "furybot" } }), "B.jsonl");
+}
+
+test("a nested Pi cannot hide a live parent session from cold resume", { skip: process.platform !== "linux" }, async (t) => {
+	const f = await fixture(t);
+	await f.complete();
+	f.advance();
+	await f.runner.maintain();
+	const record = await f.runner.resolve(f.ref.agentId);
+	assert.equal(record.paneState, "parked");
+	await nestedPi(t, f.root, f.hc.add("manual", { argv: ["pi", "--session", record.sessionFile], status: { app: "pi", state: "working" } }));
+	await assert.rejects(f.runner.resume(record.id, "continue"), /does not prove departure/);
+	assert.equal(f.hc.runs().length, 1);
+});
+
+test("a nested Pi cannot make reconciliation fail its running parent", { skip: process.platform !== "linux" }, async (t) => {
+	const f = await fixture(t);
+	await f.start();
+	const record = await f.runner.resolve(f.ref.agentId);
+	await nestedPi(t, f.root, f.hc.terminals.get(record.paneId)!);
+	await f.runner.reconcile(f.ref);
+	assert.equal((await f.runner.read(f.ref)).phase, "running");
+});
+
+test("a manual FuryBot join cannot hide a suspended Pi from maintenance or cold resume", { skip: process.platform !== "linux" }, async (t) => {
+	const owner = await fixture(t);
+	await owner.start();
+	const parked = await fixture(t);
+	await parked.complete();
+	parked.advance();
+	await parked.runner.maintain();
+	const record = await parked.runner.resolve(parked.ref.agentId);
+	assert.equal(record.paneState, "parked");
+
+	// Bash resumes the suspended job with fg after the manually started supervisor exits.
+	const file = join(owner.root, "jobs.cjs");
+	writeFileSync(file, `
+		process.title = 'pi';
+		if (process.argv[2] === 'first') {
+			console.log('first ' + process.pid);
+			process.kill(0, 'SIGTSTP');
+		} else if (process.argv[2] === 'join') {
+			process.title = 'furybot';
+			require('node:child_process').spawnSync(process.execPath, [__filename, process.ppid], { stdio: 'inherit' });
+		} else {
+			console.log('second ' + process.argv[2] + ' ' + process.ppid + ' ' + process.pid);
+			process.stdin.once('data', () => process.exit());
+			setTimeout(() => process.exit(1), 15000);
+		}
+	`);
+	const command = `exec bash -m -c '"$NODE" "$FILE" first; "$NODE" "$FILE" join; fg'`;
+	const pty = spawn("script", ["-qec", command, "/dev/null"], {
+		env: { ...process.env, SHELL: "/bin/sh", NODE: process.execPath, FILE: file },
+	});
+	const closed = once(pty, "close");
+	t.after(async () => { pty.stdin.end("\n"); await closed; });
+	let first: number | undefined;
+	for await (const line of createInterface({ input: pty.stdout })) {
+		if (line.startsWith("first ")) first = Number(line.slice(6));
+		if (!line.startsWith("second ")) continue;
+		const [shell, supervisor, child] = line.slice(7).split(" ").map(Number);
+		assert.match(readFileSync(`/proc/${first}/stat`, "utf8"), /^\d+ \(pi\) T /);
+		const manual = parked.hc.add("manual");
+		for (const terminal of [owner.parent, manual]) {
+			terminal.pid = shell;
+			terminal.argv = ["bash"];
+			terminal.foreground = { pid: supervisor, name: "furybot", argv: ["furybot", "join", "other", "--here"], cwd: "/" };
+			terminal.status = { app: "pi", state: "working" };
+			terminal.labels[HC_SESSION_LABEL] = `${child}:other.jsonl`;
+		}
+		assert.equal(hcSession({ ...manual, argv: ["furybot"] }), "other.jsonl");
+		assert.equal(hcSession(manual), undefined);
+		await owner.runner.maintain();
+		assert.equal((await owner.runner.read(owner.ref)).phase, "running");
+		assert.ok(owner.hc.terminals.has("t2"));
+		await assert.rejects(parked.runner.resume(record.id, "continue"), /does not prove departure/);
+		assert.equal(parked.hc.runs().length, 1);
+		return;
+	}
+	assert.fail("the second Pi failed to start");
+});
+
+test("a parked session reopens only when FuryBot's Pi provably runs another conversation", { skip: process.platform !== "linux" }, async (t) => {
+	const f = await fixture(t);
+	await f.complete();
+	f.advance();
+	await f.runner.maintain();
+	const record = await f.runner.resolve(f.ref.agentId);
+	assert.equal(record.paneState, "parked");
+	const supervisor = f.hc.add("t127r", {
+		argv: ["bash", "-ic", '"$@"; exec "$0" -i', "bash", "/bin/furybot", "join", "other"],
+		pid: 140245, foreground: { pid: 140298, name: "furybot", argv: ["furybot", "join", "other", "--here"], cwd: "/" },
+		status: { app: "pi", state: "working" }, labels: { [HC_SESSION_LABEL]: "140433:other.jsonl" },
+	});
+	const live = "140433 (pi) S 140298 140298 140245 34847 140298 4194304";
+	let stat = live;
+	t.mock.method(fs, "readFileSync", (path: string, encoding: BufferEncoding) => {
+		if (path !== "/proc/140433/stat") return readFileSync(path, encoding);
+		return stat;
+	});
+	const refuse = async () => {
+		await assert.rejects(f.runner.resume(record.id, "continue"), /does not prove departure/);
+		assert.equal(f.hc.runs().length, 1);
+	};
+	const client = createHcCli({}, { call: f.hc.call, focus: async () => null });
+	assert.equal((await client.getPane!(supervisor.address))?.session, "other.jsonl");
+	const furybot = supervisor.foreground!;
+	for (const name of ["bash", "node"]) {
+		supervisor.foreground = { ...furybot, name, argv: [name] };
+		await refuse();
+	}
+	supervisor.foreground = furybot;
+	supervisor.status = { app: "claude-code", state: "working" };
+	await refuse(); // Even a live Pi needs matching app status.
+	stat = live.replace("(pi)", "(claude)");
+	await refuse(); // A supervised Claude can retain its previous conversation's label after /clear.
+	supervisor.status = { app: "pi", state: "working" };
+	stat = live;
+	const remote = { ...supervisor, address: "hermes/t127r" };
+	assert.equal(hcSession(remote), undefined, "a remote PID must never consult local procfs");
+	supervisor.labels[HC_SESSION_LABEL] = `140433:${record.sessionFile.split(/[\\/]/).pop()}`;
+	await refuse();
+	supervisor.labels[HC_SESSION_LABEL] = "140433:other.jsonl";
+	for (const stale of [live.replace("140298", "123"), live.replace("140245", "123"), live.replace("34847 140298", "34847 123"), live.replace("(pi)", "(bash)")]) {
+		stat = stale;
+		assert.equal(hcSession(supervisor), undefined);
+	}
+	stat = live.replace(" S ", " Z ");
+	await refuse(); // Stale label, no live publisher.
+	stat = live;
+	f.hc.add("unknown", { argv: ["pi"], labels: { [HC_AGENT_LABEL]: "unknown" } });
+	await refuse();
+	f.hc.terminals.delete("unknown");
+	f.hc.add("t695", { argv: ["claude"], status: { app: "claude-code", state: "working" } });
+	await f.runner.resume(record.id, "continue");
+	assert.equal(f.hc.runs().length, 2);
+	assert.equal((await f.runner.resolve(record.id)).sessionFile, record.sessionFile);
 });
 
 test("completed Windows Pi child terminals close without losing their result or cold-resume conversation", async (t) => {

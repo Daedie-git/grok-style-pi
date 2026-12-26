@@ -35,20 +35,27 @@ export function createPngStream(onFrame: (data: string) => void) {
 	};
 }
 
-/** Pace frames ourselves: ffmpeg's -re produces bursts and long gaps near repeated input timestamps. */
-export function playVideoFrames(path: string, onFrame: (data: string) => void, onError: (error: string) => void): () => void {
+/**
+ * Play a video once: a loop would keep decoding in a terminal nobody looks at. `onEnd` follows its last frame.
+ * Pace frames ourselves: ffmpeg's -re produces bursts and long gaps near repeated input timestamps.
+ */
+export function playVideoFrames(path: string, onFrame: (data: string) => void, onError: (error: string) => void, onEnd: () => void): () => void {
 	const child: ChildProcessWithoutNullStreams = spawn("ffmpeg", [
-		"-nostdin", "-v", "error", "-stream_loop", "-1", "-i", path,
-		"-vf", "fps=15,scale=320:180:force_original_aspect_ratio=decrease", "-an",
+		"-nostdin", "-v", "error", "-i", path,
+		// Without eof_action a clip shorter than half a preview frame yields no frame at all.
+		"-vf", "fps=15:eof_action=pass,scale=320:180:force_original_aspect_ratio=decrease", "-an",
 		"-f", "image2pipe", "-vcodec", "png", "pipe:1",
 	], { stdio: ["pipe", "pipe", "pipe"], env: hostEnv() });
 	const frames: string[] = [];
-	const receive = createPngStream(data => { frames.push(data); if (frames.length >= 3) child.stdout.pause(); });
+	const receive = createPngStream(data => { received = true; frames.push(data); if (frames.length >= 3) child.stdout.pause(); });
 	let stopped = false;
+	let received = false;
+	let decoded = false;
 	let diagnostic = "";
 	const timer = setInterval(() => {
 		const frame = frames.shift();
 		if (frame) onFrame(frame);
+		else if (decoded) { stop(); onEnd(); return; }
 		if (frames.length <= 1) child.stdout.resume();
 	}, 1000 / 15);
 	child.stdout.on("data", (chunk: Buffer) => {
@@ -58,7 +65,12 @@ export function playVideoFrames(path: string, onFrame: (data: string) => void, o
 	});
 	child.stderr.on("data", (chunk: Buffer) => { diagnostic = (diagnostic + chunk.toString()).slice(-500); });
 	child.on("error", (error) => { if (!stopped) { onError(error.message); stop(); } });
-	child.on("close", (code) => { if (!stopped) { onError(diagnostic.trim() || `Video playback stopped (exit ${code}).`); stop(); } });
+	child.on("close", (code) => {
+		if (stopped) return;
+		if (code === 0 && received) { decoded = true; return; }
+		onError(diagnostic.trim() || `Video playback stopped (exit ${code}).`);
+		stop();
+	});
 	function stop() {
 		if (stopped) return;
 		stopped = true;

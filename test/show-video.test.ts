@@ -56,7 +56,7 @@ exec sleep 5
 	process.env.LD_LIBRARY_PATH = dir;
 	let stop = () => {};
 	try {
-		const frame = await new Promise<string>((resolve, reject) => { stop = playVideoFrames(join(dir, "clip.mp4"), resolve, error => reject(new Error(error))); });
+		const frame = await new Promise<string>((resolve, reject) => { stop = playVideoFrames(join(dir, "clip.mp4"), resolve, error => reject(new Error(error)), () => {}); });
 		assert.ok(frame.startsWith("iVBORw0"));
 		assert.equal(process.env.LD_LIBRARY_PATH, dir, "Pi retains the build shell environment");
 	} finally {
@@ -123,11 +123,92 @@ test("video diamond plays real frames, closes its process, and keeps media out o
 		assert.equal(next.state.grokVideo?.stop, undefined, "session shutdown stops playback");
 		const times: number[] = [];
 		const start = performance.now();
-		const stop = playVideoFrames(file, () => times.push(performance.now() - start), error => assert.fail(error));
-		try { await new Promise(resolve => setTimeout(resolve, 2600)); }
-		finally { stop(); }
-		assert.ok(times.length >= 25, `expected animated frames over multiple loops, got ${times.length}`);
-		assert.ok(times.slice(1).every((time, index) => time - times[index] < 400), "looping playback must not stall on a frame");
+		let stop = () => {};
+		try {
+			await new Promise<void>((resolve, reject) => {
+				const late = setTimeout(() => reject(new Error("playback did not end")), 5000);
+				stop = playVideoFrames(file, () => times.push(performance.now() - start), error => reject(new Error(error)), () => { clearTimeout(late); resolve(); });
+			});
+		} finally { stop(); }
+		assert.ok(times.length >= 14 && times.length <= 16, `expected one second of frames once, got ${times.length}`);
+		assert.ok(times.slice(1).every((time, index) => time - times[index] < 400), "playback must not stall on a frame");
+	} finally { video.dispose(); setCapabilities(capabilities); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a clip of a single short frame shows that frame", { skip: spawnSync("ffmpeg", ["-version"], { stdio: "ignore" }).status !== 0 }, async () => {
+	const dir = mkdtempSync(join(tmpdir(), "grok-video-short-"));
+	const file = join(dir, "clip.mp4");
+	let stop = () => {};
+	try {
+		const generated = spawnSync("ffmpeg", ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=64x64:rate=60", "-frames:v", "1", "-pix_fmt", "yuv420p", "-y", file], { timeout: 10_000 });
+		assert.equal(generated.status, 0, generated.stderr?.toString());
+		let frames = 0;
+		await new Promise<void>((resolve, reject) => { stop = playVideoFrames(file, () => frames++, error => reject(new Error(error)), resolve); });
+		assert.equal(frames, 1);
+	} finally { stop(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a video that played to its end keeps its last frame and replays only when reopened", { skip: spawnSync("ffmpeg", ["-version"], { stdio: "ignore" }).status !== 0 }, async () => {
+	const dir = mkdtempSync(join(tmpdir(), "grok-video-end-"));
+	const file = join(dir, "clip.mp4");
+	const video = createShowVideoTool(dir);
+	const capabilities = getCapabilities();
+	setCapabilities({ ...capabilities, images: "kitty" });
+	try {
+		const generated = spawnSync("ffmpeg", ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=64x64:rate=8", "-t", "0.5", "-pix_fmt", "yuv420p", "-y", file], { timeout: 10_000 });
+		assert.equal(generated.status, 0, generated.stderr?.toString());
+		const result = await video.execute("call", { path: file }, undefined, undefined, { cwd: dir });
+		const state: { grokVideo?: { open: boolean; error?: string; frame?: string; stop?: () => void } } = {};
+		const context = { state, showImages: true, invalidate() {} };
+		const header = video.renderCall({ path: file }, theme, context);
+		const render = (expanded: boolean) => video.renderResult(result, { expanded }, theme, context).render(80);
+		const ended = async () => {
+			assert.equal(typeof state.grokVideo?.stop, "function", "the video plays");
+			for (const deadline = performance.now() + 5000; state.grokVideo?.stop;) {
+				assert.ok(performance.now() < deadline, "playback did not end");
+				await new Promise(resolve => setTimeout(resolve, 20));
+			}
+			assert.equal(state.grokVideo?.error, undefined);
+			assert.ok(state.grokVideo?.frame);
+		};
+		render(false);
+		await ended();
+		assert.ok(render(false).length > 1, "the last frame stays");
+		assert.equal(state.grokVideo?.stop, undefined, "drawing again must not replay");
+		header.handleMouse(click);
+		header.handleMouse(click);
+		render(false);
+		await ended();
+		render(true);
+		render(false);
+		assert.deepEqual(render(false), [], "collapsing every diamond closes it");
+		render(true);
+		await ended();
+		// Closed by a click, reopened by expanding every diamond.
+		render(false);
+		header.handleMouse(click);
+		render(false);
+		await ended();
+		header.handleMouse(click);
+		render(true);
+		await ended();
+		// Closed because a newer video plays.
+		render(false);
+		header.handleMouse(click);
+		render(false);
+		await ended();
+		header.handleMouse(click);
+		header.handleMouse(click);
+		render(false);
+		const newer = { state: {}, showImages: true, invalidate() {} };
+		video.renderResult(result, { expanded: false }, theme, newer).render(80);
+		assert.equal(state.grokVideo?.open, false);
+		render(true);
+		await ended();
+		render(false);
+		state.grokVideo!.error = "failed before";
+		render(true);
+		await ended();
 	} finally { video.dispose(); setCapabilities(capabilities); rmSync(dir, { recursive: true, force: true }); }
 });
 

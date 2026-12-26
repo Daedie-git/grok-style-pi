@@ -23,10 +23,16 @@ type VideoState = {
 export function createShowVideoTool(cwd: string, hooks: { onModifierOpen?: (target: OpenTarget) => void } = {}) {
 	const active = new Set<VideoState>();
 	let disposed = false;
-	function stop(state: VideoState) {
+	/** End decoding but keep the last frame, which also tells the renderer not to play again. */
+	function finish(state: VideoState) {
 		state.stop?.();
 		state.stop = undefined;
 		active.delete(state);
+	}
+	function stop(state: VideoState) {
+		finish(state);
+		state.frame = undefined;
+		state.image = undefined;
 	}
 	function click(event: TuiMouseEvent, surface: "header" | "body", state: VideoState | undefined, invalidate: (() => void) | undefined, path: string | undefined) {
 		if (disposed) return undefined;
@@ -36,7 +42,7 @@ export function createShowVideoTool(cwd: string, hooks: { onModifierOpen?: (targ
 			invalidate() {
 				if (!state) return;
 				if (!state.open) stop(state);
-				else { state.error = undefined; state.frame = undefined; state.image = undefined; }
+				else state.error = undefined;
 				invalidate?.();
 			},
 		});
@@ -76,13 +82,12 @@ export function createShowVideoTool(cwd: string, hooks: { onModifierOpen?: (targ
 					owner.grokVideo.expanded = options.expanded;
 					owner.grokVideo.open = options.expanded;
 					if (!options.expanded) stop(owner.grokVideo);
+					else owner.grokVideo.error = undefined;
 				}
 				owner.grokVideo.onUpdate = context?.invalidate;
 				owner.grokVideo.showImages = context?.showImages !== false;
 				if (!owner.grokVideo.showImages || context?.isError) {
 					stop(owner.grokVideo);
-					owner.grokVideo.frame = undefined;
-					owner.grokVideo.image = undefined;
 				}
 			}
 			const state = owner?.grokVideo;
@@ -98,10 +103,8 @@ export function createShowVideoTool(cwd: string, hooks: { onModifierOpen?: (targ
 					const imagesEnabled = (state?.showImages ?? context?.showImages !== false) && Boolean(getCapabilities().images);
 					if (!imagesEnabled && state) {
 						stop(state);
-						state.frame = undefined;
-						state.image = undefined;
 					}
-					if (state && path && imagesEnabled && !state.stop && !state.error) {
+					if (state && path && imagesEnabled && !state.stop && !state.error && !state.image) {
 						// Reconstructed transcript rows must not leave several decoders running.
 						for (const playing of active) {
 							if (playing === state) continue;
@@ -115,7 +118,7 @@ export function createShowVideoTool(cwd: string, hooks: { onModifierOpen?: (targ
 							state.image = new Image(frame, "image/png", { fallbackColor: text => theme.fg("toolOutput", text) },
 								{ maxWidthCells: 60, maxHeightCells: 14, imageId: state.image?.getImageId() });
 							state.onUpdate?.();
-						}, (error) => { state.error = sanitizeToolText(error).slice(0, 500); stop(state); state.onUpdate?.(); });
+						}, (error) => { state.error = sanitizeToolText(error).slice(0, 500); stop(state); state.onUpdate?.(); }, () => finish(state));
 						if (state.error) stop(state);
 					}
 					if (state?.error) return [truncateToWidth(theme.fg("error", state.error), width)];
@@ -130,8 +133,6 @@ export function createShowVideoTool(cwd: string, hooks: { onModifierOpen?: (targ
 			for (const state of active) {
 				state.open = false;
 				stop(state);
-				state.frame = undefined;
-				state.image = undefined;
 				state.onUpdate = undefined;
 			}
 		},

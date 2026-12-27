@@ -8,6 +8,7 @@ import { createHerdrSubagents, type HerdrSubagentOptions } from "../packages/her
 import type { HerdrBackendHandle } from "../packages/herdr-runner/src/backend.ts";
 import { installSkillPrompt } from "../packages/subagent-engine/src/skill-prompt.ts";
 import { HerdrBackendAdapter } from "../packages/subagent-engine/src/backends/herdr.ts";
+import { canonicalAgentType } from "../packages/subagent-engine/src/definitions/names.ts";
 import type { Engine } from "../packages/subagent-engine/src/engine.ts";
 import { createSubagentEngine, inChildContext, type SubagentEngineOptions } from "../packages/subagent-engine/src/extension.ts";
 import { selectSubagentRuntime, withoutTerminalHost } from "../src/subagents/runtime.ts";
@@ -22,7 +23,7 @@ const ONLY = `Only for reviews (subagent_type ${REVIEWS.join(" or ")}) and, with
 
 /** Why a new agent, or a workflow of them (no type), is refused while the user's switch says furycrew. */
 export function refusedLaunch({ agentType, machine }: { agentType?: string; machine?: string }, env: NodeJS.ProcessEnv): string | undefined {
-	if (!furycrewRunsLocalAgents(env) || machine || (agentType && REVIEWS.includes(agentType))) return undefined;
+	if (machine || (agentType && REVIEWS.includes(agentType)) || !furycrewRunsLocalAgents(env)) return undefined;
 	countRefusal("pi", agentType ? "Agent" : "Workflow", env);
 	return ONLY;
 }
@@ -42,7 +43,10 @@ export async function loadSubagentExtension(
 	}
 	// The model reads this before its first launch; `refusedLaunch` decides at each one.
 	const described: ExtensionFactory = announcesFurycrew(env)
-		? (target) => registerToolExtension(target, herdr ? load.herdr : load.current, tool => tool.name === "Agent" ? { ...tool, description: `${ONLY}\n\n${tool.description}` } : tool)
+		? (target) => registerToolExtension(target, herdr ? load.herdr : load.current, tool => {
+			const notice = tool.name === "Agent" ? ONLY : ["Workflow", "RunWorkflow"].includes(tool.name) ? `Off. ${FURYCREW_INSTEAD}` : undefined;
+			return notice ? { ...tool, description: `${notice}\n\n${tool.description}` } : tool;
+		})
 		: herdr ? load.herdr : load.current;
 	await registerStyledSubagents(pi, described, styling, styleTool, herdr);
 }
@@ -74,7 +78,12 @@ export function createGrokSubagents(options: {
 			if (event.toolName === "clock__sleep" && codexMode?.() && current?.hasPendingRootInput()) wakeCodexSleep?.();
 		});
 		pi.on("tool_call", event => {
-			const reason = ["Workflow", "RunWorkflow"].includes(event.toolName) ? refusedLaunch({}, env) : undefined;
+			const { machine, subagent_type } = event.input as { machine?: string; subagent_type?: string };
+			// The engine judges agents itself. One that a /reload kept from an older version cannot, so what the model asks for
+			// is judged here; only its children that already run can still start agents, until they finish.
+			const reason = ["Workflow", "RunWorkflow"].includes(event.toolName) ? refusedLaunch({}, env)
+				: event.toolName === "Agent" && current && !current.judgesLaunches
+					? refusedLaunch({ agentType: canonicalAgentType(subagent_type?.trim() || "general-purpose"), machine: machine?.trim() }, env) : undefined;
 			return reason ? { block: true, reason } : undefined;
 		});
 		pi.on("session_shutdown", () => { unsubscribe?.(); unsubscribe = undefined; });

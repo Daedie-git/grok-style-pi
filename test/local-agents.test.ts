@@ -34,6 +34,7 @@ test("the switch leaves Pi's own agents only reviews and other machines, and fol
 	assert.equal(readFileSync(join(root, "furycrew-refused.jsonl"), "utf8").trim().split("\n").length, 3);
 	// A broken file stops a launch with its name, and never the start of Pi.
 	say("{");
+	assert.equal(refusedLaunch({ agentType: "review" }, env), undefined);
 	assert.throws(() => refusedLaunch({ agentType: "explore" }, env), /subagents\.json must say/);
 	assert.equal(await described(), "Original");
 	assert.match(sessionContext([], "hc", true), /only for reviews.*furycrew/);

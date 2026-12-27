@@ -269,6 +269,7 @@ test("grok-style.json configures each canonical agent type without changing expl
 });
 
 test("while furycrew runs local agents every launch is judged as the engine resolves it, also from a child that ran before", { timeout: 15000 }, async (t) => {
+	mkdirSync(resolve("captures"), { recursive: true });
 	const config = mkdtempSync(join(resolve("captures"), "local-agents-"));
 	t.after(() => rmSync(config, { recursive: true, force: true }));
 	const launch = (subagent_type: string, more: object = {}) => ({ name: "Agent", args: { subagent_type, description: subagent_type, prompt: "work", run_in_background: false, ...more } });
@@ -283,6 +284,29 @@ test("while furycrew runs local agents every launch is judged as the engine reso
 	assert.deepEqual(h.extensionErrors, []);
 	assert.deepEqual(h.engine.agentSnapshots().map((agent) => agent.agentType), ["general-purpose", "review"]);
 	assert.match(JSON.stringify(h.children[0].messages), /mcp__furycrew__start/);
+});
+
+test("a workflow that runs when furycrew takes over still finishes, a new one is refused, and the user's own launch is not", { timeout: 15000 }, async (t) => {
+	mkdirSync(resolve("captures"), { recursive: true });
+	const config = mkdtempSync(join(resolve("captures"), "local-agents-"));
+	t.after(() => rmSync(config, { recursive: true, force: true }));
+	const script = "export const meta = { name: 'two', description: 'two agents' };\nawait agent('first'); return await agent('second');";
+	const workflow = { name: "Workflow", args: { script } };
+	let again = false;
+	const h = await fixture(t, ({ index }) => index === 0 || (again && !(again = false)) ? { tools: [workflow] } : { text: "done" }, () => {
+		writeFileSync(join(config, "subagents.json"), JSON.stringify({ local: "furycrew" }));
+		return { text: "child" };
+	}, true, { env: { XDG_CONFIG_HOME: config, XDG_STATE_HOME: config, PI_WORKFLOW_APPROVE: "1" }, delegation: { maxSubagentDepth: 1, workflowsEnabled: true } });
+	await h.session.prompt("Run it");
+	await until(() => h.children.length === 2 && h.engine.agentSnapshots().every((agent) => !agent.running));
+	again = true;
+	await h.session.prompt("Run it again");
+	assert.match(JSON.stringify(h.session.messages), /Only for reviews.*mcp__furycrew__start/);
+	assert.equal(h.children.length, 2);
+	const own = { toolCallId: "own", ctx: h.session.extensionRunner.createContext(), origin: "user" as const };
+	await h.engine.spawn({ subagent_type: "explore", description: "own", prompt: "work", run_in_background: false }, { isFork: false } as never, own);
+	assert.equal(h.children.length, 3);
+	assert.deepEqual(h.extensionErrors, []);
 });
 
 test("host delegation limits govern tools, child admission and diagnostics across reload", { timeout: 15000 }, async (t) => {

@@ -265,7 +265,7 @@ The extension refreshes that handler when a session starts. Its `Exec` line is u
 
 ## Activity controls
 
-`{"local": "furycrew"}` in `~/.config/subagents.json` hands local agents to furycrew: `Agent` then only launches reviews and agents on another machine, and refuses the rest with what to use instead. Without the file, or with `"own"`, everything stays as described here.
+`{"local": "furycrew"}` in `~/.config/subagents.json` hands local agents to furycrew: `Agent` then only launches reviews and agents on another machine, and refuses the rest with what to use instead. New workflows are refused too; agents and workflows that already run finish, and a skill that you start yourself still runs its agent. After a `/reload` from a version without this switch, agents that were running can still start others until they finish. Without the file, or with `"own"`, everything stays as described here.
 
 Load `integrations/subagents.ts` instead of the default Grok entrypoint to use the bundled [subagent engine](packages/subagent-engine/README.md). It always installs the engine, inside or outside Herdr, with in-process Pi sessions as the default backend. Disable the former Pi Subagents extension to avoid duplicate tools; no globally installed subagent package is required. The engine owns `Agent`, `YieldToAgents`, `SendMessage`, `MessageQueue`, `TaskStop`, the four shared-task tools, and `Workflow` (`RunWorkflow` alias).
 

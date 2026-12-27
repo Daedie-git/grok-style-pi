@@ -362,12 +362,12 @@ export class SidecarCli {
 			if (record) this.assertBinding(record, globals);
 			this.assertProfile(record, globals);
 			const role = record?.role ?? globals.role ?? "adversarial-reviewer";
+			if (options.review && !REVIEW_AGENTS[role]) throw new UsageError(`slot ${globals.slot} is not a reviewer; use another slot`);
 			// A slot that exists still gets answers and notes, so that its task can finish. All else would be a new one.
 			if (!(record && ["answer", "note"].includes(kind)) && !REVIEW_AGENTS[role] && !(record ? record.machine : globals.machine) && furycrewRunsLocalAgents(this.env)) {
 				countRefusal("claude", `${role} sidecar`, this.env);
 				throw new UsageError(`no local ${role} sidecars now. ${FURYCREW_INSTEAD} Sidecars stay for reviews and, with --machine, for work on other machines`);
 			}
-			if (options.review && !REVIEW_AGENTS[role]) throw new UsageError(`slot ${globals.slot} is not a reviewer; use another slot`);
 			if (kind === "reject" && options.review && options.review !== record?.review) throw new UsageError("the slot's review changed while launching the rejection; check its latest report");
 			options.prepare?.(record ? record.machine : globals.machine);
 			const checks = new Checks(this.dir, slot.name);

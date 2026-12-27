@@ -399,6 +399,9 @@ export class Engine {
 		return callerStop === "user" || callerStop === "session-end" ? callerStop : "parent";
 	}
 
+	/** Whether `spawn` asks `refuseLaunch`. An engine that a /reload adopts from an older version does not have this. */
+	readonly judgesLaunches?: boolean = true;
+
 	get inPaneChild(): boolean {
 		return this.paneRuns.available() && !this.paneRuns.defaultsHere();
 	}

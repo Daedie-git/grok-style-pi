@@ -114,6 +114,8 @@ export interface EngineDeps {
 	/** The Claude models subagents may run, first as Claude Code's default; defaults to DEFAULT_CLAUDE_MODELS. */
 	claudeModels?: string[];
 	now?: () => number;
+	/** The host's reason to refuse a new agent, asked for every launch, nested ones included, but not for agents of a workflow that runs. */
+	refuseLaunch?: (launch: { agentType: string; machine?: string }) => string | undefined;
 	/** Installs the child-side tools and policy handlers into a child session. Supplied by the extension wiring. */
 	childInstaller: (engine: Engine, caller: Caller) => (pi: ExtensionAPI) => void;
 	/** Test hook forwarded to the backend. */
@@ -187,7 +189,7 @@ export class Engine {
 	 * Rebind runtime-scoped dependencies after a reload handover: children created from now on must use the new runtime's
 	 * policy (autonomy) and installers, not closures captured by the runtime that created this engine.
 	 */
-	rebindRuntime(deps: Pick<EngineDeps, "childInstaller"> & Partial<Pick<EngineDeps, "limits" | "taskHooks" | "paneDefault" | "agentDefaults" | "claudeModels" | "snapshotChildRequest">>): void {
+	rebindRuntime(deps: Pick<EngineDeps, "childInstaller"> & Partial<Pick<EngineDeps, "limits" | "taskHooks" | "paneDefault" | "agentDefaults" | "claudeModels" | "snapshotChildRequest" | "refuseLaunch">>): void {
 		this.deps = { ...this.deps, ...deps };
 		this.tasks = undefined;
 	}
@@ -414,6 +416,9 @@ export class Engine {
 		if (skill && "error" in skill) return error(skill.error);
 		const selected = skill ? { definition: skill.definition } : selectDefinition(set, requestedType);
 		if (!selected.definition) return error(("error" in selected && selected.error) || `Unknown agent type "${requestedType}".`);
+		const refused = invocation.internal || invocation.origin === "user" ? undefined
+			: this.deps.refuseLaunch?.({ agentType: canonicalAgentType(selected.definition.agentType), machine: params.machine?.trim() || undefined });
+		if (refused) return error(refused);
 		const defaults = this.deps.agentDefaults?.[selected.definition.agentType];
 		const definition = {
 			...selected.definition,

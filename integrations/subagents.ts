@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { ExtensionAPI, ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { installGrokStyle, type InstallDeps } from "../extensions/install.ts";
 import { childCodexRequest } from "../src/extension/codex/child.ts";
-import type { ToolTransform } from "../src/tools/register-extension.ts";
+import { registerToolExtension, type ToolTransform } from "../src/tools/register-extension.ts";
 import { createHerdrSubagents, type HerdrSubagentOptions } from "../packages/herdr-subagents/src/herdr/extension.ts";
 import type { HerdrBackendHandle } from "../packages/herdr-runner/src/backend.ts";
 import { installSkillPrompt } from "../packages/subagent-engine/src/skill-prompt.ts";
@@ -11,9 +11,21 @@ import { HerdrBackendAdapter } from "../packages/subagent-engine/src/backends/he
 import type { Engine } from "../packages/subagent-engine/src/engine.ts";
 import { createSubagentEngine, inChildContext, type SubagentEngineOptions } from "../packages/subagent-engine/src/extension.ts";
 import { selectSubagentRuntime, withoutTerminalHost } from "../src/subagents/runtime.ts";
+import { announcesFurycrew, countRefusal, FURYCREW_INSTEAD, furycrewRunsLocalAgents } from "../packages/herdr-runner/src/local-agents.ts";
 import { registerStyledSubagents } from "../src/subagents/result-style.ts";
 import { createHerdrNotificationRenderer } from "../src/subagents/notification-style.ts";
 import { loadClaudeModels, loadSubagentSettings } from "../src/subagents/settings.ts";
+
+/** What stays with Pi's own agents while furycrew runs the local ones. */
+const REVIEWS = ["review", "adversarial-reviewer"];
+const ONLY = `Only for reviews (subagent_type ${REVIEWS.join(" or ")}) and, with machine, for work on other machines. ${FURYCREW_INSTEAD}`;
+
+/** Why a new agent, or a workflow of them (no type), is refused while the user's switch says furycrew. */
+export function refusedLaunch({ agentType, machine }: { agentType?: string; machine?: string }, env: NodeJS.ProcessEnv): string | undefined {
+	if (!furycrewRunsLocalAgents(env) || machine || (agentType && REVIEWS.includes(agentType))) return undefined;
+	countRefusal("pi", agentType ? "Agent" : "Workflow", env);
+	return ONLY;
+}
 
 export async function loadSubagentExtension(
 	pi: ExtensionAPI,
@@ -28,7 +40,11 @@ export async function loadSubagentExtension(
 			pi.registerMessageRenderer(type, createHerdrNotificationRenderer());
 		}
 	}
-	await registerStyledSubagents(pi, herdr ? load.herdr : load.current, styling, styleTool, herdr);
+	// The model reads this before its first launch; `refusedLaunch` decides at each one.
+	const described: ExtensionFactory = announcesFurycrew(env)
+		? (target) => registerToolExtension(target, herdr ? load.herdr : load.current, tool => tool.name === "Agent" ? { ...tool, description: `${ONLY}\n\n${tool.description}` } : tool)
+		: herdr ? load.herdr : load.current;
+	await registerStyledSubagents(pi, described, styling, styleTool, herdr);
 }
 
 /** Preserve the implicit remote worker path of existing combined installations. */
@@ -57,6 +73,10 @@ export function createGrokSubagents(options: {
 		pi.on("tool_call", event => {
 			if (event.toolName === "clock__sleep" && codexMode?.() && current?.hasPendingRootInput()) wakeCodexSleep?.();
 		});
+		pi.on("tool_call", event => {
+			const reason = ["Workflow", "RunWorkflow"].includes(event.toolName) ? refusedLaunch({}, env) : undefined;
+			return reason ? { block: true, reason } : undefined;
+		});
 		pi.on("session_shutdown", () => { unsubscribe?.(); unsubscribe = undefined; });
 		let handle: HerdrBackendHandle | undefined;
 		let detach: (() => void) | undefined;
@@ -72,6 +92,7 @@ export function createGrokSubagents(options: {
 		const settingsPath = options.engine?.agentDir ? join(options.engine.agentDir, "grok-style.json") : undefined;
 		const engine = createSubagentEngine({
 			...options.engine,
+			refuseLaunch: launch => refusedLaunch(launch, env),
 			snapshotChildRequest() {
 				const snapshot = codexMode?.();
 				if (!snapshot) return options.engine?.snapshotChildRequest?.();

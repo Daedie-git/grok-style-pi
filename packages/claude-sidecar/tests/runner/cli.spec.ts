@@ -146,6 +146,36 @@ test("piModel selects the pi model unless overridden by SIDECAR_MODEL or --model
 	assert.match((await f.runWith({ env: { SIDECAR_CONFIG_FILE: config } }, "ask", "x")).stderr, /runs Claude Code; use adversarial-reviewer/);
 });
 
+test("while furycrew runs local agents, only reviews start, and what runs finishes", async (t) => {
+	const f = fixture(t, (_prompt, n) => n === 1 ? { type: "needs-answer", result: "Which?" } : { type: "completed", result: "done" });
+	const env = { XDG_CONFIG_HOME: join(f.root, "config"), XDG_STATE_HOME: f.root };
+	const file = join(f.root, "config", "subagents.json");
+	mkdirSync(join(f.root, "config"));
+	const run = (...args: string[]) => f.runWith({ env }, ...args);
+	assert.equal((await run("--slot", "2", "--role", "implementer", "ask", "x")).code, EXIT.question);
+	writeFileSync(file, JSON.stringify({ local: "furycrew" }));
+	assert.equal((await run("--slot", "2", "answer", "this one")).code, EXIT.report);
+	for (const args of [["--slot", "2", "ask", "more"], ["--slot", "2", "steer", "more"], ...["ask", "note", "plan"].map((command) => ["--slot", "3", "--role", "explorer", command, command === "plan" ? file : "x"])]) {
+		const refused = await run(...args);
+		assert.equal(refused.code, EXIT.failed);
+		assert.match(refused.stderr, /no local (implementer|explorer) sidecars now.*mcp__furycrew__start/);
+	}
+	assert.equal(f.prompts.length, 2);
+	const counted = readFileSync(join(f.root, "furycrew-refused.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line).tool);
+	assert.deepEqual(counted, ["implementer sidecar", "implementer sidecar", ...Array(3).fill("explorer sidecar")]);
+	// A slot on another machine is not refused; it fails later here, as there is no such machine.
+	assert.doesNotMatch((await run("--slot", "4", "--machine", "lappy", "--role", "implementer", "ask", "x")).stderr, /furycrew/);
+	const other = fixture(t, () => ({ type: "completed", result: "done" }));
+	const review = await other.runWith({ env }, "ask", "review this");
+	assert.equal(review.code, EXIT.report, review.stderr);
+	for (const bad of ["{", "null", JSON.stringify({ local: "old" })]) {
+		writeFileSync(file, bad);
+		assert.match((await run("--slot", "5", "--role", "explorer", "ask", "x")).stderr, /must say/);
+	}
+	writeFileSync(file, JSON.stringify({ local: "own" }));
+	assert.equal((await run("--slot", "2", "ask", "more")).code, EXIT.report);
+});
+
 test("Pi model shorthand uses the role or slot provider and refuses unmatched bare IDs before launch", async (t) => {
 	const f = fixture(t, () => ({ type: "completed", result: "done" }));
 	const config = join(f.root, "config.json");

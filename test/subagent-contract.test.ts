@@ -39,7 +39,7 @@ async function fixture(t: TestContext, parent: Script, child: Script, autonomy =
 	const features = { ...Object.fromEntries(Object.keys(defaultFeatures).map((key) => [key, false])), toolStyling: true, autonomy } as typeof defaultFeatures;
 	const loader = new DefaultResourceLoader({
 		cwd: root, agentDir, settingsManager: settings, noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
-		extensionFactories: [createGrokSubagents({ env: {}, style: { features }, engine: {
+		extensionFactories: [createGrokSubagents({ env: options.env ?? {}, style: { features }, engine: {
 			env: options.env ?? {}, agentDir, homeDir: root, modelRuntime: async () => runtime,
 			onEngine(created) { engine = created; adapter?.dispose(); adapter = new SubagentAdapter(created, (entry) => { if (!activity.includes(entry)) activity.push(entry); }); },
 			onSessionCreated(session) { children.push(session); session.agent.streamFunction = scripted(child, () => {}) as never; },
@@ -266,6 +266,23 @@ test("grok-style.json configures each canonical agent type without changing expl
 	assert.equal(explicit.model, "anthropic/claude-sonnet-5-5");
 	assert.equal(explicit.effort, "high");
 	assert.equal(h.children.filter((child) => child.model?.id === "claude-opus-5-5" && child.thinkingLevel === "low").length, 5);
+});
+
+test("while furycrew runs local agents every launch is judged as the engine resolves it, also from a child that ran before", { timeout: 15000 }, async (t) => {
+	const config = mkdtempSync(join(resolve("captures"), "local-agents-"));
+	t.after(() => rmSync(config, { recursive: true, force: true }));
+	const launch = (subagent_type: string, more: object = {}) => ({ name: "Agent", args: { subagent_type, description: subagent_type, prompt: "work", run_in_background: false, ...more } });
+	const h = await fixture(t, ({ index }) => index === 0 ? { tools: [launch("general-purpose")] }
+		: index === 1 ? { tools: [launch("Review"), launch("explore"), launch("explore", { machine: "  " })] } : { text: "done" }, ({ index, messages }) => {
+		if (index > 0 || !JSON.stringify(messages).includes("work")) return { text: "child" };
+		if (h.children.length > 1) return { text: "reviewed" };
+		writeFileSync(join(config, "subagents.json"), JSON.stringify({ local: "furycrew" }));
+		return { tools: [launch("plan")] };
+	}, true, { env: { XDG_CONFIG_HOME: config, XDG_STATE_HOME: config }, delegation: { maxSubagentDepth: 3, workflowsEnabled: false } });
+	await h.session.prompt("Launch them");
+	assert.deepEqual(h.extensionErrors, []);
+	assert.deepEqual(h.engine.agentSnapshots().map((agent) => agent.agentType), ["general-purpose", "review"]);
+	assert.match(JSON.stringify(h.children[0].messages), /mcp__furycrew__start/);
 });
 
 test("host delegation limits govern tools, child admission and diagnostics across reload", { timeout: 15000 }, async (t) => {

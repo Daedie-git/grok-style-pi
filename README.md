@@ -265,6 +265,8 @@ The extension refreshes that handler when a session starts. Its `Exec` line is u
 
 ## Activity controls
 
+`{"local": "furycrew"}` in `~/.config/subagents.json` hands local agents to furycrew: `Agent` then only launches reviews and agents on another machine, and refuses the rest with what to use instead. Without the file, or with `"own"`, everything stays as described here.
+
 Load `integrations/subagents.ts` instead of the default Grok entrypoint to use the bundled [subagent engine](packages/subagent-engine/README.md). It always installs the engine, inside or outside Herdr, with in-process Pi sessions as the default backend. Disable the former Pi Subagents extension to avoid duplicate tools; no globally installed subagent package is required. The engine owns `Agent`, `YieldToAgents`, `SendMessage`, `MessageQueue`, `TaskStop`, the four shared-task tools, and `Workflow` (`RunWorkflow` alias).
 
 Background agent and workflow reports stay out of the main conversation while the coordinator works. Questions and direct messages still arrive after the current tool batch. When the coordinator needs results, it calls `YieldToAgents` alone. Ready reports arrive together. If none are ready, Pi goes idle without blocking input only when the engine can confirm an outstanding assignment. Otherwise the coordinator keeps working. A result or question wakes an idle coordinator, including one in `clock__sleep`. Any unread reports are delivered when the run would otherwise finish. An explicit `run_in_background: false` still waits for the selected agent. Set `PI_SUBAGENT_ALIASES=1` before starting Pi only if you need the legacy `get_subagent_result` and `steer_subagent` tools. The legacy `wait: true` option blocks the coordinator.

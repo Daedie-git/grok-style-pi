@@ -8,7 +8,6 @@ import { createHerdrSubagents, type HerdrSubagentOptions } from "../packages/her
 import type { HerdrBackendHandle } from "../packages/herdr-runner/src/backend.ts";
 import { installSkillPrompt } from "../packages/subagent-engine/src/skill-prompt.ts";
 import { HerdrBackendAdapter } from "../packages/subagent-engine/src/backends/herdr.ts";
-import { canonicalAgentType } from "../packages/subagent-engine/src/definitions/names.ts";
 import type { Engine } from "../packages/subagent-engine/src/engine.ts";
 import { createSubagentEngine, inChildContext, type SubagentEngineOptions } from "../packages/subagent-engine/src/extension.ts";
 import { selectSubagentRuntime, withoutTerminalHost } from "../src/subagents/runtime.ts";
@@ -78,12 +77,8 @@ export function createGrokSubagents(options: {
 			if (event.toolName === "clock__sleep" && codexMode?.() && current?.hasPendingRootInput()) wakeCodexSleep?.();
 		});
 		pi.on("tool_call", event => {
-			const { machine, subagent_type } = event.input as { machine?: string; subagent_type?: string };
-			// The engine judges agents itself. One that a /reload kept from an older version cannot, so what the model asks for
-			// is judged here; only its children that already run can still start agents, until they finish.
-			const reason = ["Workflow", "RunWorkflow"].includes(event.toolName) ? refusedLaunch({}, env)
-				: event.toolName === "Agent" && current && !current.judgesLaunches
-					? refusedLaunch({ agentType: canonicalAgentType(subagent_type?.trim() || "general-purpose"), machine: machine?.trim() }, env) : undefined;
+			// The engine judges single agents itself.
+			const reason = ["Workflow", "RunWorkflow"].includes(event.toolName) ? refusedLaunch({}, env) : undefined;
 			return reason ? { block: true, reason } : undefined;
 		});
 		pi.on("session_shutdown", () => { unsubscribe?.(); unsubscribe = undefined; });

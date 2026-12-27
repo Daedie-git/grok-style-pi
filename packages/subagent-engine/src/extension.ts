@@ -14,6 +14,7 @@ import { registerWorkflowTool } from "./workflow-tool.ts";
 import type { AgentDefinition } from "./types.ts";
 import { registerCompatAliases, registerEngineTools } from "./tools.ts";
 import { registerTaskTools } from "./tasks/tools.ts";
+import { canonicalAgentType } from "./definitions/names.ts";
 import { taskHooks } from "./hook-integration.ts";
 import { installClaudeMemory, type ClaudeMemoryOptions } from "./claude-memory/recall.ts";
 
@@ -27,6 +28,21 @@ export interface SubagentEngineOptions extends Partial<EngineDeps> {
 	onEngine?: (engine: Engine) => void;
 	/** Recall from Claude Code's memory (read-only); `false` turns recall off. The write guard is always installed. */
 	claudeMemory?: ClaudeMemoryOptions | false;
+}
+
+/**
+ * An engine kept from a version before `refuseLaunch` has the reason in its deps by now, but never asks for it. Every launch
+ * (root, child, workflow, skill, extension) calls `spawn` on this object, so the question goes in front of it, once.
+ */
+function judgeLaunches(engine: Engine): void {
+	if (engine.judgesLaunches) return;
+	const spawn = engine.spawn.bind(engine);
+	engine.spawn = async (params, caller, invocation) => {
+		const refused = invocation.internal || invocation.origin === "user" ? undefined
+			: engine["deps"].refuseLaunch?.({ agentType: canonicalAgentType(params.subagent_type?.trim() || "general-purpose"), machine: params.machine?.trim() || undefined });
+		return refused ? { text: refused, isError: true } : spawn(params, caller, invocation);
+	};
+	engine.judgesLaunches = true;
 }
 
 export { inChildContext } from "./child-context.ts";
@@ -141,6 +157,7 @@ export function createSubagentEngine(options: SubagentEngineOptions = {}) {
 					paneDefault: options.paneDefault,
 					agentDefaults: options.agentDefaults, claudeModels: options.claudeModels,
 				});
+				judgeLaunches(adopted);
 				// Integrations (activity panel) must follow the adopted engine, not the fresh one this runtime created.
 				options.onEngine?.(adopted);
 			}

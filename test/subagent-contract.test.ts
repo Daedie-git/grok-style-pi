@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, type AgentSession, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -424,6 +424,29 @@ test("real session reload adopts the live engine and restores cancellable activi
 	await restored.stop!();
 	await until(() => restored.status === "stopped");
 	assert.equal(engine.control.get(restored.id.slice(6))?.meta.stoppedByUser, true);
+});
+
+test("an engine that a reload keeps from before the switch asks for every launch too, once", { timeout: 15000 }, async (t) => {
+	mkdirSync(resolve("captures"), { recursive: true });
+	const config = mkdtempSync(join(resolve("captures"), "local-agents-"));
+	t.after(() => rmSync(config, { recursive: true, force: true }));
+	const h = await fixture(t, () => ({ text: "done" }), () => ({ text: "child" }), true, { env: { XDG_CONFIG_HOME: config, XDG_STATE_HOME: config } });
+	const engine = h.engine, launched: unknown[] = [];
+	engine.judgesLaunches = undefined;
+	engine.spawn = async (params) => { launched.push(params.subagent_type); return { text: "launched" }; };
+	writeFileSync(join(config, "subagents.json"), JSON.stringify({ local: "furycrew" }));
+	for (let reload = 0; reload < 2; reload++) {
+		await h.session.reload();
+		assert.ok(h.engine === engine);
+		const launch = async (subagent_type: string | undefined, more: object = {}, how: object = {}) =>
+			(await engine.spawn({ subagent_type, description: "x", prompt: "x", ...more }, {} as never, { toolCallId: "x", ctx: {} as never, ...how })).text;
+		for (const type of [undefined, "explore"]) assert.match(await launch(type), /mcp__furycrew__start/);
+		for (const [type, more, how] of [["Review", {}, {}], ["explore", { machine: "lappy" }, {}], ["explore", {}, { origin: "user" }], ["explore", {}, { internal: {} }]] as const) {
+			assert.equal(await launch(type, more, how), "launched");
+		}
+	}
+	assert.equal(launched.length, 8);
+	assert.equal(readFileSync(join(config, "furycrew-refused.jsonl"), "utf8").trim().split("\n").length, 4);
 });
 
 test("autonomy changes on reload update the root and new child Agent guards", { timeout: 15000 }, async (t) => {

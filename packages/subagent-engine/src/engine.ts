@@ -400,7 +400,7 @@ export class Engine {
 	}
 
 	/** Whether `spawn` asks `refuseLaunch`. An engine that a /reload adopts from an older version does not have this. */
-	readonly judgesLaunches?: boolean = true;
+	judgesLaunches?: boolean = true;
 
 	get inPaneChild(): boolean {
 		return this.paneRuns.available() && !this.paneRuns.defaultsHere();

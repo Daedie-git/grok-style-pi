@@ -1,6 +1,6 @@
 {
   "name": "claude-sidecar",
-  "version": "0.27.0",
+  "version": "0.28.0",
   "description": "Persistent pi and Claude Code sidecars in Herdr.",
   "author": {
     "name": "Daedie-git"

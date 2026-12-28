@@ -231,6 +231,71 @@ test("claudeModels in the sidecar config replaces the allowlist", async (t) => {
 	assert.deepEqual(f.starts.at(-1)!.slice(2, 4), ["--model", "anthropic/claude-sonnet-6"]);
 });
 
+test("fresh helpers use the FuryBot choice before their starter; flags, bound slots and reviewers stay independent", async (t) => {
+	const f = fixture(t, () => ({ type: "completed", result: "done" }));
+	const env = {
+		FURYBOT_HELPER_MODEL: "codex-auto/gpt-6.3-astra", FURYBOT_HELPER_EFFORT: "max",
+		FURYBOT_STARTER_MODEL: "claude-opus-5-6", FURYBOT_STARTER_EFFORT: "high",
+	};
+	const run = await f.runWith({ env }, "--role", "implementer", "ask", "work");
+	assert.equal(run.code, EXIT.report, run.stderr);
+	assert.deepEqual(f.starts[0].slice(2), ["--model", env.FURYBOT_HELPER_MODEL, "--thinking", "max"]);
+	const changed = { ...env, FURYBOT_HELPER_MODEL: "claude-sonnet-5-5", FURYBOT_HELPER_EFFORT: "low", FURYBOT_STARTER_EFFORT: "xhigh" };
+	assert.equal((await f.runWith({ env: changed }, "ask", "again")).code, EXIT.report);
+	assert.equal(f.starts.length, 1);
+	const explicit = fixture(t, () => ({ type: "completed", result: "done" }));
+	assert.equal((await explicit.runWith({ env: changed }, "--role", "researcher", "--model", "other/model", "ask", "x")).code, EXIT.report);
+	assert.deepEqual(explicit.starts[0].slice(2), ["--model", "other/model", "--thinking", "xhigh"]);
+	const review = fixture(t, () => ({ type: "completed", result: "done" }));
+	assert.equal((await review.runWith({ env: changed }, "ask", "review")).code, EXIT.report);
+	assert.deepEqual(review.starts[0].slice(2), ["--model", "openai-codex/gpt-6.3-astra", "--thinking", "high"]);
+	const invalid = await f.runWith({ env: { FURYBOT_HELPER_EFFORT: "high" } }, "--slot", "4", "--role", "explorer", "ask", "x");
+	assert.match(invalid.stderr, /FURYBOT_HELPER_MODEL.*FURYBOT_HELPER_EFFORT/);
+	assert.equal(f.starts.length, 1);
+});
+
+test("Pi starters pass the live provider, model and effort to helpers unless thinking is explicit", async (t) => {
+	const env = { PI_PROVIDER: "live", PI_MODEL: "nested/model", PI_REASONING_LEVEL: "minimal" };
+	for (const [slot, thinking, flags] of [["1", "minimal", []], ["2", "low", ["--thinking", "low"]]] as const) {
+		const f = fixture(t, () => ({ type: "completed", result: "done" }));
+		const run = await f.runWith({ env }, "--slot", slot, "--role", "explorer", ...flags, "ask", "x");
+		assert.equal(run.code, EXIT.report, run.stderr);
+		assert.deepEqual(f.starts.at(-1)!.slice(2), ["--model", "live/nested/model", "--thinking", thinking]);
+	}
+});
+
+test("Claude helpers select the native runtime and effort from FuryBot or the latest main-thread assistant turn", async (t) => {
+	for (const [env, model, effort, flags] of [
+		[{ FURYBOT_HELPER_MODEL: "claude-haiku-5-5", FURYBOT_HELPER_EFFORT: "low" }, "claude-haiku-5-5", "low", []],
+		[{ FURYBOT_STARTER_MODEL: "claude-fable-5-2", FURYBOT_STARTER_EFFORT: "high" }, "claude-fable-5-2", "high", []],
+		[{}, "claude-sonnet-5-6", "xhigh", []],
+		[{ PI_PROVIDER: "live", PI_MODEL: "model", PI_REASONING_LEVEL: "low" }, "claude-opus-5-6", "low", ["--model", "claude-opus-5-6"]],
+	] as const) {
+		const f = fixture(t, () => ({ type: "completed", result: "unused" }));
+		writeFileSync(f.env.SIDECAR_CONFIG_FILE, JSON.stringify({ claudeModels: ["claude-opus-5-6", "claude-haiku-5-5", "claude-fable-5-2", "claude-sonnet-5-6"] }));
+		const project = join(f.env.CLAUDE_CONFIG_DIR, "projects", "project");
+		mkdirSync(project, { recursive: true });
+		const turn = { type: "assistant", message: { model: "claude-sonnet-5-6" }, effort: "xhigh" };
+		writeFileSync(join(project, `${f.env.CLAUDE_CODE_SESSION_ID}.jsonl`), [
+			{ ...turn, effort: "low" }, turn, { ...turn, isSidechain: true, effort: "medium" }, { type: "user", value: "x".repeat(70000) },
+		].map((entry) => JSON.stringify(entry)).join("\n") + '\n{"type":"assistant","message":');
+		let args: string[] = [];
+		f.client.startClaude = async (start) => { args = start.args; throw new Error("captured Claude launch"); };
+		const run = await f.runWith({ env }, "--role", "explorer", ...flags, "ask", "x");
+		assert.match(run.stderr, /captured Claude launch/);
+		assert.equal(args[args.indexOf("--model") + 1], model);
+		assert.equal(args[args.indexOf("--effort") + 1], effort);
+	}
+});
+
+test("an explicit Claude allowlist also limits FuryBot helper choices", async (t) => {
+	const f = fixture(t, () => ({ type: "completed", result: "unused" }));
+	writeFileSync(f.env.SIDECAR_CONFIG_FILE, JSON.stringify({ claudeModels: ["claude-opus-5-6"] }));
+	const env = { FURYBOT_HELPER_MODEL: "claude-haiku-5-5", FURYBOT_HELPER_EFFORT: "low" };
+	const result = await f.runWith({ env }, "--role", "researcher", "ask", "x");
+	assert.match(result.stderr, /model claude-haiku-5-5 is not allowed/);
+});
+
 test("--model and --thinking choose a fresh slot's model; follow-ups refuse another model", async (t) => {
 	const f = fixture(t, () => ({ type: "completed", result: "done" }));
 	const run = await f.run("--slot", "4", "--role", "implementer", "--model", "openai-codex/gpt-6.2-sol", "--thinking", "high", "ask", "x");

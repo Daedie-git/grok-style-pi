@@ -23,7 +23,7 @@ import { gateCheck } from "../herdr-runner/src/publish-gate.ts";
 import { Rejections, rejectionPrompt } from "./rejections.ts";
 import { captureDiff, diffPrompt, freshnessBaseline, planPrompt, unreviewedSince } from "./review.ts";
 import { readReview, recordOutcome, reviewOutcomes, reviewRepo } from "../herdr-runner/src/review-record.ts";
-import { parseSessionStart, recordTranscript, recordedTranscript } from "./session.ts";
+import { claudeStarter, parseSessionStart, recordTranscript, recordedTranscript } from "./session.ts";
 import { REVIEW_AGENTS, SlotState, acquireLock, ownerName, requestId, slotName, stateDir, type Backend, type Role, type SlotRecord } from "./state.ts";
 
 /** Exit codes the plugin's job messages and the skill rely on. */
@@ -205,6 +205,32 @@ function qualifyPiModel(model: string, reference?: string): string {
 	throw new UsageError(`Pi model ${JSON.stringify(model)} needs a provider; use provider/model or omit the override to use the slot or role default. Set piModel and SIDECAR_MODEL to provider/model.`);
 }
 
+function furyChoice(env: NodeJS.ProcessEnv, prefix: "FURYBOT_HELPER" | "FURYBOT_STARTER") {
+	const model = env[`${prefix}_MODEL`];
+	const thinking = env[`${prefix}_EFFORT`];
+	if (model === undefined && thinking === undefined) return;
+	if (!model || !/^(?:claude-[\w.-]+|[^/\s]+\/\S+)$/.test(model) || !thinking || !["low", "medium", "high", "xhigh", "max"].includes(thinking)) {
+		throw new UsageError(`Set ${prefix}_MODEL (claude-* or provider/model) and ${prefix}_EFFORT (low, medium, high, xhigh or max) together`);
+	}
+	return { model, thinking };
+}
+
+/** Resolve only a new helper. Neither a reviewer nor a follow-up consults the starter's current settings. */
+function helperOptions(globals: Globals, env: NodeJS.ProcessEnv, transcript?: string): Globals {
+	const agent = globals.agent ?? (globals.profileFile ? "pi" : undefined);
+	const starter = () => furyChoice(env, "FURYBOT_STARTER")
+		?? (env.PI_PROVIDER && env.PI_MODEL ? { model: `${env.PI_PROVIDER}/${env.PI_MODEL}`, thinking: env.PI_REASONING_LEVEL } : claudeStarter(transcript));
+	if (globals.model) {
+		const backend = /^(claude-[^/]+|opus|sonnet|haiku|fable)$/.test(globals.model) ? "claude" : "pi";
+		return { ...globals, agent: agent ?? backend, thinking: globals.thinking || starter()?.thinking };
+	}
+	const choice = furyChoice(env, "FURYBOT_HELPER") ?? starter();
+	if (!choice) return globals;
+	const backend = choice.model.includes("/") ? "pi" : "claude";
+	if (agent && agent !== backend) return globals;
+	return { ...globals, agent: backend, model: choice.model, thinking: globals.thinking || choice.thinking };
+}
+
 export class SidecarCli {
 	private readonly env: NodeJS.ProcessEnv;
 	private readonly cwd: string;
@@ -373,6 +399,7 @@ export class SidecarCli {
 			const checks = new Checks(this.dir, slot.name);
 			const validation = !options.review && CHECKED.has(kind) && checks.active()
 				? { checks, seconds: acceptTimeoutSeconds(this.env, (message) => this.io.stderr(message)) } : undefined;
+			if (!record && !REVIEW_AGENTS[role]) globals = helperOptions(globals, this.env, this.ownerSession);
 			const backend = record?.agent ?? REVIEW_AGENTS[role] ?? globals.agent ?? "pi";
 			const prompt = kind === "ask" && role === "implementer" ? `${text}\n\n${checks.contract(validation?.seconds, backend)}` : text;
 			const local = await this.parent.local();

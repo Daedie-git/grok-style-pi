@@ -517,7 +517,7 @@ test("in-process agents refuse Claude models outside the default list", { timeou
 	});
 	t.after(() => harness.close());
 	await harness.parent.prompt("Delegate", { source: "extension" });
-	assert.match(toolResultText(harness.parent, "Agent")[0], /not allowed; Claude subagents run claude-opus-5-6 or claude-opus-5-5 or claude-sonnet-5-5/);
+	assert.match(toolResultText(harness.parent, "Agent")[0], /claude-sonnet-4-5 is not allowed/);
 	assert.equal(harness.children.size, 0);
 });
 

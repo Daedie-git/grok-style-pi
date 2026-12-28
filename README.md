@@ -255,7 +255,7 @@ In FuryBot coordinators, the Models window replaces local helper preferences. A 
 
 When the [Codex account extension](packages/codex-accounts/README.md) is installed on the worker machine, Pi subagents use `codex-auto` even if their launch specifies `openai-codex` or `openai-codex-2`. The requested model ID and effort stay the same. This applies to Herdr panes and in-process workers, including forks.
 
-`claudeModels` in the same file lists the Claude models subagents may run, default `["claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-5"]`. `opus` or `sonnet` names the first listed model of that family, and spellings such as `opus-5.5` or `Claude Opus 5.5` name `claude-opus-5-5`; Claude Code panes without a model run the first entry. Other Claude models are refused. Update the list when new models land, then `/reload`.
+`claudeModels` in the same file lists the Claude models subagents may run, default `["claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-fable-5-2", "claude-haiku-5-5"]`. A family alias (`opus`, `sonnet`, `fable`, `haiku`) names the first listed model of that family, and spellings such as `opus-5.5` or `Claude Opus 5.5` name `claude-opus-5-5`; Claude Code panes without a model run the first entry. Other Claude models are refused. Update the list when new models land, then `/reload`.
 
 The canonical type names are `explore`, `plan`, and `review` (formerly `Explore`, `Plan`, and `adversarial-review`); old names remain accepted for compatibility.
 

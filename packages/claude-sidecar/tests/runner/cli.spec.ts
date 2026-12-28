@@ -269,13 +269,13 @@ test("Pi starters pass the live provider, model and effort to helpers unless thi
 test("Claude helpers select the native runtime and effort from FuryBot or the latest main-thread assistant turn", async (t) => {
 	for (const [env, model, effort, flags] of [
 		[{ FURYBOT_HELPER_MODEL: "claude-haiku-5-5", FURYBOT_HELPER_EFFORT: "low" }, "claude-haiku-5-5", "low", []],
+		[{ FURYBOT_HELPER_MODEL: "claude-fable-5-2", FURYBOT_HELPER_EFFORT: "high" }, "claude-fable-5-2", "high", []],
 		[{ FURYBOT_STARTER_MODEL: "claude-fable-5-2", FURYBOT_STARTER_EFFORT: "high" }, "claude-sonnet-5-6", "xhigh", []],
 		[{ PI_PROVIDER: "live", PI_MODEL: "model", PI_REASONING_LEVEL: "off" }, "claude-opus-5-6", "low", ["--model", "claude-opus-5-6"]],
 		[{}, "claude-sonnet-5-6", "xhigh", []],
 		[{ PI_PROVIDER: "live", PI_MODEL: "model", PI_REASONING_LEVEL: "low" }, "claude-opus-5-6", "low", ["--model", "claude-opus-5-6"]],
 	] as const) {
 		const f = fixture(t, () => ({ type: "completed", result: "unused" }));
-		writeFileSync(f.env.SIDECAR_CONFIG_FILE, JSON.stringify({ claudeModels: ["claude-opus-5-6", "claude-haiku-5-5", "claude-fable-5-2", "claude-sonnet-5-6"] }));
 		const project = join(f.env.CLAUDE_CONFIG_DIR, "projects", "project");
 		mkdirSync(project, { recursive: true });
 		const turn = { type: "assistant", message: { model: "claude-sonnet-5-6" }, effort: "xhigh" };

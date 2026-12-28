@@ -396,14 +396,16 @@ test("adversarial-reviewer refuses in-process and workflow launches instead of m
 	assert.equal(fake.spawns.length, 0);
 });
 
-test("Claude Code panes take opus and sonnet as aliases for the first listed of each family", { timeout: 20_000 }, async (t) => {
+test("Claude Code panes resolve each family alias to its first listed model", { timeout: 20_000 }, async (t) => {
 	const { harness, fake } = await setup(t, ({ index }) => index === 0
 		? { tools: [
 			{ name: "Agent", args: { ...assignment, backend: undefined, name: "opus", runtime: "claude-code", model: "opus" } },
 			{ name: "Agent", args: { ...assignment, backend: undefined, name: "sonnet", runtime: "claude-code", model: "sonnet" } },
+			{ name: "Agent", args: { ...assignment, backend: undefined, name: "haiku", runtime: "claude-code", model: "haiku" } },
+			{ name: "Agent", args: { ...assignment, backend: undefined, name: "fable", runtime: "claude-code", model: "fable" } },
 		] } : { text: "Parent useful work" });
 	await harness.parent.prompt("Run Claude", { source: "extension" });
-	assert.deepEqual(fake.spawns.map((spawn) => spawn.model).sort(), ["claude-opus-5-6", "claude-sonnet-5-5"]);
+	assert.deepEqual(fake.spawns.map((spawn) => spawn.model).sort(), ["claude-fable-5-2", "claude-haiku-5-5", "claude-opus-5-6", "claude-sonnet-5-6"]);
 });
 
 test("Claude Code panes accept versioned spellings of allowed models, and the Agent tool lists them", { timeout: 20_000 }, async (t) => {
@@ -416,7 +418,9 @@ test("Claude Code panes accept versioned spellings of allowed models, and the Ag
 			{ name: "Agent", args: { ...assignment, backend: undefined, name: "unknown", runtime: "claude-code", model: "opus-6" } },
 		] } : { text: "Parent useful work" });
 	const agent = harness.parent.getAllTools().find((tool) => tool.name === "Agent");
-	assert.match(JSON.stringify(agent?.parameters), /Claude models: claude-opus-5-6, claude-opus-5-5, claude-sonnet-5-5 \(or opus, sonnet for the first listed of that family\)/);
+	const schema = JSON.stringify(agent?.parameters);
+	for (const id of ["claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-fable-5-2", "claude-haiku-5-5"]) assert.ok(schema.includes(id));
+	assert.match(schema, /first listed of that family/);
 	await harness.parent.prompt("Run Claude", { source: "extension" });
 	assert.ok(toolResultText(harness.parent, "Agent").some((text) => /Model opus-6 is not allowed/.test(text)));
 	// Claude Code receives native ids, never Pi's anthropic/ provider prefix.
@@ -439,11 +443,11 @@ test("a Claude model Pi cannot run launches Claude Code without runtime; one Pi 
 test("Claude Code panes refuse other Claude models and default to Opus 5.6", { timeout: 20_000 }, async (t) => {
 	const { harness, fake } = await setup(t, ({ index }) => index === 0
 		? { tools: [
-			{ name: "Agent", args: { ...assignment, backend: undefined, runtime: "claude-code", model: "haiku" } },
+			{ name: "Agent", args: { ...assignment, backend: undefined, runtime: "claude-code", model: "claude-haiku-4-5" } },
 			{ name: "Agent", args: { ...assignment, backend: undefined, name: "plain", runtime: "claude-code" } },
 		] } : { text: "Parent useful work" });
 	await harness.parent.prompt("Run Claude", { source: "extension" });
-	assert.match(toolResultText(harness.parent, "Agent")[0], /Model haiku is not allowed; Claude subagents run claude-opus-5-6 or claude-opus-5-5 or claude-sonnet-5-5/);
+	assert.match(toolResultText(harness.parent, "Agent")[0], /Model claude-haiku-4-5 is not allowed/);
 	assert.deepEqual(fake.spawns.map((spawn) => spawn.model), ["claude-opus-5-6"]);
 });
 

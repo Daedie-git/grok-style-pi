@@ -707,6 +707,8 @@ test("an inherited request policy takes precedence only over implicit pane routi
 	const { harness, fake } = await setup(t, ({ index }) => index < launches.length
 		? { tools: [{ name: "Agent", args: { description: `Task ${index}`, prompt: "Check", run_in_background: false, ...launches[index] } }] }
 		: { text: "Done" }, {
+		// The remote helper now receives the fixture's actual parent model, not the laptop default.
+		claudeModels: ["claude-opus-5-6", "claude-sonnet-4-5"],
 		paneDefault: true, agentDefaults: { plan: { effort: "high" } },
 		install: options => createSubagentEngine({ ...options, snapshotChildRequest: () => ({ effortLabel: "custom", apply: () => ({ inherited: true }) }) }),
 	});
@@ -714,7 +716,17 @@ test("an inherited request policy takes precedence only over implicit pane routi
 	assert.equal(harness.children.size, 1);
 	assert.deepEqual(fake.spawns.map(request => request.description), ["Task 1", "Task 2", "Task 3", "Task 4", "Task 5"]);
 	assert.equal(fake.spawns[1].machine, "laptop");
+	assert.equal(fake.spawns[1].model, "anthropic/claude-sonnet-4-5");
+	assert.equal(fake.spawns[1].thinking, harness.parent.thinkingLevel);
 	assert.equal(fake.spawns[2].runtime, "claude-code");
+});
+
+test("remote inheritance never bypasses the Claude allowlist", async t => {
+	const { harness, fake } = await setup(t, ({ index }) => index === 0
+		? { tools: [{ name: "Agent", args: { ...assignment, machine: "laptop" } }] } : { text: "done" }, { claudeModels: [] });
+	await harness.parent.prompt("Delegate", { source: "extension" });
+	assert.match(toolResultText(harness.parent, "Agent")[0], /claude-sonnet-4-5 is not allowed/);
+	assert.equal(fake.spawns.length, 0);
 });
 
 test("a last-depth pane gets an allowlist without any delegation tool", { timeout: 20_000 }, async (t) => {

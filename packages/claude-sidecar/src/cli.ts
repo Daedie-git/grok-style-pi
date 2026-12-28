@@ -230,10 +230,14 @@ function helperOptions(globals: Globals, env: NodeJS.ProcessEnv, transcript?: st
 		const level = globals.thinking || starter()?.thinking;
 		return { ...globals, agent: backend, thinking: globals.thinking || (backend === "claude" ? claudeEffort(level) : level) };
 	}
-	const choice = furyChoice(env, "FURYBOT_HELPER") ?? starter();
+	const selected = furyChoice(env, "FURYBOT_HELPER");
+	const choice = selected ?? starter();
 	if (!choice) return globals;
 	const backend = choice.model.includes("/") ? "pi" : "claude";
-	if (agent && agent !== backend) return globals;
+	if (agent && agent !== backend) {
+		if (selected) throw new UsageError(`Models selects ${choice.model}, incompatible with ${agent}; omit the backend or specify a task model`);
+		return globals;
+	}
 	return { ...globals, agent: backend, model: choice.model, thinking: globals.thinking || choice.thinking };
 }
 

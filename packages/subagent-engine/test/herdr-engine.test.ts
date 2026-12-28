@@ -659,6 +659,7 @@ test("an unset FuryBot choice inherits even with old per-role settings", { timeo
 test("an incompatible Claude choice explains the constraint without launching a different model", async t => {
 	const { harness, fake } = await setup(t, ({ index }) => index === 0 ? { tools: [
 		{ name: "Agent", args: { ...assignment, backend: "in-process" } },
+		{ name: "Agent", args: { ...assignment, backend: "in-process", runtime: "pi" } },
 		{ name: "Agent", args: { ...assignment, isolation: "worktree", backend: undefined } },
 		{ name: "Agent", args: { ...assignment, subagent_type: "skilled" } },
 	] } : { text: "done" }, {
@@ -667,7 +668,7 @@ test("an incompatible Claude choice explains the constraint without launching a 
 	});
 	await harness.parent.prompt("Delegate", { source: "extension" });
 	const results = toolResultText(harness.parent, "Agent");
-	assert.equal(results.length, 3);
+	assert.equal(results.length, 4);
 	for (const text of results) assert.match(text, /claude-opus-5-6.*pane.*in-process/i);
 	assert.equal(fake.spawns.length + harness.children.size, 0);
 });
@@ -679,6 +680,7 @@ test("a model-only Claude override inherits at least Claude's lowest effort", as
 	harness.parent.setThinkingLevel("off");
 	await harness.parent.prompt("Delegate", { source: "extension" });
 	assert.equal(fake.spawns[0].thinking, "low");
+	assert.equal(firstProxy(harness).meta.effort?.effective, "low");
 });
 
 test("paneDefault runs a general-purpose Agent in a pane with the resolved model and effort", { timeout: 20_000 }, async (t) => {

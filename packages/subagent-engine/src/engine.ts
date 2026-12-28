@@ -434,13 +434,12 @@ export class Engine {
 			if (model !== undefined || effort !== undefined) {
 				if (!model || !/^(?:claude-[\w.-]+|[^/\s]+\/\S+)$/.test(model) || !effort || !["low", "medium", "high", "xhigh", "max"].includes(effort)) return error("Invalid FuryBot helper model or effort.");
 				const runtime = model.startsWith("claude-") ? "claude-code" : "pi";
-				if (!params.runtime || params.runtime === runtime) {
-					if (runtime === "claude-code" && (params.backend === "in-process" || caller.agentId || this.inPaneChild || params.isolation === "worktree"
-						|| selected.definition.isolation === "worktree" || selected.definition.maxTurns || paneUnenforceable(selected.definition))) {
-						return error(`Models selects ${model}, which requires a Claude Code pane. This helper requires in-process Pi; use a fresh general-purpose pane in a prepared checkout instead.`);
-					}
-					params = { ...params, model, effort: params.effort ?? effort, runtime };
+				if (runtime === "claude-code" && (params.backend === "in-process" || caller.agentId || this.inPaneChild || params.isolation === "worktree"
+					|| selected.definition.isolation === "worktree" || selected.definition.maxTurns || paneUnenforceable(selected.definition))) {
+					return error(`Models selects ${model}, which requires a Claude Code pane. This helper requires in-process Pi.`);
 				}
+				if (params.runtime && params.runtime !== runtime) return error(`Models selects ${model}; omit runtime or specify a task model.`);
+				params = { ...params, model, effort: params.effort ?? effort, runtime };
 			}
 		}
 		const defaults = managed ? undefined : this.deps.agentDefaults?.[selected.definition.agentType];
@@ -554,16 +553,14 @@ export class Engine {
 		const model = invocation.ctx.modelRegistry.find(modelChoice.model.provider, modelChoice.model.id) ?? parentModel;
 		const parentThinking = (caller.agentId ? this.backend?.session(caller.agentId)?.thinkingLevel : undefined) ?? root.pi.getThinkingLevel();
 		const externalReview = definition.agentType === "review" && (params.machine?.trim() || params.runtime === "claude-code");
+		const externalHelper = helper && (params.machine?.trim() || params.runtime === "claude-code");
 		const effortChoice = resolveEffort({
 			invocation: params.effort, definition: definition.effort,
 			roleDefault: roleDefaultEffort(definition.agentType),
-			parent: parentThinking, env: externalReview ? {} : modelEnv, isFork,
+			parent: helper && params.runtime === "claude-code" ? claudeEffort(parentThinking) : parentThinking,
+			env: externalReview || externalHelper ? {} : modelEnv, isFork,
 		});
-
-		if (helper && (params.machine?.trim() || params.runtime === "claude-code")) {
-			const inherited = params.runtime === "claude-code" ? claudeEffort(parentThinking) : parentThinking;
-			params = { ...params, effort: params.effort ?? definition.effort ?? inherited };
-		}
+		if (externalHelper) params = { ...params, effort: effortChoice.effort };
 		const inheritsModel = !modelChoice.requested || modelChoice.requested.toLowerCase() === "inherit";
 		const inheritsEffort = effortChoice.source === "parent" || effortChoice.source === "role";
 		const request = isFork || (inheritsModel && inheritsEffort) ? inherited : undefined;

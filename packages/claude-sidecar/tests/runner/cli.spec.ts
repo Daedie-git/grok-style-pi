@@ -249,6 +249,8 @@ test("fresh helpers use the FuryBot choice before their starter; flags, bound sl
 	const review = fixture(t, () => ({ type: "completed", result: "done" }));
 	assert.equal((await review.runWith({ env: changed }, "ask", "review")).code, EXIT.report);
 	assert.deepEqual(review.starts[0].slice(2), ["--model", "openai-codex/gpt-6.3-astra", "--thinking", "high"]);
+	const conflict = await f.runWith({ env: changed }, "--slot", "3", "--role", "explorer", "--agent", "pi", "ask", "x");
+	assert.match(conflict.stderr, /claude-sonnet-5-5.*incompatible with pi/);
 	const invalid = await f.runWith({ env: { FURYBOT_HELPER_EFFORT: "high" } }, "--slot", "4", "--role", "explorer", "ask", "x");
 	assert.match(invalid.stderr, /FURYBOT_HELPER_MODEL.*FURYBOT_HELPER_EFFORT/);
 	assert.equal(f.starts.length, 1);

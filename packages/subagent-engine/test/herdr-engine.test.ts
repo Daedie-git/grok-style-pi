@@ -643,12 +643,42 @@ test("FuryBot routes only helpers to its chosen runtime, preserving task overrid
 });
 
 test("an unset FuryBot choice inherits even with old per-role settings", { timeout: 20_000 }, async t => {
-	const { harness, fake } = await setup(t, launchScript, {
+	const { harness, fake } = await setup(t, ({ index }) => index === 0 ? { tools: [
+		{ name: "Agent", args: assignment },
+		{ name: "Agent", args: { ...assignment, name: "custom", subagent_type: "worker" } },
+	] } : { text: "done" }, {
 		env: { FURYBOT_SEAT: "work" }, agentDefaults: { "general-purpose": { effort: "medium", model: "opus" } },
+		agentFiles: { "worker.md": "---\nname: worker\ndescription: worker\nmodel: opus\neffort: high\n---\nWork." },
 	});
 	harness.parent.setThinkingLevel("low");
 	await harness.parent.prompt("Delegate", { source: "extension" });
-	assert.deepEqual(fake.spawns.map(s => [s.model, s.thinking]), [["anthropic/claude-sonnet-4-5", "low"]]);
+	assert.equal(fake.spawns.length, 2);
+	for (const s of fake.spawns) assert.deepEqual([s.model, s.thinking], ["anthropic/claude-sonnet-4-5", "low"]);
+});
+
+test("an incompatible Claude choice explains the constraint without launching a different model", async t => {
+	const { harness, fake } = await setup(t, ({ index }) => index === 0 ? { tools: [
+		{ name: "Agent", args: { ...assignment, backend: "in-process" } },
+		{ name: "Agent", args: { ...assignment, isolation: "worktree", backend: undefined } },
+		{ name: "Agent", args: { ...assignment, subagent_type: "skilled" } },
+	] } : { text: "done" }, {
+		env: { FURYBOT_HELPER_MODEL: "claude-opus-5-6", FURYBOT_HELPER_EFFORT: "low" },
+		agentFiles: { "skilled.md": "---\nname: skilled\ndescription: worker\nskills: [inspect]\n---\nWork." },
+	});
+	await harness.parent.prompt("Delegate", { source: "extension" });
+	const results = toolResultText(harness.parent, "Agent");
+	assert.equal(results.length, 3);
+	for (const text of results) assert.match(text, /claude-opus-5-6.*pane.*in-process/i);
+	assert.equal(fake.spawns.length + harness.children.size, 0);
+});
+
+test("a model-only Claude override inherits at least Claude's lowest effort", async t => {
+	const { harness, fake } = await setup(t, ({ index }) => index === 0 ? { tools: [
+		{ name: "Agent", args: { ...assignment, runtime: "claude-code", model: "opus" } },
+	] } : { text: "done" });
+	harness.parent.setThinkingLevel("off");
+	await harness.parent.prompt("Delegate", { source: "extension" });
+	assert.equal(fake.spawns[0].thinking, "low");
 });
 
 test("paneDefault runs a general-purpose Agent in a pane with the resolved model and effort", { timeout: 20_000 }, async (t) => {

@@ -7,6 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { readGlobalOption, ROLES } from "../hooks/global-options.ts";
+import { claudeEffort } from "../herdr-runner/src/child-policy.ts";
 import { HerdrParent, RemoteProtocolError, type ParentOptions } from "../herdr-runner/src/parent.ts";
 import { MachineSelectionError } from "../herdr-runner/src/client.ts";
 import { qualifiedAgentId, type HerdrRunner, type SpawnRequest } from "../herdr-runner/src/runner.ts";
@@ -218,11 +219,16 @@ function furyChoice(env: NodeJS.ProcessEnv, prefix: "FURYBOT_HELPER" | "FURYBOT_
 /** Resolve only a new helper. Neither a reviewer nor a follow-up consults the starter's current settings. */
 function helperOptions(globals: Globals, env: NodeJS.ProcessEnv, transcript?: string): Globals {
 	const agent = globals.agent ?? (globals.profileFile ? "pi" : undefined);
-	const starter = () => furyChoice(env, "FURYBOT_STARTER")
-		?? (env.PI_PROVIDER && env.PI_MODEL ? { model: `${env.PI_PROVIDER}/${env.PI_MODEL}`, thinking: env.PI_REASONING_LEVEL } : claudeStarter(transcript));
+	const starter = () => {
+		const launch = furyChoice(env, "FURYBOT_STARTER");
+		if (!launch && env.PI_PROVIDER && env.PI_MODEL) return { model: `${env.PI_PROVIDER}/${env.PI_MODEL}`, thinking: env.PI_REASONING_LEVEL };
+		// /model and /effort can change after launch. A new transcript may not have a turn yet.
+		return claudeStarter(transcript) ?? launch;
+	};
 	if (globals.model) {
-		const backend = /^(claude-[^/]+|opus|sonnet|haiku|fable)$/.test(globals.model) ? "claude" : "pi";
-		return { ...globals, agent: agent ?? backend, thinking: globals.thinking || starter()?.thinking };
+		const backend = agent ?? (/^(claude-[^/]+|opus|sonnet|haiku|fable)$/.test(globals.model) ? "claude" : "pi");
+		const level = globals.thinking || starter()?.thinking;
+		return { ...globals, agent: backend, thinking: globals.thinking || (backend === "claude" ? claudeEffort(level) : level) };
 	}
 	const choice = furyChoice(env, "FURYBOT_HELPER") ?? starter();
 	if (!choice) return globals;

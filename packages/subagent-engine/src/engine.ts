@@ -10,7 +10,7 @@ import { Control, type Conversation } from "./control.ts";
 import { delegationLimits, type DelegationLimits } from "./delegation-limits.ts";
 import { compileToolSurface, type ToolLite } from "./context/capabilities.ts";
 import { resolveEffort, resolveModel, roleDefaultEffort, type ModelLite } from "./context/model.ts";
-import { childContextLimit } from "herdr-runner/child-policy.ts";
+import { childContextLimit, claudeEffort } from "herdr-runner/child-policy.ts";
 import { isReviewer } from "herdr-runner/agent-file.ts";
 import { childSystemPrompt, contextFilePolicy, taskMessage } from "./context/prompt.ts";
 import { allowedListing, allowedModel, bare, DEFAULT_CLAUDE_MODELS, isClaude, notAllowed } from "./context/claude-models.ts";
@@ -434,12 +434,19 @@ export class Engine {
 			if (model !== undefined || effort !== undefined) {
 				if (!model || !/^(?:claude-[\w.-]+|[^/\s]+\/\S+)$/.test(model) || !effort || !["low", "medium", "high", "xhigh", "max"].includes(effort)) return error("Invalid FuryBot helper model or effort.");
 				const runtime = model.startsWith("claude-") ? "claude-code" : "pi";
-				if (!params.runtime || params.runtime === runtime) params = { ...params, model, effort: params.effort ?? effort, runtime };
+				if (!params.runtime || params.runtime === runtime) {
+					if (runtime === "claude-code" && (params.backend === "in-process" || caller.agentId || this.inPaneChild || params.isolation === "worktree"
+						|| selected.definition.isolation === "worktree" || selected.definition.maxTurns || paneUnenforceable(selected.definition))) {
+						return error(`Models selects ${model}, which requires a Claude Code pane. This helper requires in-process Pi; use a fresh general-purpose pane in a prepared checkout instead.`);
+					}
+					params = { ...params, model, effort: params.effort ?? effort, runtime };
+				}
 			}
 		}
 		const defaults = managed ? undefined : this.deps.agentDefaults?.[selected.definition.agentType];
 		const definition = {
 			...selected.definition,
+			...(managed ? { model: "inherit", effort: undefined } : {}),
 			...(defaults?.model !== undefined ? { model: defaults.model } : {}),
 			...(defaults?.effort !== undefined ? { effort: defaults.effort } : {}),
 			...(invocation.internal ? { disallowedTools: [...selected.definition.disallowedTools, ...invocation.internal.extraDenied] } : {}),
@@ -554,7 +561,8 @@ export class Engine {
 		});
 
 		if (helper && (params.machine?.trim() || params.runtime === "claude-code")) {
-			params = { ...params, effort: params.effort ?? definition.effort ?? parentThinking };
+			const inherited = params.runtime === "claude-code" ? claudeEffort(parentThinking) : parentThinking;
+			params = { ...params, effort: params.effort ?? definition.effort ?? inherited };
 		}
 		const inheritsModel = !modelChoice.requested || modelChoice.requested.toLowerCase() === "inherit";
 		const inheritsEffort = effortChoice.source === "parent" || effortChoice.source === "role";
@@ -1131,7 +1139,7 @@ export class Engine {
 			runtime: params.runtime, name: meta.name, projectTrusted: this.projectTrusted, resolved: this.paneDefinition(definition, meta),
 			maxTurns: definition.maxTurns, keep: params.keep ?? definition.keep,
 			// A local Pi pane runs the engine's resolved model and effort, as an in-process child would.
-			// A machine's providers are unknown here. Send a requested/configured model verbatim, otherwise use its Pi default.
+			// Remote helpers already have a model; remote reviews can still use the machine's default.
 			...(params.runtime === "claude-code"
 				? { model: params.model ?? (definition.model === "inherit" ? undefined : definition.model), thinking: params.effort ?? definition.effort }
 				: params.machine?.trim()

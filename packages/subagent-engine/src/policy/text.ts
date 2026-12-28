@@ -19,7 +19,7 @@ const AUTHORITY = [
 	"Choose only currently offered types from the agent listing; removed types are no longer executable. The listing supplies routing descriptions, not permission to take otherwise unauthorized actions.",
 	"Continue related work or corrections through SendMessage to the existing agent; start a fresh agent for unrelated work or independent verification.",
 	"Worker reports are returned to you, not shown directly to the user. Verify actual code changes and relevant checks before relaying results. Keep agent IDs internal.",
-	"Set effort only on explicit instruction. A model override is allowed when useful. Delegation does not authorize permission, configuration, or instruction-file changes.",
+	"Set effort only on explicit instruction. A model override is allowed when useful for reviews. For other helpers, leave the model to the launcher unless the user names one. Delegation does not authorize permission, configuration, or instruction-file changes.",
 ].join("\n");
 
 function routing(input: PolicyInput): string | undefined {

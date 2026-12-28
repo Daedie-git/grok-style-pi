@@ -625,6 +625,32 @@ test("TaskStop cancels the active pane, without pretending the cancellation requ
 	assert.equal(proxy.meta.runs[0].status, "killed");
 });
 
+test("FuryBot routes only helpers to its chosen runtime, preserving task overrides", { timeout: 20_000 }, async t => {
+	const { harness, fake } = await setup(t, ({ index }) => index === 0 ? { tools: [
+		{ name: "Agent", args: assignment },
+		{ name: "Agent", args: { ...assignment, name: "named", model: "anthropic/claude-sonnet-4-5", effort: "low" } },
+		{ name: "Agent", args: { ...assignment, name: "check", subagent_type: "review" } },
+	] } : { text: "done" }, {
+		env: { FURYBOT_HELPER_MODEL: "claude-opus-5-6", FURYBOT_HELPER_EFFORT: "xhigh" },
+		agentDefaults: { "general-purpose": { effort: "medium" } }, claudeModels: ["claude-sonnet-4-5", "claude-opus-5-6"],
+	});
+	await harness.parent.prompt("Delegate", { source: "extension" });
+	const byName = (name: string) => fake.spawns.find(spawn => spawn.name === name)!;
+	assert.equal(byName("worker").runtime, "claude-code");
+	assert.deepEqual([byName("worker").model, byName("worker").thinking], ["claude-opus-5-6", "xhigh"]);
+	assert.deepEqual([byName("named").model, byName("named").thinking], ["anthropic/claude-sonnet-4-5", "low"]);
+	assert.deepEqual([byName("check").model, byName("check").thinking], ["anthropic/claude-sonnet-4-5", "high"]);
+});
+
+test("an unset FuryBot choice inherits even with old per-role settings", { timeout: 20_000 }, async t => {
+	const { harness, fake } = await setup(t, launchScript, {
+		env: { FURYBOT_SEAT: "work" }, agentDefaults: { "general-purpose": { effort: "medium", model: "opus" } },
+	});
+	harness.parent.setThinkingLevel("low");
+	await harness.parent.prompt("Delegate", { source: "extension" });
+	assert.deepEqual(fake.spawns.map(s => [s.model, s.thinking]), [["anthropic/claude-sonnet-4-5", "low"]]);
+});
+
 test("paneDefault runs a general-purpose Agent in a pane with the resolved model and effort", { timeout: 20_000 }, async (t) => {
 	const { harness, fake } = await setup(t, ({ index }) => index === 0
 		? { tools: [{ name: "Agent", args: { description: "Default pane", prompt: "Inspect pane routing" } }] } : { text: "Parent useful work" }, { paneDefault: true });

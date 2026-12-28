@@ -11,6 +11,7 @@ import { delegationLimits, type DelegationLimits } from "./delegation-limits.ts"
 import { compileToolSurface, type ToolLite } from "./context/capabilities.ts";
 import { resolveEffort, resolveModel, roleDefaultEffort, type ModelLite } from "./context/model.ts";
 import { childContextLimit } from "herdr-runner/child-policy.ts";
+import { isReviewer } from "herdr-runner/agent-file.ts";
 import { childSystemPrompt, contextFilePolicy, taskMessage } from "./context/prompt.ts";
 import { allowedListing, allowedModel, bare, DEFAULT_CLAUDE_MODELS, isClaude, notAllowed } from "./context/claude-models.ts";
 import { claudeMemoryGuard } from "./claude-memory/recall.ts";
@@ -422,13 +423,32 @@ export class Engine {
 		const refused = invocation.internal || invocation.origin === "user" ? undefined
 			: this.deps.refuseLaunch?.({ agentType: canonicalAgentType(selected.definition.agentType), machine: params.machine?.trim() || undefined });
 		if (refused) return error(refused);
-		const defaults = this.deps.agentDefaults?.[selected.definition.agentType];
+		const helper = !invocation.internal && !skill && selected.definition.builtIn !== "fork" && !isReviewer(selected.definition.agentType);
+		const env = this.deps.env;
+		const managed = helper && Boolean(env.FURYBOT_SEAT || env.FURYBOT_HELPER_MODEL || env.FURYBOT_HELPER_EFFORT);
+		// FuryBot owns the default, not a second per-role preference. Apply it as a
+		// request so an unavailable model fails instead of resolving to a relative.
+		if (managed && !params.model?.trim()) {
+			const model = env.FURYBOT_HELPER_MODEL;
+			const effort = env.FURYBOT_HELPER_EFFORT;
+			if (model !== undefined || effort !== undefined) {
+				if (!model || !/^(?:claude-[\w.-]+|[^/\s]+\/\S+)$/.test(model) || !effort || !["low", "medium", "high", "xhigh", "max"].includes(effort)) return error("Invalid FuryBot helper model or effort.");
+				const runtime = model.startsWith("claude-") ? "claude-code" : "pi";
+				if (!params.runtime || params.runtime === runtime) params = { ...params, model, effort: params.effort ?? effort, runtime };
+			}
+		}
+		const defaults = managed ? undefined : this.deps.agentDefaults?.[selected.definition.agentType];
 		const definition = {
 			...selected.definition,
 			...(defaults?.model !== undefined ? { model: defaults.model } : {}),
 			...(defaults?.effort !== undefined ? { effort: defaults.effort } : {}),
 			...(invocation.internal ? { disallowedTools: [...selected.definition.disallowedTools, ...invocation.internal.extraDenied] } : {}),
 		};
+		// A remote Pi cannot infer the local starter's model. External runtimes
+		// likewise need the effort explicitly, unlike local Pi sessions.
+		if (helper && params.machine?.trim() && !params.model && params.runtime !== "claude-code" && (!definition.model || definition.model === "inherit") && invocation.ctx.model) {
+			params = { ...params, model: `${invocation.ctx.model.provider}/${invocation.ctx.model.id}` };
+		}
 		if (params.backend === "in-process" && (params.runtime ?? definition.runtime) === "claude-code") {
 			return error(`Claude Code runs only in a Herdr pane${definition.runtime ? `; use review for an in-process ${definition.agentType}` : ""}.`);
 		}
@@ -440,7 +460,7 @@ export class Engine {
 		// A Claude model that Pi cannot run means Claude Code: route a top-level pane launch there instead of refusing it.
 		const requestedModel = params.model?.trim() || definition.model?.trim();
 		if (requestedModel && isClaude(requestedModel) && params.runtime === undefined && !params.machine?.trim() && params.backend !== "in-process"
-			&& !this.deps.env.PI_SUBAGENT_MODEL_FORCE?.trim() && definition.builtIn !== "fork" && !caller.agentId && !invocation.internal && !skill
+			&& (managed || !env.PI_SUBAGENT_MODEL_FORCE?.trim()) && definition.builtIn !== "fork" && !caller.agentId && !invocation.internal && !skill
 			&& params.isolation !== "worktree" && definition.isolation !== "worktree" && !definition.maxTurns && !paneUnenforceable(definition)
 			&& this.paneRuns.available() && this.paneRuns.defaultsHere()) {
 			const native = allowedModel(requestedModel, claudeModels, true).model;
@@ -448,7 +468,7 @@ export class Engine {
 		}
 		// Only the model that wins precedence is checked and alias-normalized. Remote and Claude Code panes take no local
 		// environment overrides; Claude Code runs the first allowed model unless one is named, never its own default.
-		let modelEnv = this.deps.env;
+		let modelEnv: EngineDeps["env"] = managed ? {} : env;
 		if (definition.builtIn !== "fork") {
 			const claudeCode = params.runtime === "claude-code";
 			const remote = claudeCode || Boolean(params.machine?.trim());
@@ -530,9 +550,12 @@ export class Engine {
 		const effortChoice = resolveEffort({
 			invocation: params.effort, definition: definition.effort,
 			roleDefault: roleDefaultEffort(definition.agentType),
-			parent: parentThinking, env: externalReview ? {} : this.deps.env, isFork,
+			parent: parentThinking, env: externalReview ? {} : modelEnv, isFork,
 		});
 
+		if (helper && (params.machine?.trim() || params.runtime === "claude-code")) {
+			params = { ...params, effort: params.effort ?? definition.effort ?? parentThinking };
+		}
 		const inheritsModel = !modelChoice.requested || modelChoice.requested.toLowerCase() === "inherit";
 		const inheritsEffort = effortChoice.source === "parent" || effortChoice.source === "role";
 		const request = isFork || (inheritsModel && inheritsEffort) ? inherited : undefined;

@@ -238,18 +238,20 @@ With `integrations/subagents.ts`, configure each agent's defaults under `subagen
 ```json
 {
   "subagents": {
-    "explore": { "model": "inherit", "effort": "medium" },
-    "plan": { "model": "inherit", "effort": "high" },
+    "explore": { "model": "inherit" },
+    "plan": { "model": "inherit" },
     "review": { "model": "inherit", "effort": "high" },
-    "general-purpose": { "model": "inherit", "effort": "medium" },
-    "researcher": { "model": "inherit", "effort": "high" }
+    "general-purpose": { "model": "inherit" },
+    "researcher": { "model": "inherit" }
   }
 }
 ```
 
 `model` accepts `inherit`, a model alias such as `sonnet`, or `provider/model-id`. `effort` accepts `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`; the selected model may clamp unsupported levels. Either field is optional; remove it to restore the agent definition's default. Custom agent types can use the same mapping. Invalid entries report a configuration error instead of silently ignoring misspelled fields.
 
-Run `/reload` after editing. New launches use the changed defaults; existing agent conversations retain their model and effort. These preferences override agent-definition defaults, while explicit launch parameters still win. `PI_SUBAGENT_MODEL_FORCE` and `PI_SUBAGENT_EFFORT` retain their forced-override behavior for in-process agents and local Pi panes. Conversation forks always inherit the parent's model and effort. Remote Pi panes receive an explicitly launched or configured model name; without one, they use the remote Pi default. The standalone Herdr extension does not read these Grok settings.
+Run `/reload` after editing. New launches use the changed defaults; existing agent conversations retain their model and effort. These preferences override agent-definition defaults, while explicit launch parameters still win. `PI_SUBAGENT_MODEL_FORCE` and `PI_SUBAGENT_EFFORT` retain their forced-override behavior for in-process agents and local Pi panes. Conversation forks always inherit the parent's model and effort. Remote Pi helpers also receive the starter's model and effort when no override is given. The standalone Herdr extension does not read these Grok settings.
+
+In FuryBot coordinators, the Models window replaces local helper preferences. A fresh Agent or sidecar uses the subagent model and effort chosen when the coordinator started, otherwise its starter's model and effort. A per-task model takes precedence. Reviewers and conversation forks keep their own rules. A Claude choice uses Claude Code and requires an allowed model and a Herdr pane.
 
 When the [Codex account extension](packages/codex-accounts/README.md) is installed on the worker machine, Pi subagents use `codex-auto` even if their launch specifies `openai-codex` or `openai-codex-2`. The requested model ID and effort stay the same. This applies to Herdr panes and in-process workers, including forks.
 

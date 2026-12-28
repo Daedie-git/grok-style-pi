@@ -3,14 +3,26 @@ import { lstatSync, mkdirSync } from "node:fs";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { configuredScratchDir, legacyScratchDir } from "../scratch.ts";
 import type { OpenTarget } from "./open-in-vscode.ts";
 
 export const FILE_LINK_SCHEME = "grok-pi-file";
 const LINK = /^grok-pi-file:\/\/open\/([a-f0-9]{32})\/([a-f0-9]{64})$/;
 const TIMEOUT = 90_000;
 
-function socketDirectory(): string {
-	return join(tmpdir(), `grok-pi-links-${process.getuid?.() ?? "user"}`);
+function socketDirectory(root: string): string {
+	return join(root, `grok-pi-links-${process.getuid?.() ?? "user"}`);
+}
+
+/** Old sessions listened under their own os.tmpdir(). Look up only the requested token, never retry an open. */
+function sessionDirectory(token: string): string {
+	const configured = configuredScratchDir();
+	const roots = new Set([configured ?? tmpdir(), tmpdir(), legacyScratchDir(), "/tmp"]);
+	for (const root of roots) {
+		const directory = socketDirectory(root);
+		if (lstatSync(join(directory, `${token}.sock`), { throwIfNoEntry: false })?.isSocket()) return directory;
+	}
+	throw new Error("The Pi file link expired. Reload its Pi session and try again.");
 }
 
 function checkDirectory(directory: string, create: boolean): void {
@@ -22,7 +34,7 @@ function checkDirectory(directory: string, create: boolean): void {
 }
 
 /** Session-owned transport. Only rendered targets can be opened; URLs contain no commands or file paths. */
-export function createFileLinkBridge(open: (target: OpenTarget) => Promise<boolean>, directory = socketDirectory()) {
+export function createFileLinkBridge(open: (target: OpenTarget) => Promise<boolean>, directory = socketDirectory(configuredScratchDir() ?? tmpdir())) {
 	let token = randomBytes(16).toString("hex");
 	const targets = new Map<string, OpenTarget>();
 	let server: Server | undefined;
@@ -79,12 +91,13 @@ export function createFileLinkBridge(open: (target: OpenTarget) => Promise<boole
 }
 
 /** Called by the desktop URL handler, not Pi. Never launches an editor independently. */
-export async function dispatchFileLink(url: string, directory = socketDirectory()): Promise<void> {
+export async function dispatchFileLink(url: string, directory?: string): Promise<void> {
 	const match = LINK.exec(url);
 	if (!match) throw new Error("Invalid Pi file link.");
-	checkDirectory(directory, false);
+	const owner = directory ?? sessionDirectory(match[1]);
+	checkDirectory(owner, false);
 	await new Promise<void>((resolve, reject) => {
-		const socket = createConnection(join(directory, `${match[1]}.sock`));
+		const socket = createConnection(join(owner, `${match[1]}.sock`));
 		const fail = () => { socket.destroy(); reject(new Error("The Pi file link expired or could not be opened. Reload its Pi session and try again.")); };
 		socket.setTimeout(TIMEOUT, fail);
 		socket.on("error", fail);

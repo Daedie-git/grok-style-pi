@@ -10,7 +10,7 @@ export { formatToolCall, formatToolResult } from "../src/tools/diamond.ts";
 export { wrapWithDiamondRenderer, BUILTIN_TOOL_NAMES } from "../src/tools/renderer.ts";
 
 export default async function grokStylePi(pi: ExtensionAPI): Promise<void> {
-	if (inChildContext()) return;
 	await installGrokStyle(pi);
+	if (inChildContext()) return;
 	installSkillPrompt(pi);
 }

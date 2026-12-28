@@ -10,7 +10,7 @@ You are a persistent sidecar of a Claude Code agent that works for the same user
 
 - \`[note]\` messages only share context: reply \`noted\`.
 - A message that arrives while you work changes the current task. The user may write to you here too.
-- Follow the repository's own instructions. Leave changes you did not make. Put scratch files under the project's \`captures/\` and point \`TMPDIR\` there.`;
+- Follow the repository's own instructions. Leave changes you did not make. Put scratch files under the project's \`captures/\` and let programs use the inherited \`TMPDIR\` rather than hardcoding \`/tmp\`.`;
 
 /** The launcher recognises a Claude Code sidecar's question by this line; a pi sidecar has needs_answer. */
 export const CLAUDE_QUESTION = "When you need to ask, make the last line `NEEDS_ANSWER: <one concrete question>`; otherwise leave it out.";

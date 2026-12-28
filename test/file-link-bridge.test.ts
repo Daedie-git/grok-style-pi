@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { chmod, mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -63,6 +63,35 @@ test("desktop helper forwards to the session opener without launching its own ed
 		env: { ...process.env, TMPDIR: root }, timeout: 5000,
 	});
 	assert.deepEqual(opened, [target]);
+});
+
+test("desktop helper finds both managed and legacy live sessions despite a different TMPDIR", { skip: process.platform !== "linux" }, async t => {
+	// Use a short absolute alias even in deeply nested worktrees (Unix socket path limit).
+	await mkdir("captures", { recursive: true });
+	const home = await mkdtemp("/proc/self/cwd/captures/g-");
+	const managed = join(home, ".tmp");
+	const cache = join(home, ".cache");
+	const saved = process.env.HOME;
+	process.env.HOME = home;
+	t.after(async () => {
+		if (saved === undefined) delete process.env.HOME; else process.env.HOME = saved;
+		await rm(home, { recursive: true, force: true });
+	});
+	await mkdir(join(home, ".config"));
+	await writeFile(join(home, ".config", "agent-tmpdir"), `${managed}\n`);
+	const opened: OpenTarget[] = [];
+	const open = async (value: OpenTarget) => { opened.push(value); return true; };
+	const old = createFileLinkBridge(open, join(cache, "pi-tmp", `grok-pi-links-${process.getuid!()}`));
+	const current = createFileLinkBridge(open);
+	try {
+		for (const bridge of [old, current]) {
+			bridge.start(error => assert.fail(error));
+			await promisify(execFile)(process.execPath, [new URL("../scripts/open-file-link.mjs", import.meta.url).pathname, bridge.urlFor(target)], {
+				env: { ...process.env, TMPDIR: home, XDG_CACHE_HOME: cache }, timeout: 5000,
+			});
+		}
+		assert.deepEqual(opened, [target, target]);
+	} finally { old.stop(); current.stop(); }
 });
 
 test("insecure socket directories and failed opens do not fall back to another launcher", async t => {

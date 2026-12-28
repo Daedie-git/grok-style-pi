@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { installToolGuard, needsTestTimeout, scratchTmpdir, tmpWriteReason } from "../src/extension/tool-guard.ts";
+import { createBashTool, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { installToolGuard, needsTestTimeout, scratchTmpdir, writesToTmp } from "../src/extension/tool-guard.ts";
 
-test("commands that store files in /tmp are refused; reads and cleanup are not", () => {
+test("only explicit shell writes warrant advice, not reads, program arguments or cleanup", () => {
 	for (const command of [
 		"echo hi > /tmp/x.txt",
 		"git diff main >/tmp/review.diff",
@@ -13,12 +13,15 @@ test("commands that store files in /tmp are refused; reads and cleanup are not",
 		"mkdir -p /tmp/cloth-forces-review && cd /tmp/cloth-forces-review",
 		"TMPDIR=/tmp make",
 		"curl -o /tmp/file https://example.com",
+		"wget -O /tmp/file https://example.com",
+		"sort --output=/tmp/file input",
 		"cmake --build build 2>&1 | tee /tmp/build.log",
 		"find . -type f -fprint /tmp/results",
 		"find . -exec cp '{}' /tmp/ ';'",
-		"cd /tmp && git clone x",
+		"cp -t /tmp/dest input",
 		"git worktree add /tmp/review main",
-		"python3 -c 'open(\"/tmp/x\", \"w\")'",
+		"dd if=input of=/tmp/out",
+		"env TMP=/tmp TEMP=/tmp tool",
 		"cat <<< \"hello\"\ncp build.log /tmp/log",
 		"echo '<<EOF'\ncp build.log /tmp/log",
 		"echo \"$(mktemp /tmp/report.XXXXXX)\"",
@@ -28,8 +31,18 @@ test("commands that store files in /tmp are refused; reads and cleanup are not",
 		"export TMPDIR=/tmp",
 		"cp build.log /t\"\"mp/log",
 		"echo hello > /t\\\nmp/log",
-	]) assert.ok(tmpWriteReason(command), command);
+	]) assert.ok(writesToTmp(command), command);
 	for (const command of [
+		"cp /tmp/source captures/out",
+		"mv -t captures /tmp/source",
+		"cd /tmp && ls",
+		"python3 /tmp/tool.py /tmp/input",
+		"gcc -O /tmp/source.c -o captures/program",
+		"/tmp/bin/program /tmp/input",
+		"find /tmp -exec cat '{}' ';'",
+		"find /tmp -fprint captures/list",
+		"touch -r /tmp/reference captures/out",
+		"dd if=/tmp/input of=captures/out",
 		"ls -la /tmp",
 		"du -sh /tmp/* | sort -h",
 		"rm -rf /tmp/old-review",
@@ -47,7 +60,7 @@ test("commands that store files in /tmp are refused; reads and cleanup are not",
 		"git commit -m \"stop writing /tmp files\"",
 		"cmd 2>&1 | tee captures/log",
 		"sort < /tmp/input > captures/out",
-	]) assert.equal(tmpWriteReason(command), undefined, command);
+	]) assert.equal(writesToTmp(command), false, command);
 });
 
 test("test runners need a timeout unless one is given", () => {
@@ -57,10 +70,11 @@ test("test runners need a timeout unless one is given", () => {
 		assert.ok(!needsTestTimeout(command), command);
 });
 
-test("bash commands get a TMPDIR on disk; Pi's own TMPDIR is untouched", () => {
+test("Bash inherits managed scratch even in an old session, or keeps unconfigured defaults", { skip: process.platform === "win32" }, async () => {
 	const dir = mkdtempSync(join(process.cwd(), ".guard-test-"));
-	const saved = { tmp: process.env.TMPDIR, cache: process.env.XDG_CACHE_HOME };
+	const saved = { tmp: process.env.TMPDIR, cache: process.env.XDG_CACHE_HOME, home: process.env.HOME };
 	try {
+		process.env.HOME = dir;
 		process.env.TMPDIR = "/tmp";
 		process.env.XDG_CACHE_HOME = dir;
 		const pi = { on() {} } as unknown as ExtensionAPI;
@@ -69,8 +83,21 @@ test("bash commands get a TMPDIR on disk; Pi's own TMPDIR is untouched", () => {
 		assert.equal(scratchTmpdir({ command: "x", cwd: "/", env: { TMPDIR: "/tmp" } }).env.TMPDIR, join(dir, "pi-tmp"));
 		assert.equal(scratchTmpdir({ command: "x", cwd: "/", env: {} }).env.TMPDIR, join(dir, "pi-tmp"));
 		assert.equal(scratchTmpdir({ command: "x", cwd: "/", env: { TMPDIR: "/data/t" } }).env.TMPDIR, "/data/t");
+		const legacy = process.env.TMPDIR = join(dir, "pi-tmp");
+		const managed = join(dir, "managed scratch");
+		mkdirSync(join(dir, ".config"));
+		const file = join(dir, ".config", "agent-tmpdir");
+		writeFileSync(file, `${managed}\n`);
+		const bash = createBashTool(dir, { spawnHook: scratchTmpdir });
+		const result = await bash.execute("scratch", { command: `printf '%s|%s|%s' "$TMPDIR" "$TMP" "$TEMP"` });
+		assert.deepEqual(result.content, [{ type: "text", text: [managed, managed, managed].join("|") }]);
+		assert.equal(process.env.TMPDIR, legacy);
+		for (const invalid of ["relative", "", "/disk\n/second", "/data/../tmp/x"]) {
+			writeFileSync(file, invalid);
+			assert.throws(() => scratchTmpdir({ command: "x", cwd: "/", env: {} }), /agent-tmpdir/);
+		}
 	} finally {
-		for (const [key, value] of [["TMPDIR", saved.tmp], ["XDG_CACHE_HOME", saved.cache]] as const) {
+		for (const [key, value] of [["TMPDIR", saved.tmp], ["XDG_CACHE_HOME", saved.cache], ["HOME", saved.home]] as const) {
 			if (value === undefined) delete process.env[key];
 			else process.env[key] = value;
 		}
@@ -78,15 +105,33 @@ test("bash commands get a TMPDIR on disk; Pi's own TMPDIR is untouched", () => {
 	}
 });
 
-test("the guard blocks /tmp writes and adds test timeouts", () => {
-	let handler: ((event: any, ctx: any) => any) | undefined;
-	const pi = { on(name: string, h: typeof handler) { assert.equal(name, "tool_call"); handler = h; } } as unknown as ExtensionAPI;
+test("scratch guidance augments results without blocking writes or interfering with test timeouts", () => {
+	const hooks: Record<string, (event: any, ctx: any) => any> = {};
+	const pi = { on(name: string, h: typeof hooks[string]) { hooks[name] = h; } } as unknown as ExtensionAPI;
 	installToolGuard(pi, { testTimeoutS: 60, platform: "linux" });
+	const { tool_call: handler, tool_result: result } = hooks;
 	const ctx = { cwd: "/tmp" };
-	assert.equal(handler!({ toolName: "write", input: { path: "notes.md" } }, ctx).block, true, "relative path resolved against a /tmp cwd");
-	assert.equal(handler!({ toolName: "edit", input: { path: "/home/u/x" } }, ctx), undefined);
-	assert.match(handler!({ toolName: "bash", input: { command: "echo > /tmp/a" } }, ctx).reason, /captures\//);
-	const run = { toolName: "bash", input: { command: "ctest -j2" } as { command: string; timeout?: number } };
+	const content = [{ type: "text", text: "original" }];
+	for (const event of [
+		{ toolName: "write", input: { path: "notes.md" } },
+		{ toolName: "edit", input: { path: "@/tmp/a" } },
+		{ toolName: "bash", input: { command: "echo > /tmp/a" } },
+	]) {
+		assert.equal(handler(event, ctx), undefined);
+		const advised = result({ ...event, content }, ctx);
+		assert.deepEqual(advised.content[0], content[0]);
+		assert.match(advised.content[1].text, /captures\//);
+		assert.match(advised.content[1].text, /TMPDIR/);
+	}
+	for (const event of [
+		{ toolName: "read", input: { path: "/tmp/a" } },
+		{ toolName: "edit", input: { path: "/home/u/x" } },
+		{ toolName: "bash", input: { command: "python /tmp/program" } },
+	]) {
+		assert.equal(handler(event, ctx), undefined);
+		assert.equal(result({ ...event, content }, ctx), undefined);
+	}
+	const run = { toolName: "bash", input: { command: "ctest -j2 >/tmp/result" } as { command: string; timeout?: number } };
 	assert.equal(handler!(run, ctx), undefined);
 	assert.equal(run.input.timeout, 60);
 	const explicit = { toolName: "bash", input: { command: "ctest -j2", timeout: 5 } };

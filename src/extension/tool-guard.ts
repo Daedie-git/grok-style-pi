@@ -1,15 +1,11 @@
 import type { BashSpawnContext, ExtensionAPI, ToolCallEvent, ToolCallEventResult } from "@earendil-works/pi-coding-agent";
 import { mkdirSync } from "node:fs";
-import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { toolPath } from "../../packages/subagent-engine/src/claude-memory/location.ts";
+import { configuredScratchDir, legacyScratchDir } from "../scratch.ts";
 import { gateCheck } from "../../packages/herdr-runner/src/publish-gate.ts";
 import { reviewStateDir } from "../../packages/herdr-runner/src/review-record.ts";
 
-/** Commands that may name /tmp: they read, print, measure or remove, never store. */
-const TMP_READERS = new Set(["ls", "du", "df", "stat", "cat", "head", "tail", "file", "wc", "grep", "rg", "find", "rm", "rmdir", "test", "[", "echo", "printf", "realpath", "readlink", "diff", "cmp", "sha256sum", "md5sum", "tree"]);
-/** A word that names /tmp: the whole word, an option value, or a path quoted inside a script argument. */
-const TMP_IN_WORD = /(^|["'=(,:])\/tmp(\/|$)/;
-const FIND_WRITES = new Set(["-fprint", "-fprint0", "-fprintf", "-fls", "-exec", "-execdir", "-ok", "-okdir"]);
+const TMP = /^\/tmp(\/|$)/;
 const PREFIXES = new Set(["sudo", "env", "nice", "ionice", "command", "exec", "time", "nohup"]);
 const TEST_RUNNER = /^(ctest|pytest|(?:npm|pnpm|yarn) (?:run )?test\S*|cargo test|go test|node --test|just test\S*|\S*[_-]tests?)( |$)/;
 
@@ -18,20 +14,14 @@ export type ToolGuardOptions = { testTimeoutS?: number; platform?: NodeJS.Platfo
 /** One simple command: its words without quotes, and the targets of its output redirections. */
 export type Segment = { words: string[]; outputs: string[] };
 
-/** Where scratch files go instead of /tmp. */
-export function scratchDir(): string {
-	return join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "pi-tmp");
-}
-
-/**
- * Bash spawn hook: commands get a TMPDIR on disk when theirs is unset or under /tmp. Pi's own process keeps its TMPDIR,
- * because desktop helpers that never see Pi's environment rendezvous with it there.
- */
+/** Only change the child environment. A reloaded session may still have the old Pi TMPDIR. */
 export function scratchTmpdir(context: BashSpawnContext): BashSpawnContext {
-	if (process.platform === "win32" || (context.env.TMPDIR && !/^\/tmp(\/|$)/.test(context.env.TMPDIR))) return context;
-	const dir = scratchDir();
-	mkdirSync(dir, { recursive: true });
-	return { ...context, env: { ...context.env, TMPDIR: dir } };
+	if (process.platform === "win32") return context;
+	const configured = configuredScratchDir();
+	if (!configured && context.env.TMPDIR && !TMP.test(context.env.TMPDIR)) return context;
+	const dir = configured ?? legacyScratchDir();
+	mkdirSync(dir, { recursive: true, mode: 0o700 });
+	return { ...context, env: { ...context.env, TMPDIR: dir, ...(configured && { TMP: dir, TEMP: dir }) } };
 }
 
 /** Index just past the `)` closing a substitution whose body starts at `start`, honouring quotes and nesting. */
@@ -171,7 +161,6 @@ function command(words: string[]): { name: string; args: string[]; assignments: 
 	return { name: (words[i] ?? "").replace(/^.*\//, ""), args: words.slice(i + 1), assignments };
 }
 
-/** Why a shell command would store something under /tmp, or undefined when it does not. */
 /**
  * False only when no parse can find WORD: quotes, escapes and line continuations can assemble it, as in `ct""est`.
  */
@@ -179,24 +168,45 @@ function mayContain(text: string, word: string): boolean {
 	return text.includes(word) || /["'\\]/.test(text);
 }
 
-export function tmpWriteReason(text: string, segments?: Segment[]): string | undefined {
-	if (!mayContain(text, "/tmp")) return undefined;
-	for (const segment of segments ?? parseShell(text)) {
-		if (segment.outputs.some((target) => /^\/tmp(\/|$)/.test(target))) return "redirects output into /tmp";
-		const { name, args, assignments } = command(segment.words);
-		if (assignments.some((word) => /^TMPDIR=\/tmp(\/|$)/.test(word))) return "points TMPDIR at /tmp";
-		if (!name || !args.some((word) => TMP_IN_WORD.test(word))) continue;
-		if (name === "find" && args.some((word) => FIND_WRITES.has(word))) return "runs `find` with an action that writes or executes on a /tmp path";
-		if (!TMP_READERS.has(name)) return `runs \`${name}\` on a /tmp path`;
+/** Recognize explicit destinations, not arbitrary arguments, scripts or executable paths. */
+function writesTmp(words: string[]): boolean {
+	const { name, args, assignments } = command(words);
+	if (assignments.some(word => /^(TMPDIR|TEMP|TMP)=\/tmp(\/|$)/.test(word))) return true;
+	if (name === "find") return args.some((word, i) => {
+		if (/^-(fprint0?|fprintf|fls)$/.test(word)) return TMP.test(args[i + 1] ?? "");
+		if (!/^-exec(dir)?$/.test(word)) return false;
+		const end = args.findIndex((arg, j) => j > i && (arg === ";" || arg === "+"));
+		return writesTmp(args.slice(i + 1, end < 0 ? undefined : end));
+	});
+	if (/^(cp|mv|install|ln|rsync)$/.test(name)) {
+		const target = args.findIndex(arg => arg === "-t" || arg === "--target-directory");
+		if (target >= 0) return TMP.test(args[target + 1] ?? "");
+		const option = args.find(arg => arg.startsWith("--target-directory="));
+		return TMP.test(option?.slice("--target-directory=".length) ?? (args.length > 1 ? args.at(-1)! : ""));
 	}
-	return undefined;
+	if (/^(mkdir|tee|mktemp|touch|truncate)$/.test(name)) return args.some((arg, i) => args[i - 1] !== "-r" && args[i - 1] !== "--reference" && TMP.test(arg));
+	if (name === "dd") return args.some(arg => /^of=\/tmp(\/|$)/.test(arg));
+	if (/^(curl|wget|sort|gcc|g\+\+|clang|clang\+\+)$/.test(name)) {
+		const flags = name === "wget" ? ["-O", "--output-document", "-o", "--output-file"] : ["-o", "--output"];
+		return args.some((arg, i) => flags.some(flag => {
+			if (arg === flag) return TMP.test(args[i + 1] ?? "");
+			const prefix = flag.startsWith("--") ? `${flag}=` : flag;
+			return arg.startsWith(prefix) && TMP.test(arg.slice(prefix.length));
+		}));
+	}
+	if (name === "git" && args[0] === "worktree" && args[1] === "add") return TMP.test(args.slice(2).find(arg => !arg.startsWith("-")) ?? "");
+	return false;
+}
+
+export function writesToTmp(text: string): boolean {
+	return mayContain(text, "/tmp") && parseShell(text).some(segment => segment.outputs.some(target => TMP.test(target)) || writesTmp(segment.words));
 }
 
 /** True when some test-runner invocation in the command has no timeout of its own. */
-export function needsTestTimeout(text: string, segments?: Segment[]): boolean {
+export function needsTestTimeout(text: string): boolean {
 	// Every runner name contains "test".
 	if (!mayContain(text, "test")) return false;
-	return (segments ?? parseShell(text)).some((segment) => {
+	return parseShell(text).some((segment) => {
 		const { name, args } = command(segment.words);
 		if (name === "timeout") return false;
 		return TEST_RUNNER.test([name, ...args].join(" ")) && !args.some((word) => /^--(?:test-)?timeout(=|$)/.test(word));
@@ -204,27 +214,30 @@ export function needsTestTimeout(text: string, segments?: Segment[]): boolean {
 }
 
 /**
- * Enforces scratch and test timeout rules and the opt-in sidecar review gate on Bash publishes.
+ * Scratch guidance belongs in the model-facing result, never in the blocking publish gate.
  */
+export function installScratchAdvice(pi: ExtensionAPI) {
+	pi.on("tool_result", (event, ctx) => {
+		const { path, command } = event.input;
+		const writes = event.toolName === "bash" ? typeof command === "string" && writesToTmp(command)
+			: (event.toolName === "write" || event.toolName === "edit") && typeof path === "string" && TMP.test(toolPath(path, ctx.cwd));
+		if (!writes) return;
+		const text = "Scratch advice: put files in the project's captures/ directory and let programs use $TMPDIR, not /tmp.";
+		return { content: [...event.content, { type: "text", text }], structuredContent: event.structuredContent };
+	});
+}
+
 export function installToolGuard(pi: ExtensionAPI, options: ToolGuardOptions = {}) {
 	if ((options.platform ?? process.platform) === "win32") return;
+	installScratchAdvice(pi);
 	const testTimeoutS = options.testTimeoutS ?? (Number(process.env.PI_TEST_TIMEOUT_S) || 1800);
 	const state = reviewStateDir();
-	const advice = `Store scratch files in the project's captures/ directory or in ${scratchDir()}, never in /tmp.`;
 	pi.on("tool_call", (event: ToolCallEvent, ctx): ToolCallEventResult | undefined => {
-		if (event.toolName === "write" || event.toolName === "edit") {
-			const path = resolve(ctx.cwd, (event.input as { path: string }).path.replace(/^~(?=\/)/, homedir()));
-			if (/^\/tmp(\/|$)/.test(path)) return { block: true, reason: `Blocked: ${event.toolName} into ${path}. ${advice}` };
-			return undefined;
-		}
 		if (event.toolName !== "bash") return undefined;
 		const input = event.input as { command: string; timeout?: number };
-		const segments = mayContain(input.command, "/tmp") || mayContain(input.command, "test") ? parseShell(input.command) : [];
-		const why = tmpWriteReason(input.command, segments);
-		if (why) return { block: true, reason: `Blocked: the command ${why}. ${advice}` };
 		const review = gateCheck(input.command, { cwd: ctx.cwd, dir: state });
 		if (review) return { block: true, reason: review };
-		if (input.timeout === undefined && needsTestTimeout(input.command, segments)) input.timeout = testTimeoutS;
+		if (input.timeout === undefined && needsTestTimeout(input.command)) input.timeout = testTimeoutS;
 		return undefined;
 	});
 }

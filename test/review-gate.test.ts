@@ -55,7 +55,7 @@ test("the Claude hook and Pi Bash tool guard require the same exact approval", {
 	let piGuard!: (event: { toolName: "bash"; input: { command: string } }, context: { cwd: string }) => { block: boolean; reason: string } | undefined;
 	const old = process.env.SIDECAR_STATE_DIR;
 	process.env.SIDECAR_STATE_DIR = f.env.SIDECAR_STATE_DIR;
-	try { installToolGuard({ on(_name: string, handler: typeof piGuard) { piGuard = handler; } } as unknown as ExtensionAPI); }
+	try { installToolGuard({ on(name: string, handler: typeof piGuard) { if (name === "tool_call") piGuard = handler; } } as unknown as ExtensionAPI); }
 	finally { if (old === undefined) delete process.env.SIDECAR_STATE_DIR; else process.env.SIDECAR_STATE_DIR = old; }
 	const check = (command: string, expected?: RegExp, cwd = repo) => {
 		const env = { ...process.env, SIDECAR_STATE_DIR: f.env.SIDECAR_STATE_DIR };

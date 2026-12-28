@@ -27,7 +27,7 @@ async function fixture(t: TestContext, parent: Script, child: Script, autonomy =
 	if (options.delegation) writeFileSync(delegationPath, JSON.stringify(options.delegation));
 	let events!: ExtensionAPI["events"];
 	if (options.subagents) writeFileSync(settingsPath, JSON.stringify({ subagents: options.subagents }));
-	// Real child discovery loads the actual file entrypoint; its child-context guard must make it inert.
+	// Real child discovery loads the actual file entrypoint alongside the engine's child installer.
 	writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ extensions: [fileURLToPath(new URL("../integrations/subagents.ts", import.meta.url))] }));
 	const runtime = await ModelRuntime.create({ authPath: join(root, "auth.json"), modelsPath: null, modelsStorePath: join(root, "models"), refreshOnCreate: false });
 	await runtime.setRuntimeApiKey("anthropic", "offline-test");
@@ -242,7 +242,7 @@ test("real Grok integration dispatches Agent in a Pi tool loop and records compl
 	for (const session of [h.session, h.children[0]]) {
 		assert.ok(!session.getAllTools().some((tool) => ["get_subagent_result", "steer_subagent"].includes(tool.name)));
 	}
-	assert.equal(h.children[0].getAllTools().some((tool) => tool.name === "show_image"), false, "Grok user extension stays inert in a real engine child");
+	assert.equal(h.children[0].getAllTools().some((tool) => tool.name === "show_image"), false, "Grok media tools stay out of a real engine child");
 });
 
 test("grok-style.json configures each canonical agent type without changing explicit launch overrides", { timeout: 15000 }, async (t) => {
@@ -488,10 +488,35 @@ test("adapter run identity fences late events and old Stop closures across conti
 	assert.equal(engine.listeners.size, 0);
 });
 
-test("all full Grok entrypoints are inert in child context", async () => {
-	const pi = new Proxy({}, { get(_target, name) { throw new Error(`Unexpected child registration: ${String(name)}`); } }) as ExtensionAPI;
+test("real child Bash receives managed scratch variables and exactly one nonblocking advisory", { skip: process.platform === "win32", timeout: 15000 }, async t => {
+	const h = await fixture(t, ({ index }) => index === 0 ? { tools: [{ name: "Agent", args: { description: "scratch", prompt: "check scratch", run_in_background: false } }] } : { text: "done" },
+		({ index }) => index === 0 ? { tools: [{ name: "bash", args: { command: 'TMPDIR=/tmp true; printf "%s|%s|%s" "$TMPDIR" "$TMP" "$TEMP"' } }] } : { text: "checked" });
+	const home = h.session.sessionManager.getCwd();
+	const scratch = join(home, "scratch");
+	mkdirSync(join(home, ".config"), { recursive: true });
+	writeFileSync(join(home, ".config", "agent-tmpdir"), `${scratch}\n`);
+	const oldHome = process.env.HOME;
+	process.env.HOME = home;
+	try { await h.session.prompt("Check scratch"); }
+	finally { if (oldHome === undefined) delete process.env.HOME; else process.env.HOME = oldHome; }
+	const result = h.children[0].messages.find(message => message.role === "toolResult" && message.toolName === "bash");
+	assert.ok(result?.role === "toolResult" && !result.isError, JSON.stringify(result));
+	assert.equal(result.content.length, 2);
+	assert.deepEqual(result.content[0], { type: "text", text: [scratch, scratch, scratch].join("|") });
+	assert.match(JSON.stringify(result.content[1]), /captures\//);
+});
+
+test("full Grok entrypoints install only scratch hooks in child context", async () => {
+	const hooks: string[] = [];
+	const pi = new Proxy({}, { get(_target, name) {
+		if (name === "on") return (event: string) => hooks.push(event);
+		throw new Error(`Unexpected child registration: ${String(name)}`);
+	} }) as ExtensionAPI;
 	await runInChildScope({ agentId: "child", depth: 1 }, async () => {
-		await subagents(pi); await grok(pi);
+		for (const entrypoint of [subagents, grok]) {
+			await entrypoint(pi);
+			assert.deepEqual(hooks.splice(0).sort(), process.platform === "win32" ? [] : ["session_start", "tool_result"]);
+		}
 		const runtime = createGrokStyleExtension(pi, {} as never);
 		const tool = { name: "custom" };
 		assert.equal(runtime.styleTool(tool as never), tool);

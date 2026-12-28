@@ -64,8 +64,8 @@ export function createGrokSubagents(options: {
 	herdr?: Omit<HerdrSubagentOptions, "env" | "mode" | "onBackend">;
 } = {}): ExtensionFactory {
 	return async (pi) => {
-		if (inChildContext()) return;
 		const { runtime, features, activity, codexMode, wakeCodexSleep } = await installGrokStyle(pi, options.style);
+		if (inChildContext()) return;
 		const env = options.env ?? process.env;
 		const inHerdr = selectSubagentRuntime(env) !== "engine";
 		// Inside Herdr, the TUI or the app, the engine stays the runner; Herdr becomes its pane backend for general-purpose

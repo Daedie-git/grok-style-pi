@@ -90,11 +90,15 @@ export const register: Register = on => {
     const marker = (id: string) => `${jobDir}/${id}.delivered`
     // Delivered here: a scan whose directory listing predates the marker still skips them.
     const delivered = new Set<string>()
-    // A stray's own directory is marked too, so its report is not handed out again if a session scans it there.
-    const markers = (id: string) => [marker(id), ...(strays.has(id) ? [`${strays.get(id)}/${id}.delivered`] : [])]
     const mark = async (id: string) => {
-      for (const path of markers(id)) await $.fs.write(path, `${await $.clock.now()}\n`)
+      await $.fs.write(marker(id), `${await $.clock.now()}\n`)
       delivered.add(id)
+    }
+    // A stray's own directory is marked too, so its report is not handed out again if a session scans it there. Only
+    // once Claude has the report: that marker would hide one still owed, and failing to write it only repeats one.
+    const seal = async (id: string) => {
+      const source = strays.get(id)
+      if (source) await $.fs.write(`${source}/${id}.delivered`, `${await $.clock.now()}\n`).catch(() => undefined)
     }
     // Takes every held result at once, so concurrent tool results never share one.
     const claim = () => {
@@ -129,11 +133,15 @@ export const register: Register = on => {
         return release(id, text)
       }
       const refused = async () => {
-        await $.process.run([bash, '-c', 'rm -f -- "$@"', 'rm', ...markers(id)]).catch(() => undefined)
+        await $.process.run([bash, '-c', 'rm -f -- "$1"', 'rm', marker(id)]).catch(() => undefined)
         delivered.delete(id)
         release(id, text)
       }
-      void $.prompt.submit({ text }).then(r => (r.drop === undefined ? release(id) : refused()), refused)
+      const accepted = () => {
+        release(id)
+        void seal(id)
+      }
+      void $.prompt.submit({ text }).then(r => (r.drop === undefined ? accepted() : refused()), refused)
     }
     const scanJobs = async () => {
       if (scanning) {
@@ -221,6 +229,7 @@ export const register: Register = on => {
       for (const [id, text] of claim()) {
         try {
           await mark(id)
+          await seal(id)
           release(id)
           texts.push(text)
         } catch {

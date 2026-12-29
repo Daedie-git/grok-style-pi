@@ -381,25 +381,33 @@ test("sidecar-strays names only this conversation's unreported jobs in other own
 	mkdirSync(shared);
 	const record = (dir: string, n: number) => { writeFileSync(join(dir, `${id(n)}.json`), "{}"); return join(dir, `${id(n)}.json`); };
 	const started = (n: number) => `Started job ${id(n)}; its result arrives as a message. Continue other work or end your turn.`;
-	// As Claude Code writes them: a tool result, and the message that hands a finished job over.
-	const result = (n: number) => JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", content: started(n) }] }, toolUseResult: started(n) });
+	const report = (n: number) => `Sidecar job ${id(n)} exited 0: report delivered.`;
+	// As Claude Code writes them: a tool call and its result, and the two ways a finished job reaches the conversation.
+	const call = (n: number, name = "mcp__claude-sidecar__sidecar") => [
+		{ type: "assistant", message: { content: [{ type: "tool_use", id: `toolu_${n}`, name, input: {} }] } },
+		{ type: "user", message: { content: [{ type: "tool_result", tool_use_id: `toolu_${n}`, content: started(n) }] } },
+	].map((line) => JSON.stringify(line));
+	const prompt = (n: number) => JSON.stringify({ type: "user", origin: { kind: "plugin", name: "claude-sidecar" }, message: { content: `The claude-sidecar plugin sent a message:\n${report(n)}` } });
+	const context = (n: number) => JSON.stringify({ type: "attachment", attachment: { type: "hook_additional_context", content: [report(n)] } });
 	const transcript = join(root, "session.jsonl");
 	writeFileSync(transcript, [
-		result(1), result(2), result(3),
-		JSON.stringify({ type: "user", message: { content: `Sidecar job ${id(2)} exited 0: report delivered.` } }),
-		// Another session's receipt, pasted by the user, and this one's report only discussed.
+		...call(1), ...call(2), ...call(3), ...call(7), prompt(2), context(7),
+		// Another session's receipt, printed by a command or pasted by the user.
+		...call(4, "Bash"),
 		JSON.stringify({ type: "user", message: { content: started(6) } }),
-		JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: `Waiting for: Sidecar job ${id(1)} exited` }] } }),
-		// Another session's job, only quoted here.
-		JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", content: `log: "content":"${started(4)}"` }] } }),
+		// This conversation's report only asked about or quoted.
+		JSON.stringify({ type: "user", message: { content: report(1) } }),
+		JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: report(1) }] } }),
+		JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "toolu_4", content: report(1) }] } }),
 	].join("\n") + "\n");
 	mkdirSync(join(root, "session", "subagents", "workflows", "w1"), { recursive: true });
-	writeFileSync(join(root, "session", "subagents", "workflows", "w1", "agent-1.jsonl"), result(5) + "\n");
+	writeFileSync(join(root, "session", "subagents", "workflows", "w1", "agent-1.jsonl"), call(5).join("\n") + "\n");
 	const moved = record(shared, 1);
 	record(shared, 2);
 	record(own, 3);
 	record(shared, 4);
 	record(shared, 6);
+	record(shared, 7);
 	const fromSubagent = record(shared, 5);
 	// A delivery marker there may be another session's.
 	writeFileSync(join(shared, `${id(1)}.delivered`), "1\n");

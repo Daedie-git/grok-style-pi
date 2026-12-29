@@ -368,3 +368,20 @@ test("a job this conversation started under another owner's name is delivered on
   await s.clock.advance(30000)
   expect(s.submitted.length).toBe(1)
 })
+
+test('a recovered report that could not be handed over stays owed in both directories', async ($, on) => {
+  const other = '/fake-home/.cache/claude-sidecar/jobs/sc-hc-t1'
+  const id = '20261112085900-42-ask-a991dc2d'
+  let refuse = true
+  const s = setup(on, { strays: `${other}/${id}.json\n`, submit: () => (refuse ? 'busy' : undefined), write: path => path === `${other}/${id}.delivered` })
+  on('session.info', () => ({ value: { transcriptPath: '/fake-home/t.jsonl' } }))
+  s.files[`${other}/${id}.json`] = '{"argv":["ask"],"started":1}'
+  s.files[`${other}/${id}.done`] = '{"code":0,"finished":1}'
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  expect(`${other}/${id}.delivered` in s.files).toBe(false)
+  refuse = false
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  const result = await $.tool.call({ tool: 'Read', file_path: 'a' })
+  // The source marker cannot be written; the report still arrives.
+  expect(result.context?.[0]).toMatch(`Sidecar job ${id} exited 0`)
+})

@@ -6,7 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { EXIT } from "../../src/cli.ts";
-import { SlotState } from "../../src/state.ts";
+import { ownerName, SlotState } from "../../src/state.ts";
+import { identity } from "../../hooks/owner.ts";
+import { hostPaneId, terminalHost } from "../../herdr-runner/src/host.ts";
 import { globMatch } from "../../src/checks.ts";
 import { fixture } from "./fixture.ts";
 
@@ -385,19 +387,31 @@ test("sidecar-strays names only this conversation's unreported jobs in other own
 	writeFileSync(transcript, [
 		result(1), result(2), result(3),
 		JSON.stringify({ type: "user", message: { content: `Sidecar job ${id(2)} exited 0: report delivered.` } }),
+		// Another session's receipt, pasted by the user, and this one's report only discussed.
+		JSON.stringify({ type: "user", message: { content: started(6) } }),
+		JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: `Waiting for: Sidecar job ${id(1)} exited` }] } }),
 		// Another session's job, only quoted here.
 		JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", content: `log: "content":"${started(4)}"` }] } }),
 	].join("\n") + "\n");
-	mkdirSync(join(root, "session", "subagents"), { recursive: true });
-	writeFileSync(join(root, "session", "subagents", "agent-1.jsonl"), result(5) + "\n");
+	mkdirSync(join(root, "session", "subagents", "workflows", "w1"), { recursive: true });
+	writeFileSync(join(root, "session", "subagents", "workflows", "w1", "agent-1.jsonl"), result(5) + "\n");
 	const moved = record(shared, 1);
 	record(shared, 2);
 	record(own, 3);
 	record(shared, 4);
+	record(shared, 6);
 	const fromSubagent = record(shared, 5);
 	// A delivery marker there may be another session's.
 	writeFileSync(join(shared, `${id(1)}.delivered`), "1\n");
 	const found = spawnSync(script, [transcript, own], { encoding: "utf8" });
 	assert.deepEqual([found.status, found.stderr, found.stdout.split("\n")], [0, "", [moved, fromSubagent, ""]]);
 	assert.deepEqual(spawnSync(script, [join(root, "none.jsonl"), own], { encoding: "utf8" }).stdout, "");
+});
+
+test("the band names the same owner as the launcher in every inherited environment", () => {
+	for (const HERDR_ENV of [undefined, "1"]) for (const HERDR_PANE_ID of [undefined, "w1:P1"]) for (const HC_TERMINAL_ID of [undefined, "t1"]) for (const HERDR_SUBAGENTS_HOST of [undefined, "herdr", "hc"]) {
+		const env = { HOME: "/h", HERDR_ENV, HERDR_PANE_ID, HC_TERMINAL_ID, HERDR_SUBAGENTS_HOST, SIDECAR_AGENT: "sc-other" };
+		const host = terminalHost(env) ?? "herdr";
+		assert.equal(identity(env)?.owner, hostPaneId(env, host) ? ownerName(env, host) : undefined, JSON.stringify(env));
+	}
 });

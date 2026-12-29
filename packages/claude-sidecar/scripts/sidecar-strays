@@ -9,12 +9,16 @@ transcript=$1 own=$2
 [[ -f $transcript ]] || exit 0
 files=("$transcript")
 # Subagents start jobs too, and record them in their own transcripts.
-for f in "${transcript%.jsonl}"/subagents/*.jsonl; do [[ -f $f ]] && files+=("$f"); done
-# A tool result that opens with the text; quoted elsewhere, its quotes are escaped.
-started=$(grep -ohE '"(content|text|toolUseResult)":"Started job [0-9]{14}-[a-z0-9-]+-[0-9a-f]{8};' "${files[@]}" |
+# Workflow agents keep theirs further down.
+if [[ -d ${transcript%.jsonl}/subagents ]]; then
+  while IFS= read -r -d '' f; do files+=("$f"); done < <(find "${transcript%.jsonl}/subagents" -name '*.jsonl' -print0)
+fi
+# Only the sidecar tool's own result: a pasted or quoted receipt is a user message, or has its quotes escaped.
+started=$(grep -ohE '("type":"tool_result","content"|"toolUseResult"):"Started job [0-9]{14}-[a-z0-9-]+-[0-9a-f]{8}; its result arrives as a message' "${files[@]}" |
   grep -oE '[0-9]{14}-[a-z0-9-]+-[0-9a-f]{8}' | sort -u)
 [[ -n $started ]] || exit 0
-reported=$(grep -ohE 'Sidecar job [0-9]{14}-[a-z0-9-]+-[0-9a-f]{8} exited' "${files[@]}" |
+# A report reaches the conversation as a message or hook context, never as Claude's own words or a tool's result.
+reported=$(grep -vhE '"type":"(assistant|tool_result)"' "${files[@]}" | grep -oE 'Sidecar job [0-9]{14}-[a-z0-9-]+-[0-9a-f]{8} exited' |
   grep -oE '[0-9]{14}-[a-z0-9-]+-[0-9a-f]{8}' | sort -u)
 for id in $(comm -23 <(printf '%s\n' "$started") <(printf '%s\n' "$reported")); do
   for record in "${own%/*}"/*/"$id".json; do

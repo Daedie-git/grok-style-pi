@@ -59,9 +59,9 @@ test('a stopped slot with an unanswered question leaves the band', async ($, on)
   await ui.unmount()
 })
 
-test('SIDECAR_MUX=hc shows the hc slots although a herdr pane ID is inherited', async ($, on) => {
+test('HERDR_SUBAGENTS_HOST=hc shows the hc slots although a herdr pane ID is inherited', async ($, on) => {
   on('session.start', (_, e) => ({ cwd:e.cwd }))
-  const env = { HOME:'/fake-home', HERDR_PANE_ID:'PANE:1', HC_TERMINAL_ID:'t1', SIDECAR_MUX:'hc' }
+  const env = { HOME:'/fake-home', HERDR_PANE_ID:'PANE:1', HERDR_ENV:'1', HC_TERMINAL_ID:'t1', HERDR_SUBAGENTS_HOST:'hc' }
   on('env.get', (_, e) => ({ value:env[e.name] }))
   on('fs.list', () => ({ value:['sc-hc-t1-2.request.json','sc-pane-1-9.request.json'].map(name => ({ name, kind:'file', size:0, mtimeMs:0, isLink:false })) }))
   on('fs.read', (_, e) => ({ value:e.path.endsWith('request.json') ? '{"id":"a-b-diff","started":1}' : 'reviewer' }))

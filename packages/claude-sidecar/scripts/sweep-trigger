@@ -2,7 +2,7 @@
 # Shared by the launcher and the Bash hook. The recent-sweep path uses only builtins.
 # Each host sweeps only its own slots, so each keeps its own rate limit; the launcher picks the host the same way.
 schedule_sweep() {
-  local state="$HOME/.cache/claude-sidecar" now last=0 launcher=$1 host=${SIDECAR_MUX:-} stamp
+  local state="$HOME/.cache/claude-sidecar" now last=0 launcher=$1 host=${HERDR_SUBAGENTS_HOST:-} stamp
   if [[ -z $host ]]; then
     if [[ ${HERDR_ENV:-} == 1 && -n ${HERDR_PANE_ID:-} ]]; then host=herdr; elif [[ -n ${HC_TERMINAL_ID:-} ]]; then host=hc; fi
   fi

@@ -52,14 +52,14 @@ export const register: Register = on => {
     const env = {
       HOME: await $.env.get('HOME'),
       USERPROFILE: await $.env.get('USERPROFILE'),
-      SIDECAR_MUX: await $.env.get('SIDECAR_MUX'),
+      HERDR_ENV: await $.env.get('HERDR_ENV'),
+      HERDR_SUBAGENTS_HOST: await $.env.get('HERDR_SUBAGENTS_HOST'),
       HERDR_PANE_ID: await $.env.get('HERDR_PANE_ID'),
       HC_TERMINAL_ID: await $.env.get('HC_TERMINAL_ID'),
     }
     const who = identity(env)
     if (!who) return result
-    const { dir, owner } = who
-    const hcTerminal = env.SIDECAR_MUX === 'herdr' || (env.SIDECAR_MUX !== 'hc' && env.HERDR_PANE_ID) ? undefined : env.HC_TERMINAL_ID
+    const { dir, owner, hcTerminal } = who
     const hc = hcTerminal ? (await $.env.get('HC_BIN_PATH')) || 'hc' : undefined
     let published: string | undefined
     let scanVersion = 0
@@ -90,8 +90,10 @@ export const register: Register = on => {
     const marker = (id: string) => `${jobDir}/${id}.delivered`
     // Delivered here: a scan whose directory listing predates the marker still skips them.
     const delivered = new Set<string>()
+    // A stray's own directory is marked too, so its report is not handed out again if a session scans it there.
+    const markers = (id: string) => [marker(id), ...(strays.has(id) ? [`${strays.get(id)}/${id}.delivered`] : [])]
     const mark = async (id: string) => {
-      await $.fs.write(marker(id), `${await $.clock.now()}\n`)
+      for (const path of markers(id)) await $.fs.write(path, `${await $.clock.now()}\n`)
       delivered.add(id)
     }
     // Takes every held result at once, so concurrent tool results never share one.
@@ -127,7 +129,7 @@ export const register: Register = on => {
         return release(id, text)
       }
       const refused = async () => {
-        await $.process.run([bash, '-c', 'rm -f -- "$1"', 'rm', marker(id)]).catch(() => undefined)
+        await $.process.run([bash, '-c', 'rm -f -- "$@"', 'rm', ...markers(id)]).catch(() => undefined)
         delivered.delete(id)
         release(id, text)
       }

@@ -363,6 +363,8 @@ test("a job this conversation started under another owner's name is delivered on
   expect(s.submitted[0]).toMatch(`Sidecar job ${id} exited 0`)
   expect(s.submitted[0]).toMatch(`Output (${other}/${id}.out):\nthe report`)
   expect(`${DIR}/${id}.delivered` in s.files).toBe(true)
+  // Back in that terminal, the conversation finds it delivered.
+  expect(s.files[`${other}/${id}.delivered`]).not.toBe('1\n')
   await s.clock.advance(30000)
   expect(s.submitted.length).toBe(1)
 })

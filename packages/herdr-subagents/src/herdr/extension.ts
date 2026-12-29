@@ -1,5 +1,6 @@
 import { defineTool, getAgentDir, truncateHead, type ExtensionAPI, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { createChildSession, type ChildSession, type ChildIdentity, type ChildOutcome } from "herdr-runner/child.ts";
 import { childContextLimit } from "herdr-runner/child-policy.ts";
@@ -437,6 +438,18 @@ export function createHerdrSubagents(overrides: HerdrSubagentOptions = {}): Exte
 		pi.on("tool_call", (event) => {
 			if (!child || child.allows(event.toolName)) return;
 			return { block: true, reason: "This subagent is not allowed to use that tool." };
+		});
+		// Only runner children. FuryBot's own sessions have their own tool_result handler.
+		pi.on("tool_result", async ({ toolName, isError, input, structuredContent }) => {
+			if (!child || toolName !== "bash" || !isError || typeof input.command !== "string") return;
+			const { exit_code: code, output, truncated } = (structuredContent ?? {}) as Record<string, unknown>;
+			if (typeof code !== "number" || !code || typeof output !== "string" || truncated !== false) return;
+			const answered = await new Promise<boolean>((resolve) => {
+				const call = execFile(process.env.FURYBOT_EXE || "furybot", ["exit"], { timeout: 1000, killSignal: "SIGKILL" },
+					(error, stdout) => resolve(!error && !!stdout.trim()));
+				call.stdin!.on("error", () => {}).end(JSON.stringify({ command: input.command, code, output }));
+			}).catch(() => false);
+			if (answered) return { isError: false };
 		});
 		if (backend) overrides.onBackend?.(backend.handle);
 	};

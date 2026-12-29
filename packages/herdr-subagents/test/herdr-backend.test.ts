@@ -187,6 +187,26 @@ test("unacknowledged notices survive extension reload and listeners can unsubscr
 	assert.deepEqual(second.notices, []);
 });
 
+test("only a runner child with complete Bash output asks the classifier", { skip: process.platform === "win32" }, async (t) => {
+	const f = fixture(t);
+	const parent = await install(f);
+	await parent.start();
+	const ref = await f.observer.spawn({ ...request(f.root), paneId: "parent" });
+	const record = await f.observer.resolve(ref.agentId);
+	const id = JSON.parse(readFileSync(record.sessionFile, "utf8").split("\n")[0]).id;
+	const child = await install(f, record.paneId, record.sessionFile, id);
+	await child.start();
+	const previous = process.env.FURYBOT_EXE;
+	t.after(() => { if (previous === undefined) delete process.env.FURYBOT_EXE; else process.env.FURYBOT_EXE = previous; });
+	process.env.FURYBOT_EXE = "echo"; // Always answers the `exit` argument.
+	const result = (session: typeof child, truncated: boolean) => session.handlers.get("tool_result")!({
+		toolName: "bash", isError: true, input: { command: "example" }, structuredContent: { exit_code: 7, output: "", truncated },
+	});
+	assert.equal(await result(parent, false), undefined);
+	assert.equal(await result(child, true), undefined);
+	assert.deepEqual(await result(child, false), { isError: false });
+});
+
 test("backend mode retains child input authorization, tool filtering and settled lifecycle", { timeout: 15_000 }, async (t) => {
 	const f = fixture(t);
 	mkdirSync(join(f.root, ".pi", "agents"), { recursive: true });

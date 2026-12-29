@@ -59,10 +59,11 @@ export function claudeTools(tools: string[]): string[] {
 }
 
 /** Where a Claude child's hooks run: on the machine whose store holds the agent. */
-export interface ClaudeHookCommand { node: string; entry: string; root: string }
+export interface ClaudeHookCommand { node: string; entry: string; root: string; exitPlugin?: string }
 
 export function localClaudeHook(root: string): ClaudeHookCommand {
-	return { node: process.execPath, entry: fileURLToPath(new URL("./claude-hook-entry.mjs", import.meta.url)), root };
+	const exitPlugin = fileURLToPath(new URL("./exit-plugin", import.meta.url));
+	return { node: process.execPath, entry: fileURLToPath(new URL("./claude-hook-entry.mjs", import.meta.url)), root, exitPlugin };
 }
 
 /** Native interactive Claude; no permission bypass, print-mode subprocess, or transcript scraping. */
@@ -76,6 +77,8 @@ export function claudeArgs(task: HerdrTask, sessionId: string, hook: ClaudeHookC
 	const limit = childContextLimit(task.type);
 	const settings = { hooks, ...(limit && { autoCompactWindow: limit + COMPACT_BUFFER }) };
 	const args = ["--session-id", sessionId, "--settings", JSON.stringify(settings), "--name", task.id];
+	// Older remote runners have no plugin. Never send them a path on the starter's machine.
+	if (hook.exitPlugin) args.push("--plugin-dir", hook.exitPlugin);
 	if (task.model) args.push("--model", task.model);
 	if (task.thinking) args.push("--effort", task.thinking);
 	// Herdr rejects newlines in launch arguments. Agent Markdown is already carried in taskMessage.

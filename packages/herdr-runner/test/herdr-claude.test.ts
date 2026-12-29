@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import test, { type TestContext } from "node:test";
 import { claudeArgs, claudeTools, handleClaudeHook, localClaudeHook } from "../src/claude.ts";
 import { childContextLimit } from "../src/child-policy.ts";
@@ -403,6 +403,36 @@ test("a Claude child compacts at the child limit, but a reviewer at the user's o
 		for (const model of ["claude-opus-5-6", undefined]) assert.equal(settings(type, model).autoCompactWindow, 133_000);
 	}
 	for (const type of ["reviewer", "adversarial-reviewer", "review"]) assert.deepEqual(Object.keys(settings(type, "claude-opus-5-6")), ["hooks"]);
+});
+
+test("Claude child plugin preserves failed results unless furybot exit answers, without retrying Bash", async () => {
+	const task = { id: "agent", description: "", prompt: "", herdrName: "agent", paneId: "p", depth: 1, type: "review", createdAt: "" };
+	const args = claudeArgs(task, "session", localClaudeHook("/state"));
+	const dir = args[args.indexOf("--plugin-dir") + 1];
+	const { modules } = JSON.parse(readFileSync(join(dir, "hooks/hooks.json"), "utf8"));
+	const { register } = await import(pathToFileURL(join(dir, "hooks", modules[0])).href);
+	let call: any;
+	register((event: string, filter: unknown, handler: unknown) => {
+		assert.equal(event, "tool.call");
+		assert.deepEqual(filter, { tool: "Bash" });
+		call = handler;
+	});
+	const failed = { isError: true, text: "Exit code 7\nkept", context: ["note"] };
+	let calls = 0;
+	const run = (answer: unknown) => call({ env: { get: () => undefined }, process: {
+		run(argv: string[], { stdin, timeoutMs }: { stdin: string; timeoutMs: number }) {
+			assert.deepEqual(argv, ["furybot", "exit"]);
+			assert.ok(timeoutMs > 0);
+			assert.deepEqual(JSON.parse(stdin), { command: "example", code: 7, output: "kept" });
+			if (!answer) throw new Error("missing");
+			return answer;
+		},
+	} }, { command: "example" }, () => { calls++; return failed; });
+	const ok = await run({ exitCode: 0, stdout: "answer\n" });
+	assert.match(ok.result.stdout, /kept\n.*7.*answer/);
+	assert.deepEqual(ok.context, failed.context);
+	for (const answer of [undefined, { exitCode: 0, stdout: "" }, { exitCode: 1, stdout: "usage" }]) assert.equal(await run(answer), failed);
+	assert.equal(calls, 4);
 });
 
 test("Claude tool selection maps built-ins without granting permission bypass", () => {

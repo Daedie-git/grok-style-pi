@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -10,8 +10,7 @@ import type { HerdrStore } from "../src/store.ts";
 const SOURCES = fileURLToPath(new URL("../src/", import.meta.url));
 
 function copySources(target: string) {
-	mkdirSync(target, { recursive: true });
-	for (const name of readdirSync(SOURCES)) copyFileSync(join(SOURCES, name), join(target, name));
+	cpSync(SOURCES, target, { recursive: true });
 }
 
 async function listsNothing(store: HerdrStore) {

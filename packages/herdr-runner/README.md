@@ -24,6 +24,10 @@ Behavior, configuration and upgrade rules are documented in the herdr-subagents 
 
 Claude Code children may run on saved machines: that machine's worker names the Node, hook entry and store their hooks use. herdr-subagents' Pi tools still launch Claude Code locally only.
 
+Pi pane children and runner-launched Claude Code sessions ask `furybot exit` about failed Bash commands. If it recognizes an answer, the result keeps its output and exit code without the error flag. Already successful results (including no-match results Claude handles itself) are unchanged. The classifier is optional: helpers use `FURYBOT_EXE` or `furybot` on `PATH`, and keep the original error on failure or timeout.
+
+Run `claude plugin test packages/herdr-runner/src/exit-plugin` from the repository root to test the Bash hook inside Claude Code, in addition to `npm test`.
+
 The package has no required npm dependencies. Pi's session API is loaded from the Pi package when present, else from the `pi` on `PATH`; without either, saved Pi sessions never count as loadable, so their panes stay open and cold resume refuses.
 
 ## Development

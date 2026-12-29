@@ -124,6 +124,13 @@ export function installActivityPanel(pi: ExtensionAPI) {
 		connectEngine();
 	});
 	pi.on("session_shutdown", cleanup);
+	// Tool-result handlers can change the error flag after the shell wrapper returns.
+	pi.on("tool_execution_end", ({ toolCallId, isError }) => {
+		const entry = entries.get(`command:${toolCallId}`);
+		if (!entry || (entry.status !== "error" && entry.status !== "completed")) return;
+		const status = isError ? "error" : "completed";
+		if (status !== entry.status) { entry.status = status; changed(); }
+	});
 	pi.on("tool_result", (event) => {
 		if (event.toolName === "Workflow" || event.toolName === "RunWorkflow") adapter?.workflowReceipt(event.details);
 	});

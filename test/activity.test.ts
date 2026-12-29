@@ -52,7 +52,7 @@ function harness(_unused?: undefined, mode = "tui") {
 	} };
 	const controller = installActivityPanel(pi as any);
 	controller.attachEngine(engine);
-	const emit = (name: string) => { for (const handler of handlers.get(name) ?? []) handler({}, ctx); };
+	const emit = (name: string, event = {}) => { for (const handler of handlers.get(name) ?? []) handler(event, ctx); };
 	emit("session_start");
 	return { engine, controller, ctx, events, emit, commands, notifications, panel: () => panel!, viewer: () => viewer, redraws: () => redraws,
 		widget: () => widget, overlayCalls: () => overlayCalls,
@@ -236,6 +236,7 @@ test("stopping one command preserves its peer and parent signal, output stays in
 	h.viewer()!.handleInput("x");
 	await flush();
 	assert.equal(await first, "aborted");
+	h.emit("tool_execution_end", { toolCallId: "one", isError: true });
 	assert.equal(signals.get("two")!.aborted, false);
 	assert.equal(parent.signal.aborted, false);
 	assert.match(h.viewer()!.render(80).join("\n"), /stopped/);
@@ -315,6 +316,8 @@ test("real failed shell output is retained once with its exit status", async (t)
 	const result = await tool.execute("failed", { command: 'printf "UNIQUE_OUTPUT\\n"; exit 1' }, new AbortController().signal);
 	assert.equal(result.isError, true);
 	assert.equal(h.controller.list()[0].status, "error");
+	h.emit("tool_execution_end", { toolCallId: "failed", isError: false });
+	assert.equal(h.controller.list()[0].status, "completed");
 	const output = h.controller.list()[0].output;
 	assert.equal(output.split("UNIQUE_OUTPUT").length - 1, 1);
 	assert.match(output, /Command exited with code 1/);

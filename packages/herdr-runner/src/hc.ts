@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
-import { basename } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import { HerdrCliError, type HerdrAgentRef, type HerdrClient, type HerdrMachine } from "./client.ts";
 
 /**
@@ -286,12 +286,19 @@ export function createHcCli(env: NodeJS.ProcessEnv = process.env, options: HcOpt
 		startClaude: unsupported("starting Claude Code in a pane"),
 		async launch(launch, signal) {
 			const base = hcTerminalName(launch.role, machine);
+			// A running local Core may still resolve claude to its updater-owned native link.
+			// Never send the caller's home directory to a saved machine.
+			let program: string = launch.kind;
+			if (!machine && launch.kind === "claude" && process.platform === "linux" && env.HOME && isAbsolute(env.HOME)) {
+				const launcher = join(env.HOME, ".local/agent-bin/claude");
+				if (fs.statSync(launcher, { throwIfNoEntry: false })) program = launcher;
+			}
 			// Another parent's subagent may hold a name. Only that refusal proves nothing started; any other failure may hide a
 			// started terminal, which a retry would duplicate on the same session.
 			for (const name of [base, ...Array.from({ length: 8 }, (_, index) => `${base}-${index + 2}`), undefined]) {
 				try {
 					const started = record(await call("terminal.run", {
-						argv: [launch.kind, ...launch.args], cwd: launch.cwd, labels: { [HC_AGENT_LABEL]: launch.name },
+						argv: [program, ...launch.args], cwd: launch.cwd, labels: { [HC_AGENT_LABEL]: launch.name },
 						// The default parent is the caller, also with `on`; an explicit parent would be resolved on that machine.
 						...(env.HC_TERMINAL_ID ? { caller: env.HC_TERMINAL_ID } : {}),
 						...(machine ? { on: machine } : {}), ...(name ? { name } : {}),

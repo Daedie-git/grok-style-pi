@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { createInterface } from "node:readline";
 import fs, { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -55,7 +55,7 @@ function fakeHc(options: { onRun?: (terminal: Terminal) => Promise<void> } = {})
 				const argv = params.argv as string[];
 				const terminal = add(`${params.on ? `${params.on}/` : ""}t${++sequence}`, {
 					name: name ?? null, argv, cwd: params.cwd as string, labels: { ...params.labels as Record<string, string> },
-					status: { app: argv[0] === "claude" ? "claude-code" : "pi", state: "idle" },
+					status: { app: basename(argv[0]) === "claude" ? "claude-code" : "pi", state: "idle" },
 				});
 				await options.onRun?.(terminal);
 				return structuredClone(terminal);
@@ -203,6 +203,25 @@ test("Windows launcher arguments preserve quoted literal path characters without
 		};
 		assert.equal(hcSession(terminal), /[%!]/.test(directory) ? undefined : "child.jsonl", directory);
 	}
+});
+
+test("hc picks the scoped Claude launcher at launch time only on its own Linux host", { skip: process.platform !== "linux" }, async (t) => {
+	const home = mkdtempSync(join(tmpdir(), "hc home "));
+	t.after(() => rmSync(home, { recursive: true, force: true }));
+	const hc = fakeHc();
+	const local = createHcCli({ HOME: home }, { call: hc.call });
+	const request = { name: "reviewer", kind: "claude" as const, args: ["--session-id", "one"], cwd: home, role: "reviewer" };
+	await local.launch!(request);
+	const launcher = join(home, ".local/agent-bin/claude");
+	fs.mkdirSync(join(home, ".local/agent-bin"), { recursive: true });
+	writeFileSync(launcher, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+	const resumed = await local.launch!({ ...request, role: "resume", args: ["--resume", "one"] });
+	assert.equal(hcSession(hc.terminals.get(resumed.paneId)!), "one");
+	await local.launch!({ ...request, kind: "pi", role: "explore", args: [] });
+	await createHcCli({ HOME: home }, { machine: "hermes", call: hc.call }).launch!(request);
+	assert.deepEqual(hc.runs().map(run => run.params.argv), [
+		["claude", ...request.args], [launcher, "--resume", "one"], ["pi"], ["claude", ...request.args],
+	]);
 });
 
 test("hc launches a nested, labelled terminal and retries only a taken name", async () => {

@@ -4,3 +4,6 @@ node_modules/
 coverage/
 captures/
 /packages/herdr-app-mods/mods/*/gpui-kit.d.ts
+# Claude Code writes these when it loads the plugin from the checkout.
+/packages/herdr-runner/src/exit-plugin/tsconfig.json
+/packages/herdr-runner/src/exit-plugin/.claude-plugin/types/

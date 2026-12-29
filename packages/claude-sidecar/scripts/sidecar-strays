@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Prints the record of each job this conversation started whose report it has not received, from another owner's job
+# directory: the session moved to another terminal, or started the job under a name it shared with other sessions.
+# Only the transcript says whose a job is; a directory or its .delivered markers may be another session's.
+#   sidecar-strays TRANSCRIPT JOB_DIR
+set -u
+export LC_ALL=C
+transcript=$1 own=$2
+[[ -f $transcript ]] || exit 0
+files=("$transcript")
+# Subagents start jobs too, and record them in their own transcripts.
+for f in "${transcript%.jsonl}"/subagents/*.jsonl; do [[ -f $f ]] && files+=("$f"); done
+# A tool result that opens with the text; quoted elsewhere, its quotes are escaped.
+started=$(grep -ohE '"(content|text|toolUseResult)":"Started job [0-9]{14}-[a-z0-9-]+-[0-9a-f]{8};' "${files[@]}" |
+  grep -oE '[0-9]{14}-[a-z0-9-]+-[0-9a-f]{8}' | sort -u)
+[[ -n $started ]] || exit 0
+reported=$(grep -ohE 'Sidecar job [0-9]{14}-[a-z0-9-]+-[0-9a-f]{8} exited' "${files[@]}" |
+  grep -oE '[0-9]{14}-[a-z0-9-]+-[0-9a-f]{8}' | sort -u)
+for id in $(comm -23 <(printf '%s\n' "$started") <(printf '%s\n' "$reported")); do
+  for record in "${own%/*}"/*/"$id".json; do
+    [[ -f $record && ${record%/*} != "$own" ]] && printf '%s\n' "$record"
+  done
+done
+exit 0

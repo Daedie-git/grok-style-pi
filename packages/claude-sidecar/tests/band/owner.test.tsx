@@ -109,3 +109,17 @@ test('a question whose answer reached the sidecar leaves the band; an undelivere
   expect((await ui.find({type:'Text',text:/sidecar 33/}))?.text).toMatch(/needs an answer/)
   await ui.unmount()
 })
+
+test('an inherited SIDECAR_AGENT does not name the slots', async ($, on) => {
+  on('session.start', (_, e) => ({ cwd:e.cwd }))
+  const env = { HOME:'/fake-home', HC_TERMINAL_ID:'t7', SIDECAR_AGENT:'sc-hc-t1' }
+  on('env.get', (_, e) => ({ value:env[e.name] }))
+  on('fs.list', () => ({ value:['sc-hc-t7-2.request.json','sc-hc-t1-9.request.json'].map(name => ({ name, kind:'file', size:0, mtimeMs:0, isLink:false })) }))
+  on('fs.read', (_, e) => ({ value:e.path.endsWith('request.json') ? '{"id":"a-b-diff","started":1}' : 'reviewer' }))
+  await $.session.start({ cwd:'/', surface:'terminal', isInteractive:true })
+  const ui = await $.ui.mount({ plugin:'claude-sidecar', component:'AbovePrompt', requestId:'band', surface:'terminal',
+    props:{hasSurvey:false,isWorking:false,maxRows:10,bodyColumns:50,scroll:{offset:0,bodyRows:10},view:{}} })
+  expect((await ui.find({type:'Text',text:/sidecar 2/}))?.text).toMatch(/sidecar 2/)
+  expect(await ui.find({type:'Text',text:/sidecar 9/})).toBe(undefined)
+  await ui.unmount()
+})

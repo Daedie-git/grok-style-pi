@@ -1,7 +1,7 @@
 // The sidecar launcher's runner front-end: Claude Code owns persistent Pi or Claude Code sidecars that herdr-runner
 // launches, supervises and resumes. scripts/sidecar runs it.
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { spawn } from "node:child_process";
@@ -17,7 +17,7 @@ import { machineConfig, mapPath, syncMachine } from "./sync.ts";
 import { claudeAncestry, onPath, sessionContext } from "./hook.ts";
 import { announcesFurycrew, countRefusal, FURYCREW_INSTEAD, furycrewRunsLocalAgents } from "../herdr-runner/src/local-agents.ts";
 import { coopReview } from "./coop.ts";
-import { bashQuote, toplevel } from "../herdr-runner/src/review-git.ts";
+import { toplevel } from "../herdr-runner/src/review-git.ts";
 import { answerPrompt, claudeQuestion, notePrompt, profileInstructions, roleInstructions } from "./prompts.ts";
 import { loadProfile, profileSkills, profileTools, type Profile } from "./profile.ts";
 import { gateCheck } from "../herdr-runner/src/publish-gate.ts";
@@ -867,7 +867,7 @@ export class SidecarCli {
 	}
 
 	/**
-	 * SessionStart hook: hands the pane's sidecars to a continued conversation, exports the owner name the band reads,
+	 * SessionStart hook: hands the pane's sidecars to a continued conversation
 	 * and tells Claude how to use sidecars. Headless and sidecar-owned Claudes get nothing.
 	 */
 	private async sessionStart(): Promise<number> {
@@ -880,7 +880,6 @@ export class SidecarCli {
 		if (claudeAncestry(pid) === 1) return EXIT.report;
 		const input = parseSessionStart(stdin);
 		if (!input.sessionId) return EXIT.report;
-		if (this.env.CLAUDE_ENV_FILE) appendFileSync(this.env.CLAUDE_ENV_FILE, `export SIDECAR_AGENT=${bashQuote(this.owner)}\n`);
 		const transcript = input.transcript ?? claudeTranscript(this.env, input.sessionId);
 		if (transcript) await this.adoptTranscript(await this.parent.local(), transcript).catch((error) => this.io.stderr(`sidecar: ${error instanceof Error ? error.message : String(error)}\n`));
 		this.io.stdout(JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: sessionContext(this.parent.profiles, cli, announcesFurycrew(this.env)) } }) + "\n");

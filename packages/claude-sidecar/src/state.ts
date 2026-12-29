@@ -26,9 +26,11 @@ export interface SlotRecord {
 	review?: string;
 }
 
-/** Sidecars belong to the Claude pane, so slots survive /clear; numbered slots keep independent context. */
+/**
+ * Sidecars belong to the Claude pane, so slots survive /clear; numbered slots keep independent context. The name comes
+ * from the pane alone: an inherited variable would give every session started from that environment the same slots.
+ */
 export function ownerName(env: NodeJS.ProcessEnv, host: "herdr" | "hc"): string {
-	if (env.SIDECAR_AGENT) return env.SIDECAR_AGENT;
 	const id = host === "hc" ? `hc-${env.HC_TERMINAL_ID ?? ""}` : env.HERDR_PANE_ID ?? "";
 	return `sc-${id.toLowerCase().replaceAll(":", "-")}`;
 }

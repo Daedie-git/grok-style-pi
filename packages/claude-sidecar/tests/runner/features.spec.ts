@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { EXIT } from "../../src/cli.ts";
+import { SlotState } from "../../src/state.ts";
 import { globMatch } from "../../src/checks.ts";
 import { fixture } from "./fixture.ts";
 
@@ -352,4 +353,51 @@ test("only an interactive Claude ancestor owns sidecars", async () => {
 		assert.equal(claudeAncestry(40, proc), 2);
 		assert.equal(claudeAncestry(99, proc), 2);
 	} finally { rmSync(proc, { recursive: true, force: true }); }
+});
+
+test("an inherited SIDECAR_AGENT does not name the slots, and SessionStart exports none", async (t) => {
+	const f = fixture(t, () => ({ type: "completed", result: "ok" }));
+	const bin = join(f.root, "bin"), envFile = join(f.root, "env.sh");
+	mkdirSync(bin);
+	for (const name of ["herdr", "pi"]) writeFileSync(join(bin, name), "#!/bin/sh\n", { mode: 0o755 });
+	const env = { SIDECAR_AGENT: "sc-hc-t15", CLAUDE_ENV_FILE: envFile };
+	assert.equal((await f.runWith({ env: { ...env, PATH: bin }, stdin: JSON.stringify({ session_id: "s1" }) }, "session-start")).code, EXIT.report);
+	assert.equal(existsSync(envFile), false);
+	assert.equal((await f.runWith({ env }, "ask", "first")).code, EXIT.report);
+	assert.deepEqual(SlotState.slots(join(f.root, "state"), "sc-w1-p1"), ["1"]);
+	assert.deepEqual(SlotState.slots(join(f.root, "state"), "sc-hc-t15"), []);
+});
+
+test("sidecar-strays names only this conversation's unreported jobs in other owners' directories", async (t) => {
+	const { spawnSync } = await import("node:child_process");
+	const script = new URL("../../scripts/sidecar-strays", import.meta.url).pathname;
+	const root = mkdtempSync(join(tmpdir(), "sidecar-strays-"));
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const id = (n: number) => `2026122917010${n}-42-ask-a991dc2${n}`;
+	const jobs = join(root, "jobs"), own = join(jobs, "sc-hc-t2"), shared = join(jobs, "sc-hc-t1");
+	mkdirSync(own, { recursive: true });
+	mkdirSync(shared);
+	const record = (dir: string, n: number) => { writeFileSync(join(dir, `${id(n)}.json`), "{}"); return join(dir, `${id(n)}.json`); };
+	const started = (n: number) => `Started job ${id(n)}; its result arrives as a message. Continue other work or end your turn.`;
+	// As Claude Code writes them: a tool result, and the message that hands a finished job over.
+	const result = (n: number) => JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", content: started(n) }] }, toolUseResult: started(n) });
+	const transcript = join(root, "session.jsonl");
+	writeFileSync(transcript, [
+		result(1), result(2), result(3),
+		JSON.stringify({ type: "user", message: { content: `Sidecar job ${id(2)} exited 0: report delivered.` } }),
+		// Another session's job, only quoted here.
+		JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", content: `log: "content":"${started(4)}"` }] } }),
+	].join("\n") + "\n");
+	mkdirSync(join(root, "session", "subagents"), { recursive: true });
+	writeFileSync(join(root, "session", "subagents", "agent-1.jsonl"), result(5) + "\n");
+	const moved = record(shared, 1);
+	record(shared, 2);
+	record(own, 3);
+	record(shared, 4);
+	const fromSubagent = record(shared, 5);
+	// A delivery marker there may be another session's.
+	writeFileSync(join(shared, `${id(1)}.delivered`), "1\n");
+	const found = spawnSync(script, [transcript, own], { encoding: "utf8" });
+	assert.deepEqual([found.status, found.stderr, found.stdout.split("\n")], [0, "", [moved, fromSubagent, ""]]);
+	assert.deepEqual(spawnSync(script, [join(root, "none.jsonl"), own], { encoding: "utf8" }).stdout, "");
 });

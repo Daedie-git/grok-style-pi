@@ -4,7 +4,7 @@ const TOOL = 'mcp__claude-sidecar__sidecar'
 const DIR = '/fake-home/.cache/claude-sidecar/jobs/sc-pane-1'
 
 // An in-memory state directory; scripts/sidecar-job is a recorded process.run.
-function setup(on, faults: { read?: (path: string) => boolean; submit?: (text: string) => string | undefined; write?: (path: string) => boolean } = {}) {
+function setup(on, faults: { read?: (path: string) => boolean; submit?: (text: string) => string | undefined; write?: (path: string) => boolean; strays?: string } = {}) {
   const files: Record<string, string> = {}
   const runs: string[][] = []
   const submitted: string[] = []
@@ -24,7 +24,8 @@ function setup(on, faults: { read?: (path: string) => boolean; submit?: (text: s
   })
   on('process.run', (_, e) => {
     runs.push([...e.argv])
-    return { value: { exitCode: 0, stdout: 'status: idle\n', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    const stdout = e.argv[1]?.endsWith('scripts/sidecar-strays') ? (faults.strays ?? '') : 'status: idle\n'
+    return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
   on('prompt.submit', (_, e) => {
     const drop = faults.submit?.(e.text)
@@ -339,4 +340,29 @@ test('a message whose marker could not be written is marked later, not delivered
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await s.clock.advance(12000)
   expect(s.submitted).toEqual(['Contract ready'])
+})
+
+test("a job this conversation started under another owner's name is delivered once it finishes", async ($, on) => {
+  const other = '/fake-home/.cache/claude-sidecar/jobs/sc-hc-t1'
+  const id = '20261112085900-42-ask-a991dc2d'
+  const s = setup(on, { strays: `${other}/${id}.json\n` })
+  on('session.info', () => ({ value: { transcriptPath: '/fake-home/t.jsonl' } }))
+  s.files[`${other}/${id}.json`] = '{"argv":["ask"],"started":1,"beats":true}'
+  s.files[`${other}/${id}.alive`] = ''
+  // Another session's job there stays untouched.
+  s.files[`${other}/20261112085900-1-ask-bbbbbbbb.json`] = '{"argv":["ask"],"started":1}'
+  s.files[`${other}/20261112085900-1-ask-bbbbbbbb.done`] = '{"code":0,"finished":1}'
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  expect(s.submitted).toEqual([])
+  s.files[`${other}/${id}.out`] = 'the report\n'
+  s.files[`${other}/${id}.done`] = '{"code":0,"finished":2}'
+  // Another session took it for its own.
+  s.files[`${other}/${id}.delivered`] = '1\n'
+  await s.clock.advance(3000)
+  expect(s.submitted.length).toBe(1)
+  expect(s.submitted[0]).toMatch(`Sidecar job ${id} exited 0`)
+  expect(s.submitted[0]).toMatch(`Output (${other}/${id}.out):\nthe report`)
+  expect(`${DIR}/${id}.delivered` in s.files).toBe(true)
+  await s.clock.advance(30000)
+  expect(s.submitted.length).toBe(1)
 })

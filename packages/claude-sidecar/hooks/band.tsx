@@ -55,7 +55,6 @@ export const register: Register = on => {
       SIDECAR_MUX: await $.env.get('SIDECAR_MUX'),
       HERDR_PANE_ID: await $.env.get('HERDR_PANE_ID'),
       HC_TERMINAL_ID: await $.env.get('HC_TERMINAL_ID'),
-      SIDECAR_AGENT: await $.env.get('SIDECAR_AGENT'),
     }
     const who = identity(env)
     if (!who) return result
@@ -82,6 +81,8 @@ export const register: Register = on => {
     const claimed = new Set<string>()
     // Running jobs whose heartbeat looked stale, with when that was first seen.
     const stale = new Map<string, number>()
+    // This conversation's unreported jobs in another owner's directory (scripts/sidecar-strays): id to directory.
+    const strays = new Map<string, string>()
     let jobTimer: { cancel(): void } | undefined
     let scanning = false
     // A launch or scan request during a scan: poll again afterwards.
@@ -141,7 +142,14 @@ export const register: Register = on => {
       rescan = false
       let running = false
       try {
-        const entries = await $.fs.list(jobDir).catch(() => [])
+        const list = async (dir: string) => (await $.fs.list(dir).catch(() => [])).map(entry => ({ ...entry, dir }))
+        const entries = await list(jobDir)
+        for (const dir of new Set(strays.values()))
+          entries.push(...(await list(dir)).filter(entry => {
+            // Not its .delivered, which another session may have written: this session marks in its own directory.
+            const id = /^(.*)\.(?:json|done|alive)$/.exec(entry.name)?.[1]
+            return id !== undefined && strays.get(id) === dir
+          }))
         const byName = new Map(entries.map(entry => [entry.name, entry]))
         // Before the jobs, so a sidecar's last message precedes its report.
         for (const name of [...byName.keys()].sort()) {
@@ -167,7 +175,7 @@ export const register: Register = on => {
             if (!beat) {
               let beats = false
               try {
-                beats = Boolean((JSON.parse(await raw(`${jobDir}/${entry.name}`)) as Job).beats)
+                beats = Boolean((JSON.parse(await raw(`${entry.dir}/${entry.name}`)) as Job).beats)
               } catch {}
               if (!beats) continue
               beat = entry
@@ -182,17 +190,17 @@ export const register: Register = on => {
             if (now - since < LOST_MS) continue
             stale.delete(id)
             const lost: Done = { code: LOST_CODE, finished: Math.floor(now / 1000) }
-            await $.fs.write(`${jobDir}/${id}.done`, JSON.stringify(lost))
+            await $.fs.write(`${entry.dir}/${id}.done`, JSON.stringify(lost))
             continue
           }
           let job: Job, done: Done
           try {
-            job = JSON.parse(await raw(`${jobDir}/${entry.name}`))
-            done = JSON.parse(await raw(`${jobDir}/${id}.done`))
+            job = JSON.parse(await raw(`${entry.dir}/${entry.name}`))
+            done = JSON.parse(await raw(`${entry.dir}/${id}.done`))
           } catch {
             continue
           }
-          const text = jobMessage(jobDir, id, job, done, await raw(`${jobDir}/${id}.out`), await raw(`${jobDir}/${id}.err`))
+          const text = jobMessage(entry.dir, id, job, done, await raw(`${entry.dir}/${id}.out`), await raw(`${entry.dir}/${id}.err`))
           if (delivered.has(id) || held.has(id) || claimed.has(id)) continue
           if (turnRunning) held.set(id, text)
           else await submit(id, text)
@@ -252,6 +260,14 @@ export const register: Register = on => {
     }
     // The band works without the tool.
     await $.tool.register({ name: TOOL_NAME, description: DESCRIPTION, inputSchema: INPUT_SCHEMA, isDeferred: false }).catch(() => undefined)
+    const info = await $.session.info().catch(() => undefined)
+    if (info?.transcriptPath) {
+      const found = await $.process.run([bash, `${$.plugin.root}/scripts/sidecar-strays`, info.transcriptPath, jobDir]).catch(() => undefined)
+      for (const line of found?.stdout.split('\n') ?? []) {
+        const [, dir, id] = /^(.*)\/([^/]+)\.json\r?$/.exec(line) ?? []
+        if (dir && id && JOB_RECORD.test(`${id}.json`)) strays.set(id, dir)
+      }
+    }
     // Jobs that finished while the plugin was reloading or Claude was away.
     await scanJobs()
 

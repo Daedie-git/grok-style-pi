@@ -11,7 +11,7 @@ For who reviews what and when, follow “Reviewing changes” in the shared agen
 
 ## Notification safety
 
-Every command but `status`, `report`, `keep`, `unkeep`, `stop` and `unreviewed` starts a job and returns its id at once. When the job ends, its output and exit code reach you as a message: beside a tool result if you are mid-turn, otherwise as a new turn. Handle every one, including exit 3 questions. Bash runs of request commands are refused.
+Every command but `status`, `report`, `keep`, `unkeep`, `stop` and `unreviewed` starts a job and returns its id at once. By default, the job’s output and exit code reach you beside a tool result mid-turn or as a new turn otherwise. Handle every message, including exit 3 questions. Only for `steer`, set the tool field `quietQueued: true` if queue acceptance requires no decision, tool call or follow-up. In sessions started with `SIDECAR_QUIET_QUEUED=1`, that skips only a successful queue acknowledgement. It does not confirm the sidecar acted. Reports, questions, failures and ambiguous results still arrive. Bash runs of request commands are refused.
 
 ## Parallel sidecars
 

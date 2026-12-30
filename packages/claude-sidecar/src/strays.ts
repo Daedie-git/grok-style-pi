@@ -8,7 +8,8 @@ import { createInterface } from "node:readline";
 
 const TOOL = "mcp__claude-sidecar__sidecar";
 const ID = "(\\d{14}-[a-z0-9-]+-[0-9a-f]{8})";
-const STARTED = new RegExp(`^Started job ${ID}; its result arrives as a message`);
+// Quiet applies only if the eventual result is a bare receipt. Recover the job before deciding.
+const STARTED = new RegExp(`^Started job ${ID}; (?:its result arrives as a message|a queue receipt alone will be recorded without a message)`);
 const REPORT = new RegExp(`^(?:The claude-sidecar plugin sent a message:\\n)?Sidecar job ${ID} exited `);
 
 /** A record's text blocks: a content string, or the text of each block or entry. */

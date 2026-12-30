@@ -9,7 +9,7 @@ function setup(on, faults: { quiet?: boolean; read?: (path: string) => boolean; 
   const runs: string[][] = []
   const submitted: string[] = []
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  on('env.get', (_, e) => ({ value: e.name === 'HOME' ? '/fake-home' : e.name === 'HERDR_PANE_ID' ? 'PANE:1' : e.name === 'SIDECAR_QUIET_QUEUED' && faults.quiet ? '1' : undefined }))
+	on('env.get', (_, e) => ({ value: e.name === 'HOME' ? '/fake-home' : e.name === 'HERDR_PANE_ID' ? 'PANE:1' : e.name === 'SIDECAR_QUIET_QUEUED' && faults.quiet ? '1' : undefined }))
   on('tool.register', (_, e) => ({ value: { tool: `mcp__claude-sidecar__${e.name}` } }))
   on('fs.list', (_, e) => ({
     value: Object.keys(files)
@@ -72,64 +72,64 @@ test('a request starts a detached job whose result arrives as a prompt once idle
 const receipt = "steered: queued for the sidecar's next tool round\n"
 
 for (const [enabled, requested] of [[false, true], [true, false], [true, true]]) {
-  test(`queued steer: session trial ${enabled}, explicit quiet request ${requested}`, async ($, on) => {
-    const s = setup(on, { quiet: enabled })
-    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-    await $.tool.call({ tool: TOOL, args: ['--slot', '2', 'steer', 'redirect'], quietQueued: requested })
-    const id = s.finish(0, receipt)
-    s.files[`${DIR}/${id}.err`] = ''
-    await s.clock.advance(3000)
-    if (enabled && requested) {
-      expect(s.submitted).toEqual([])
-      expect(s.files[`${DIR}/${id}.delivered`]).toMatch(/steer queued/)
-      expect((await $.tool.call({ tool: 'Read', file_path: 'x' })).context).toBe(undefined)
-    } else {
-      expect(s.submitted.length).toBe(1)
-      expect(s.submitted[0]).toMatch(/receipt only/)
-    }
-  })
+	test(`queued steer: session trial ${enabled}, explicit quiet request ${requested}`, async ($, on) => {
+		const s = setup(on, { quiet: enabled })
+		await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+		await $.tool.call({ tool: TOOL, args: ['--slot', '2', 'steer', 'redirect'], quietQueued: requested })
+		const id = s.finish(0, receipt)
+		s.files[`${DIR}/${id}.err`] = ''
+		await s.clock.advance(3000)
+		if (enabled && requested) {
+			expect(s.submitted).toEqual([])
+			expect(s.files[`${DIR}/${id}.delivered`]).toMatch(/steer queued/)
+			expect((await $.tool.call({ tool: 'Read', file_path: 'x' })).context).toBe(undefined)
+		} else {
+			expect(s.submitted.length).toBe(1)
+			expect(s.submitted[0]).toMatch(/receipt only/)
+		}
+	})
 }
 
 test('quiet steer mid-turn leaves the original job report and messages for the next tool result', async ($, on) => {
-  const s = setup(on, { quiet: true })
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  await $.turn.start({ text: 'go', turnId: 't1' })
-  await $.tool.call({ tool: TOOL, args: ['steer', 'redirect'], quietQueued: true })
-  const id = s.finish(0, receipt)
-  s.files[`${DIR}/${id}.err`] = ''
-  const original = `${DIR}/20261112085900-1-ask-1234abcd`
-  s.files[`${original}.json`] = JSON.stringify({ argv: ['ask', 'work'], started: 1 })
-  s.files[`${original}.out`] = 'original report'
-  s.files[`${original}.err`] = ''
-  s.files[`${original}.done`] = '{"code":0,"finished":2}'
-  s.files[`${DIR}/message-0000000001-1234abcd.txt`] = 'Please check the commit'
-  await s.clock.advance(3000)
-  const next = await $.tool.call({ tool: 'Read', file_path: 'x' })
-  expect(next.context?.length).toBe(2)
-  expect(next.context?.[0]).toMatch(/Please check the commit/)
-  expect(next.context?.[1]).toMatch(/original report/)
-  await $.turn.complete({ turnId: 't1', answer: 'done', durationMs: 1, isAborted: false, reason: 'completed' })
-  expect(s.submitted).toEqual([])
+	const s = setup(on, { quiet: true })
+	await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+	await $.turn.start({ text: 'go', turnId: 't1' })
+	await $.tool.call({ tool: TOOL, args: ['steer', 'redirect'], quietQueued: true })
+	const id = s.finish(0, receipt)
+	s.files[`${DIR}/${id}.err`] = ''
+	const original = `${DIR}/20261112085900-1-ask-1234abcd`
+	s.files[`${original}.json`] = JSON.stringify({ argv: ['ask', 'work'], started: 1 })
+	s.files[`${original}.out`] = 'original report'
+	s.files[`${original}.err`] = ''
+	s.files[`${original}.done`] = '{"code":0,"finished":2}'
+	s.files[`${DIR}/message-0000000001-1234abcd.txt`] = 'Please check the commit'
+	await s.clock.advance(3000)
+	const next = await $.tool.call({ tool: 'Read', file_path: 'x' })
+	expect(next.context?.length).toBe(2)
+	expect(next.context?.[0]).toMatch(/Please check the commit/)
+	expect(next.context?.[1]).toMatch(/original report/)
+	await $.turn.complete({ turnId: 't1', answer: 'done', durationMs: 1, isAborted: false, reason: 'completed' })
+	expect(s.submitted).toEqual([])
 })
 
 test('quiet mode keeps failures, reports, questions, extra streams, unknowns and action-bearing receipts', async ($, on) => {
-  const s = setup(on, { quiet: true, read: path => path.endsWith('00000006.err') })
-  const cases = [
-    [1, receipt, 'failed'], [3, 'NEEDS_ANSWER: Which?', ''], [0, '# Sidecar report (path)\nDone', ''],
-    [0, receipt + 'Run checks now', ''], [0, receipt, 'call a tool'], [0, '', ''], [0, receipt, 'unreadable'],
-    [0, receipt, ''], [0, receipt, ''], [0, receipt, 'sidecar: x still working (1m0s)'],
-  ]
-  for (const [i, [code, out, err]] of cases.entries()) {
-    const path = `${DIR}/20261112085900-3-steer-${String(i).padStart(8, '0')}`
-    s.files[`${path}.json`] = JSON.stringify({ argv: [i === 7 ? 'ask' : 'steer', 'x'], started: 1, quietQueued: i === 8 ? undefined : true })
-    s.files[`${path}.out`] = out
-    s.files[`${path}.err`] = err
-    s.files[`${path}.done`] = JSON.stringify({ code, finished: 2 })
-  }
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  expect(s.submitted.length).toBe(cases.length)
-  for (const text of ['Which?', '# Sidecar report', 'Run checks now', 'call a tool', 'stderr unavailable'])
-    expect(s.submitted.join('\n')).toMatch(text)
+	const s = setup(on, { quiet: true, read: path => path.endsWith('00000006.err') })
+	const cases = [
+		[1, receipt, 'failed'], [3, 'NEEDS_ANSWER: Which?', ''], [0, '# Sidecar report (path)\nDone', ''],
+		[0, receipt + 'Run checks now', ''], [0, receipt, 'call a tool'], [0, '', ''], [0, receipt, 'unreadable'],
+		[0, receipt, ''], [0, receipt, ''], [0, receipt, 'sidecar: x still working (1m0s)'],
+	]
+	for (const [i, [code, out, err]] of cases.entries()) {
+		const path = `${DIR}/20261112085900-3-steer-${String(i).padStart(8, '0')}`
+		s.files[`${path}.json`] = JSON.stringify({ argv: [i === 7 ? 'ask' : 'steer', 'x'], started: 1, quietQueued: i === 8 ? undefined : true })
+		s.files[`${path}.out`] = out
+		s.files[`${path}.err`] = err
+		s.files[`${path}.done`] = JSON.stringify({ code, finished: 2 })
+	}
+	await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+	expect(s.submitted.length).toBe(cases.length)
+	for (const text of ['Which?', '# Sidecar report', 'Run checks now', 'call a tool', 'stderr unavailable'])
+		expect(s.submitted.join('\n')).toMatch(text)
 })
 
 test('a delivered report with failed checks is announced as validation failure', async ($, on) => {
@@ -430,6 +430,20 @@ test("a job this conversation started under another owner's name is delivered on
   expect(s.files[`${other}/${id}.delivered`]).not.toBe('1\n')
   await s.clock.advance(30000)
   expect(s.submitted.length).toBe(1)
+})
+
+test('a quiet steer recovered in another terminal still delivers its question', async ($, on) => {
+	const other = '/fake-home/.cache/claude-sidecar/jobs/sc-hc-t1'
+	const id = '20261112085900-42-steer-a991dc2d'
+	const s = setup(on, { quiet: true, strays: `${other}/${id}.json\n` })
+	on('session.info', () => ({ value: { transcriptPath: '/fake-home/t.jsonl' } }))
+	s.files[`${other}/${id}.json`] = JSON.stringify({ argv: ['steer', 'redirect'], started: 1, quietQueued: true })
+	s.files[`${other}/${id}.done`] = '{"code":3,"finished":2}'
+	s.files[`${other}/${id}.out`] = 'NEEDS_ANSWER: Which branch?'
+	s.files[`${other}/${id}.err`] = ''
+	await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+	expect(s.submitted.length).toBe(1)
+	expect(s.submitted[0]).toMatch(/exited 3[\s\S]*Which branch/)
 })
 
 test('a recovered report that could not be handed over stays owed in both directories', async ($, on) => {

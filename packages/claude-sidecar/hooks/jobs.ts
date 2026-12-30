@@ -39,7 +39,7 @@ export const INPUT_SCHEMA = {
   type: 'object',
   properties: {
     args: { type: 'array', items: { type: 'string' }, minItems: 1, description: 'Launcher arguments: options, command, command arguments.' },
-    quietQueued: { type: 'boolean', description: 'Steer only. Set true only when queue acceptance needs no follow-up, tool call or decision. In opted-in sessions only that acknowledgement is recorded without a message. Reports, questions and failures still arrive.' },
+		quietQueued: { type: 'boolean', description: 'Steer only. Set true only when queue acceptance needs no follow-up, tool call or decision. In opted-in sessions only that acknowledgement is recorded without a message. Reports, questions and failures still arrive.' },
     cwd: { type: 'string', description: "Directory to run in (the checkout the request concerns); the session's by default." },
     input: { type: 'string', description: 'Standard input for ask, note, answer, steer or reject with "-" in place of TEXT. Not supported by plan: use args ["plan", "FILE", "CONTEXT"].' },
   },
@@ -81,9 +81,9 @@ export function parseRequest(e: Record<string, unknown>): Request | { deny: stri
   if (!INLINE.has(command) && !JOB_COMMANDS.has(command)) return { deny: `${command} is not a sidecar command` }
   if (command === 'plan' && (!args[commandIndex + 1] || args[commandIndex + 1] === '-' || input !== undefined))
     return { deny: 'usage: sidecar plan FILE [CONTEXT]. FILE must be a real path, not "-"; put the review context in args, not input.' }
-  if (e.quietQueued !== undefined && (command !== 'steer' || typeof e.quietQueued !== 'boolean'))
-    return { deny: 'quietQueued must be a boolean on a steer request' }
-  return { args, cwd: typeof cwd === 'string' && cwd ? cwd : undefined, input, slot, command, inline: INLINE.has(command), quietQueued: e.quietQueued === true ? true : undefined }
+	if (e.quietQueued !== undefined && (command !== 'steer' || typeof e.quietQueued !== 'boolean'))
+		return { deny: 'quietQueued must be a boolean on a steer request' }
+	return { args, cwd: typeof cwd === 'string' && cwd ? cwd : undefined, input, slot, command, inline: INLINE.has(command), quietQueued: e.quietQueued === true ? true : undefined }
 }
 
 // Words that run the command after them: wrappers and shell control words.
@@ -116,7 +116,7 @@ export function bashDenial(script: string): string | undefined {
     }
     if (!/(^|\/)sidecar$/.test(words[i] ?? '')) continue
     if (JOB_COMMANDS.has(parseArgs(words.slice(i + 1)).command))
-      return `Run sidecar requests with the ${TOOL} tool (args = the words after "sidecar"), one call per slot; its result reaches you as a message. Bash runs of ${[...JOB_COMMANDS].join(', ')} are refused.`
+			return `Run sidecar requests with the ${TOOL} tool (args = the words after "sidecar"), one call per slot. Bash runs of ${[...JOB_COMMANDS].join(', ')} are refused.`
   }
   return undefined
 }
@@ -133,17 +133,17 @@ export const jobId = (ms: number, request: Request, random: string) =>
 
 // Classify unfiltered streams. Even a progress line or an unreadable stderr disqualifies a receipt.
 export function queuedSteer(job: Job, done: Done, out: string | undefined, err: string | undefined): boolean {
-  if (done.code !== 0 || out !== QUEUED_STEER || err !== '' || !Number.isInteger(done.finished) || !Number.isInteger(job?.started)) return false
-  const request = parseRequest({ args: job.argv })
-  return !('deny' in request) && request.command === 'steer' && request.args.length > parseArgs(request.args).commandIndex + 1
+	if (done.code !== 0 || out !== QUEUED_STEER || err !== '' || !Number.isInteger(done.finished) || !Number.isInteger(job?.started)) return false
+	const request = parseRequest({ args: job.argv })
+	return !('deny' in request) && request.command === 'steer' && request.args.length > parseArgs(request.args).commandIndex + 1
 }
 
 // The message that hands a finished job to the model.
 export function jobMessage(dir: string, id: string, queued: boolean, done: Done, out: string | undefined, err: string | undefined): string {
-  const stderr = err === undefined ? 'stderr unavailable' : err.split('\n').filter(line => line.trim() && !PROGRESS.test(line)).join('\n')
+	const stderr = err === undefined ? 'stderr unavailable' : err.split('\n').filter(line => line.trim() && !PROGRESS.test(line)).join('\n')
   return [
-    `Sidecar job ${id} exited ${done.code}: ${queued ? 'steer queued; receipt only, not a report' : EXIT_MEANING[done.code] ?? 'failed'}.`,
-    out === undefined ? 'stdout unavailable' : out.trimEnd() && `Output (${dir}/${id}.out):\n${out.trimEnd()}`,
+		`Sidecar job ${id} exited ${done.code}: ${queued ? 'steer queued; receipt only, not a report' : EXIT_MEANING[done.code] ?? 'failed'}.`,
+		out === undefined ? 'stdout unavailable' : out.trimEnd() && `Output (${dir}/${id}.out):\n${out.trimEnd()}`,
     stderr && `Stderr:\n${stderr}`,
   ].filter(Boolean).join('\n\n')
 }

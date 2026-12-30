@@ -5,6 +5,7 @@ import type { SlotRow } from '../types'
 import { bashDenial, DESCRIPTION, INPUT_SCHEMA, JOB_RECORD, jobId, jobMessage, LOST_CODE, LOST_MS, MESSAGE_RECORD, parseRequest, POLL_MS, queuedSteer, TOOL_NAME } from './jobs'
 import type { Done, Job, Request } from './jobs'
 import { identity } from './owner'
+import { launchReceipt } from './receipt.ts'
 
 const rows = atom({ plugin: 'claude-sidecar', key: 'rows' } as const, [] as SlotRow[])
 const now = atom({ plugin: 'claude-sidecar', key: 'now' } as const, 0)
@@ -66,8 +67,8 @@ export const register: Register = on => {
     let orphansAt = -Infinity
     let publishing = Promise.resolve()
 
-    // Jobs: DIR/ID.json, then .out, .err and .done from scripts/sidecar-job, then .delivered on handoff or quiet receipt.
-    const quietEnabled = (await $.env.get('SIDECAR_QUIET_QUEUED')) === '1'
+		// Jobs: DIR/ID.json, then .out, .err and .done from scripts/sidecar-job, then .delivered on handoff or quiet receipt.
+		const quietEnabled = (await $.env.get('SIDECAR_QUIET_QUEUED')) === '1'
     // A message from the running sidecar is DIR/message-N-RUN.txt, with a .delivered of its own.
     const jobDir = `${dir}/jobs/${owner}`
     // On Windows, plain `bash` may be WSL's: use the Git Bash Claude names, else Git's default install.
@@ -75,8 +76,8 @@ export const register: Register = on => {
     const bash =
       (await $.env.get('CLAUDE_CODE_GIT_BASH_PATH')) ||
       ((await $.env.get('USERPROFILE')) && (await $.fs.exists(gitBash).catch(() => false)) ? gitBash : 'bash')
-    const stream = (path: string) => $.fs.read(path).then(t => (typeof t === 'string' ? t : undefined), () => undefined)
-    const raw = async (path: string) => (await stream(path)) ?? ''
+		const stream = (path: string) => $.fs.read(path).then(t => (typeof t === 'string' ? t : undefined), () => undefined)
+		const raw = async (path: string) => (await stream(path)) ?? ''
     // Finished jobs waiting for the main thread's next tool result or the end of its turn.
     const held = new Map<string, string>()
     // Jobs being handed on; scans skip them until their marker is written.
@@ -92,8 +93,8 @@ export const register: Register = on => {
     const marker = (id: string) => `${jobDir}/${id}.delivered`
     // Delivered here: a scan whose directory listing predates the marker still skips them.
     const delivered = new Set<string>()
-    const mark = async (id: string, status = '') => {
-      await $.fs.write(marker(id), `${await $.clock.now()}\n${status}`)
+		const mark = async (id: string, status = '') => {
+			await $.fs.write(marker(id), `${await $.clock.now()}\n${status}`)
       delivered.add(id)
     }
     // A stray's own directory is marked too, so its report is not handed out again if a session scans it there. Only
@@ -212,20 +213,20 @@ export const register: Register = on => {
           } catch {
             continue
           }
-          const out = await stream(`${entry.dir}/${id}.out`)
-          const err = await stream(`${entry.dir}/${id}.err`)
-          const queued = queuedSteer(job, done, out, err)
+					const out = await stream(`${entry.dir}/${id}.out`)
+					const err = await stream(`${entry.dir}/${id}.err`)
+					const queued = queuedSteer(job, done, out, err)
           if (delivered.has(id) || held.has(id) || claimed.has(id)) continue
-          if (queued && quietEnabled && job.quietQueued === true) {
-            try {
-              await mark(id, 'steer queued; no prompt requested\n')
-              await seal(id)
-              continue
-            } catch {
-              // Without a durable receipt, use normal delivery instead.
-            }
-          }
-          const text = jobMessage(entry.dir, id, queued, done, out, err)
+					if (queued && quietEnabled && job.quietQueued === true) {
+						try {
+							await mark(id, 'steer queued; no prompt requested\n')
+							await seal(id)
+							continue
+						} catch {
+							// Without a durable receipt, use normal delivery instead.
+						}
+					}
+					const text = jobMessage(entry.dir, id, queued, done, out, err)
           if (turnRunning) held.set(id, text)
           else await submit(id, text)
         }
@@ -265,7 +266,7 @@ export const register: Register = on => {
       const id = jobId(ms, request, crypto.randomUUID())
       if (request.input !== undefined) await $.fs.write(`${jobDir}/${id}.in`, request.input)
       const job: Job = { argv: request.args, cwd: request.cwd, started: Math.floor(ms / 1000), beats: true, messages: true }
-      if (request.quietQueued && quietEnabled) job.quietQueued = true
+			if (request.quietQueued && quietEnabled) job.quietQueued = true
       await $.fs.write(`${jobDir}/${id}.json`, JSON.stringify(job))
       const run = await $.process
         .run([bash, `${$.plugin.root}/scripts/sidecar-job`, jobDir, id, ...request.args], { cwd: request.cwd })
@@ -280,11 +281,7 @@ export const register: Register = on => {
         jobTimer?.cancel()
         jobTimer = $.clock.after(POLL_MS, () => void scanJobs())
       }
-      return {
-        result: job.quietQueued
-          ? `Started job ${id}; a queue receipt alone will be recorded without a message. Other results arrive as messages.`
-          : `Started job ${id}; its result arrives as a message. Continue other work or end your turn.`,
-      }
+			return { result: launchReceipt(id, job.quietQueued) }
     }
     // The band works without the tool.
     await $.tool.register({ name: TOOL_NAME, description: DESCRIPTION, inputSchema: INPUT_SCHEMA, isDeferred: false }).catch(() => undefined)

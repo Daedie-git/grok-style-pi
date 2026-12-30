@@ -8,6 +8,7 @@ import test from "node:test";
 import { EXIT } from "../../src/cli.ts";
 import { ownerName, SlotState } from "../../src/state.ts";
 import { identity } from "../../hooks/owner.ts";
+import { launchReceipt } from "../../hooks/receipt.ts";
 import { hostPaneId, terminalHost } from "../../herdr-runner/src/host.ts";
 import { globMatch } from "../../src/checks.ts";
 import { fixture } from "./fixture.ts";
@@ -375,12 +376,12 @@ test("sidecar-strays names only this conversation's unreported jobs in other own
 	const script = new URL("../../scripts/sidecar-strays", import.meta.url).pathname;
 	const root = mkdtempSync(join(tmpdir(), "sidecar-strays-"));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
-	const id = (n: number) => `2026122917010${n}-42-ask-a991dc2${n}`;
+	const id = (n: number) => `2026122917010${n}-42-${n >= 8 ? "steer" : "ask"}-a991dc2${n}`;
 	const jobs = join(root, "jobs"), own = join(jobs, "sc-hc-t2"), shared = join(jobs, "sc-hc-t1");
 	mkdirSync(own, { recursive: true });
 	mkdirSync(shared);
 	const record = (dir: string, n: number) => { writeFileSync(join(dir, `${id(n)}.json`), "{}"); return join(dir, `${id(n)}.json`); };
-	const started = (n: number) => `Started job ${id(n)}; its result arrives as a message. Continue other work or end your turn.`;
+	const started = (n: number) => launchReceipt(id(n), n >= 8);
 	const report = (n: number) => `Sidecar job ${id(n)} exited 0: report delivered.`;
 	// As Claude Code writes them: a tool call and its result, and the two ways a finished job reaches the conversation.
 	const call = (n: number, name = "mcp__claude-sidecar__sidecar") => [
@@ -392,6 +393,8 @@ test("sidecar-strays names only this conversation's unreported jobs in other own
 	const transcript = join(root, "session.jsonl");
 	writeFileSync(transcript, [
 		...call(1), ...call(2), ...call(3), ...call(7), prompt(2), context(7),
+		// A quiet steer still owes a result unless this transcript already received one.
+		...call(8), ...call(9), prompt(9),
 		// Another session's receipt, printed by a command or pasted by the user.
 		...call(4, "Bash"),
 		JSON.stringify({ type: "user", message: { content: started(6) } }),
@@ -408,11 +411,13 @@ test("sidecar-strays names only this conversation's unreported jobs in other own
 	record(shared, 4);
 	record(shared, 6);
 	record(shared, 7);
+	const quietSteer = record(shared, 8);
+	record(shared, 9);
 	const fromSubagent = record(shared, 5);
 	// A delivery marker there may be another session's.
 	writeFileSync(join(shared, `${id(1)}.delivered`), "1\n");
 	const found = spawnSync(script, [transcript, own], { encoding: "utf8" });
-	assert.deepEqual([found.status, found.stderr, found.stdout.split("\n")], [0, "", [moved, fromSubagent, ""]]);
+	assert.deepEqual([found.status, found.stderr, found.stdout.split("\n")], [0, "", [moved, quietSteer, fromSubagent, ""]]);
 	assert.deepEqual(spawnSync(script, [join(root, "none.jsonl"), own], { encoding: "utf8" }).stdout, "");
 });
 

@@ -39,7 +39,7 @@ export function onPath(command: string, env: NodeJS.ProcessEnv): boolean {
 
 export function sessionContext(machines: HerdrMachine[], cli: string, furycrew = false): string {
 	const enabled = machines.filter((machine) => machine.enabled).map((machine) => machine.label === machine.target ? machine.label : `${machine.label} (${machine.target})`);
-	return "Persistent pi and Claude Code sidecars are available on demand in Herdr; none is started at startup. Follow the claude-sidecar:sidecar-review skill and drive them with the mcp__claude-sidecar__sidecar tool, one call per request; each result arrives as a message. Requests start their sidecar automatically. Use --slot N before a command for independent parallel sidecars; reuse that slot for follow-ups and answers."
+	return "Persistent pi and Claude Code sidecars are available on demand in Herdr; none is started at startup. Follow the claude-sidecar:sidecar-review skill and drive them with the mcp__claude-sidecar__sidecar tool, one call per request; results arrive as messages unless an explicitly quiet queue receipt is enabled. Requests start their sidecar automatically. Use --slot N before a command for independent parallel sidecars; reuse that slot for follow-ups and answers."
 		+ (furycrew ? ` Here they are only for reviews and for work on other machines. ${FURYCREW_INSTEAD}` : "")
 		+ (enabled.length ? ` Use --machine NAME before a command to run that slot's sidecar on a saved ${cli} machine, only when the user asks; the slot then stays on that machine, and edits it makes land in that machine's checkout. Saved machines: ${enabled.join(", ")}.` : "");
 }

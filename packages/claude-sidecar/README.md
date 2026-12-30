@@ -39,7 +39,9 @@ Runtime state stays in `~/.cache/claude-sidecar`: slots under `runner/`, reports
 
 ## How it works
 
-`scripts/sidecar` runs `src/cli.ts`. The plugin's `sidecar` tool runs request commands as detached jobs (`scripts/sidecar-job`) whose output and exit code reach Claude as a message; `status`, `report`, `keep`, `unkeep`, `stop` and `unreviewed` answer inline. The skill (`skills/sidecar-review/SKILL.md`) documents every command for Claude.
+`scripts/sidecar` runs `src/cli.ts`. The plugin's `sidecar` tool runs request commands as detached jobs (`scripts/sidecar-job`) whose output and exit code reach Claude as a message by default; `status`, `report`, `keep`, `unkeep`, `stop` and `unreviewed` answer inline. The skill (`skills/sidecar-review/SKILL.md`) documents every command for Claude.
+
+By default, the plugin labels a busy `steer` acknowledgement as a queue receipt and still delivers it. For an opt-in trial, start Claude with `SIDECAR_QUIET_QUEUED=1` and pass `quietQueued: true` on an individual `steer` only when acceptance needs no action. With the trial enabled at launch and delivery, an exact successful queue receipt with empty stderr is recorded in the job’s `.delivered` file without prompting Claude. Queue acceptance does not prove the sidecar acted. Idle-steer reports, questions, failures, ambiguous output and the original job’s result still arrive.
 
 A request starts the slot's agent, or resumes its conversation, and waits for the run to end. The sidecar's final reply is its report. Pi asks a blocking question with `needs_answer`; Claude Code ends its report with `NEEDS_ANSWER: <question>`. A Pi sidecar on this machine with the `SendMessage` tool can also message Claude without stopping (`to: "main"`): the launcher takes each message from the runner's store while it waits, and the plugin hands it over like a job result, with the next tool result or as a prompt when Claude is idle. A launcher outside such a job prints it to stderr. The first stdout line is `# Sidecar report (<path>)`, and the report is saved there.
 

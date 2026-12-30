@@ -576,6 +576,54 @@ test("a parked session reopens only when FuryBot's Pi provably runs another conv
 	assert.equal((await f.runner.resolve(record.id)).sessionFile, record.sessionFile);
 });
 
+test("a FuryBot Claude caller needs a current, process-bound conversation before reopening", { skip: process.platform !== "linux" }, async (t) => {
+	const f = await fixture(t);
+	await f.complete();
+	f.advance();
+	await f.runner.maintain();
+	const record = await f.runner.resolve(f.ref.agentId);
+	assert.equal(record.paneState, "parked");
+	const caller = f.parent;
+	caller.argv = ["bash", "-ic", '"$@"; exec "$0" -i', "bash", "/bin/furybot", "join", "work"];
+	caller.pid = 1896297;
+	caller.foreground = { pid: 1896378, name: "furybot", argv: ["furybot", "join", "work", "--here"], cwd: "/" };
+	caller.status = { app: "claude-code", state: "working" };
+	const current = { pid: 1896409, procStart: "567918", kind: "interactive", sessionId: "47560538-8829-4373-9f83-5d7a7af921cb" };
+	const label = `${current.pid}:${current.sessionId}.jsonl`;
+	caller.labels[HC_SESSION_LABEL] = label;
+	const live = "1896409 (claude) S 1896378 1896378 1896297 34878 1896378 4194304 0 0 0 0 0 0 0 0 20 0 12 0 567918 4096";
+	let stat = live;
+	let registry = JSON.stringify(current);
+	t.mock.method(fs, "readFileSync", (path: string, encoding: BufferEncoding) => {
+		if (path === "/proc/1896409/stat") return stat;
+		if (path.endsWith("/sessions/1896409.json")) return registry;
+		return readFileSync(path, encoding);
+	});
+	assert.equal(hcSession(caller), `${current.sessionId}.jsonl`);
+	assert.equal(hcSession({ ...caller, address: "hermes/t1" }), undefined);
+	for (stat of [live.replace(" S ", " Z "), live.replace("1896378", "2"), live.replace("(claude)", "(pi)"), live.replace("1896297", "2"), live.replace("34878 1896378", "34878 2")]) {
+		assert.equal(hcSession(caller), undefined);
+	}
+	stat = live;
+	for (const stale of [{ pid: 42 }, { procStart: "567917" }, { kind: "background" }, { sessionId: "after-clear" }]) {
+		registry = JSON.stringify({ ...current, ...stale });
+		assert.equal(hcSession(caller), undefined);
+	}
+	registry = "{";
+	await assert.rejects(f.runner.resume(record.id, "continue"), new RegExp(`Terminal ${caller.address}: .*FuryBot.*claude-code`));
+	assert.equal(hcRef({ ...caller, status: null }, caller.address).plainShell, undefined);
+	const original = basename(record.sessionFile).replace(/\.jsonl$/, "");
+	caller.labels[HC_SESSION_LABEL] = `${current.pid}:${original}.jsonl`;
+	registry = JSON.stringify({ ...current, sessionId: original });
+	await assert.rejects(f.runner.resume(record.id, "continue"), new RegExp(`Terminal ${caller.address} .*original session`));
+	assert.equal(f.hc.runs().length, 1);
+	caller.labels[HC_SESSION_LABEL] = label;
+	registry = JSON.stringify(current);
+	await f.runner.resume(record.id, "continue");
+	assert.equal(f.hc.runs().length, 2);
+	assert.equal((await f.runner.resolve(record.id)).sessionFile, record.sessionFile);
+});
+
 test("completed Windows Pi child terminals close without losing their result or cold-resume conversation", async (t) => {
 	const f = await fixture(t, hcSessionTag("core-a"), true);
 	const original = await f.runner.resolve(f.ref.agentId);

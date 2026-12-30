@@ -1056,26 +1056,31 @@ export class HerdrRunner {
 		if (!this.deps.client.getPane) throw new Error(`Agent ${record.id} is no longer running under its saved Herdr name; cannot reopen because Herdr cannot verify the original pane's departure.`);
 		const deadline = this.now() + DEPARTURE_SETTLE_MS;
 		let presence = await this.sessionPresence(record, signal);
-		while (presence === "unknown" && this.now() < deadline) {
+		while (presence.state === "unknown" && this.now() < deadline) {
 			await this.sleep(POLL_MS);
 			check(signal);
 			presence = await this.sessionPresence(record, signal);
 		}
-		if (presence !== "dead") {
-			throw new Error(`Cannot reopen ${record.id}: the original session may still be live; Herdr's session inventory does not prove departure.`);
+		if (presence.state !== "dead") {
+			throw new Error(`Cannot reopen ${record.id}: the original session may still be live; Herdr's session inventory does not prove departure. ${presence.reason}`);
 		}
 	}
 
 	/** Shared departure evidence for reopening and settlement: a lost name or alias is never enough. */
-	private async sessionPresence(record: AgentRecord, signal: AbortSignal): Promise<Presence> {
-		if (!this.deps.client.getPane) return "unknown";
+	private async sessionPresence(record: AgentRecord, signal: AbortSignal): Promise<{ state: "dead" } | { state: "unknown" | "alive"; reason: string }> {
+		if (!this.deps.client.getPane) return { state: "unknown", reason: "Herdr cannot inspect the original pane." };
 		const pane = await this.deps.client.getPane(record.paneId, signal);
 		const agents = await this.deps.client.listAgents(signal);
 		const panes = await this.deps.client.listPanes({ signal });
 		check(signal);
 		const inventory = [...(pane ? [pane] : []), ...agents, ...panes];
-		if (inventory.some((item) => item.paneId && item.session !== undefined && sameSession(item.session, record))) return "alive";
-		return inventory.some(uncertainSession) ? "unknown" : "dead";
+		const live = inventory.find((item) => item.paneId && item.session !== undefined && sameSession(item.session, record));
+		if (live) return { state: "alive", reason: `Terminal ${live.paneId} still reports the original session.` };
+		const uncertain = inventory.find(uncertainSession);
+		if (!uncertain) return { state: "dead" };
+		return { state: "unknown", reason: uncertain.paneId
+			? `Terminal ${uncertain.paneId}: ${uncertain.sessionIssue ?? "no verified occupant session"}.`
+			: "Herdr returned a session without a terminal ID." };
 	}
 
 	/**
@@ -1140,7 +1145,7 @@ export class HerdrRunner {
 		const named = await this.deps.client.getAgent(agent.herdrName, signal);
 		check(signal);
 		const namedLive = named?.paneId && named.session !== undefined && agentPresence(agent, named) === "alive";
-		const presence = namedLive ? "alive" : await this.sessionPresence(agent, signal);
+		const presence = namedLive ? "alive" : (await this.sessionPresence(agent, signal)).state;
 		if (presence === "unknown") return false;
 		if (token && !(await this.store.maintenanceValid(token, this.now()))) return false;
 		if (!(await this.store.lifecycleAllowed())) return false;

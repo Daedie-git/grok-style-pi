@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import { homedir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import { HerdrCliError, type HerdrAgentRef, type HerdrClient, type HerdrMachine } from "./client.ts";
 
@@ -138,7 +139,7 @@ export function hcSession(terminal: HcTerminal): string | undefined {
 		const session = published.slice(colon + 1);
 		if (colon <= 0 || !Number.isSafeInteger(pid) || pid <= 0 || !session) return undefined;
 		// Pi retitles itself, so its argv cannot tell; its PID ties the label to the process that wrote it.
-		if (pid === terminal.foreground.pid || furyBotPi(terminal, pid)) return session;
+		if (pid === terminal.foreground.pid || furyBotSession(terminal, pid, session)) return session;
 		// Windows reports the dedicated pi.cmd launcher's PID, not its Node child. Its one-shot command and
 		// unchanged root PID prove only the original launch session, never a label left by another conversation.
 		const launched = launchSession(terminal);
@@ -150,9 +151,10 @@ export function hcSession(terminal: HcTerminal): string | undefined {
 }
 
 /** hc reports the group leader. Require a FuryBot launch: a manual join can hide a suspended Pi in the shell. */
-function furyBotPi(terminal: HcTerminal, pid: number): boolean {
+function furyBotSession(terminal: HcTerminal, pid: number, published: string): boolean {
 	if (process.platform !== "linux" || terminal.address.includes("/")) return false;
-	if (terminal.foreground?.name !== "furybot" || terminal.status?.app !== "pi") return false;
+	const app = terminal.status?.app;
+	if (terminal.foreground?.name !== "furybot" || (app !== "pi" && app !== "claude-code")) return false;
 	if (!terminal.argv?.some(arg => basename(arg) === "furybot")) return false;
 	let stat: string;
 	try { stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8"); }
@@ -160,10 +162,22 @@ function furyBotPi(terminal: HcTerminal, pid: number): boolean {
 	// proc_pid_stat(5), fields 1–8: require a live agent in this terminal's session, directly under the
 	// reported supervisor and still in its foreground group. A surviving background child is not enough.
 	const end = stat.lastIndexOf(")"); // The process name itself may contain spaces and parentheses.
-	if (stat.slice(0, end + 1) !== `${pid} (pi)`) return false;
-	const [state, parent, group, session, tty, foreground] = stat.slice(end + 2).split(" ", 6);
-	return /^[RSDTt]$/.test(state) && Number(tty) > 0 && Number(session) === terminal.pid
-		&& Number(parent) === terminal.foreground.pid && group === parent && foreground === group;
+	if (stat.slice(0, end + 1) !== `${pid} (${app === "pi" ? "pi" : "claude"})`) return false;
+	const fields = stat.slice(end + 2).split(" ", 20);
+	const [state, parent, group, session, tty, foreground] = fields;
+	if (!/^[RSDTt]$/.test(state) || !(Number(tty) > 0) || Number(session) !== terminal.pid
+		|| Number(parent) !== terminal.foreground.pid || group !== parent || foreground !== group) return false;
+	if (app === "pi") return true;
+	// /clear can leave the old sidecar label on the same Claude process. Corroborate it with Claude's
+	// interactive session record, bound to this incarnation of the PID by /proc field 22 (starttime).
+	const start = fields[19];
+	if (!start || !/^\d+$/.test(start)) return false;
+	const config = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
+	try {
+		const current = record(JSON.parse(fs.readFileSync(join(config, "sessions", `${pid}.json`), "utf8")));
+		return current?.pid === pid && current.procStart === start && current.kind === "interactive"
+			&& typeof current.sessionId === "string" && !!current.sessionId && published === `${current.sessionId}.jsonl`;
+	} catch { return false; } // Missing or incomplete registry evidence cannot prove departure.
 }
 
 function launchSession(terminal: HcTerminal): string | undefined {
@@ -216,7 +230,7 @@ function windowsLauncherArgs(command: string): string[] | undefined {
 	return args;
 }
 
-const AGENT_PROGRAM = /^(pi|claude|node|bun)(\.cmd|\.exe)?$/i;
+const AGENT_PROGRAM = /^(pi|claude|node|bun|furybot)(\.cmd|\.exe)?$/i;
 
 export function hcRef(terminal: HcTerminal, paneId: string, focus?: string | null): HerdrAgentRef {
 	const live = terminal.state === "live";
@@ -233,6 +247,9 @@ export function hcRef(terminal: HcTerminal, paneId: string, focus?: string | nul
 		...(focus !== undefined ? { focused: focus === terminal.address } : {}),
 		...(live ? { status: terminal.status?.state ?? "unknown" } : {}),
 		...(session ? { session } : {}),
+		...(live && !session && !plainShell ? { sessionIssue: program === "furybot"
+			? `cannot verify FuryBot's ${terminal.status?.app ?? "agent"} process and current session against the label`
+			: "no verified session for the foreground process" } : {}),
 		...(plainShell ? { plainShell: true as const } : {}),
 	};
 }

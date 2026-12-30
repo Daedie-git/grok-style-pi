@@ -24,6 +24,8 @@ export interface RunSnapshot extends RunRef {
 	inputReceived?: boolean;
 	/** This run's prompt reached hooks that hand over steers; hooks from an older install never set it. */
 	steerHooks?: true;
+	/** Why this run's terminal did not start as asked, shown with the run wherever it is read. */
+	warning?: string;
 	/** A stop hook already held this run open for a steer. Claude Code may not continue a second time, so later steers are refused. */
 	stopHeld?: true;
 	cancelRequested: boolean;

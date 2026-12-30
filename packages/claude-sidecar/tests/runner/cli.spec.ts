@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { EXIT } from "../../src/cli.ts";
+import { handleClaudeHook } from "../../herdr-runner/src/claude.ts";
 import { Checks } from "../../src/checks.ts";
 import { claudeQuestion, roleInstructions } from "../../src/prompts.ts";
 import { fixture } from "./fixture.ts";
@@ -12,7 +13,7 @@ import { MachineSelectionError } from "../../herdr-runner/src/client.ts";
 import { HcError } from "../../herdr-runner/src/hc.ts";
 import { HerdrRunner } from "../../herdr-runner/src/runner.ts";
 import type { RunRef } from "../../herdr-runner/src/state.ts";
-import { workerChannel, type StoreChannel, type StoreEvents } from "../../herdr-runner/src/store.ts";
+import { workerChannel, type StoreChannel, type StoreEvents, HerdrStore } from "../../herdr-runner/src/store.ts";
 
 test("ask starts a Pi sidecar owned by the Claude session and prints its report", async (t) => {
 	const f = fixture(t, () => ({ type: "completed", result: "## Verdict\nship" }));
@@ -46,6 +47,32 @@ test("follow-ups resume the same conversation; a question exits 3 and answer con
 	const again = await f.run("answer", "no");
 	assert.equal(again.code, EXIT.failed);
 	assert.match(again.stderr, /no pending question/);
+});
+
+test("a helper without auto mode says so at once and in its saved report", { skip: process.platform === "win32" && "the fake claude is a shell script" }, async (t) => {
+	const bin = mkdtempSync(join(tmpdir(), "old-claude-"));
+	const path = process.env.PATH;
+	t.after(() => { process.env.PATH = path; rmSync(bin, { recursive: true, force: true }); });
+	writeFileSync(join(bin, "claude"), "#!/bin/sh\necho '  --permission-mode <mode>  (choices: \"default\", \"plan\")'\n", { mode: 0o755 });
+	process.env.PATH = `${bin}:${path}`;
+	const f = fixture(t, () => ({ type: "completed", result: "Verdict: ship" }));
+	const store = new HerdrStore(join(f.root, "store"));
+	t.after(() => store.close());
+	f.client.split = ({ cwd }) => f.client.createTab({ cwd });
+	const getAgent = f.client.getAgent;
+	f.client.getAgent = async (name) => [...f.panes.values()].find((pane) => pane.name === name) ?? getAgent(name);
+	f.client.startClaude = async ({ name, paneId, args }) => { f.panes.set(paneId, { name, paneId, session: args[1], focused: false }); };
+	f.client.promptAgent = async (_name, prompt) => {
+		const agent = (await store.listAgents()).find((item) => item.runtime === "claude-code")!;
+		const hook = { session_id: agent.sessionId! };
+		await handleClaudeHook(store, agent.id, { ...hook, hook_event_name: "UserPromptSubmit", prompt });
+		await handleClaudeHook(store, agent.id, { ...hook, hook_event_name: "Stop", last_assistant_message: "Verdict: ship" });
+	};
+	const run = await f.run("--role", "reviewer", "ask", "x");
+	assert.equal(run.code, EXIT.report, run.stderr);
+	assert.match(run.stderr, /did not start in auto mode/);
+	const report = await f.run("report");
+	assert.match(report.stdout, /Verdict: ship\n\nAgent \S+ did not start in auto mode/);
 });
 
 test("a slot keeps its role, and unsupported launcher features refuse", async (t) => {

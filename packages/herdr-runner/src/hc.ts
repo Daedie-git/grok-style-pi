@@ -269,6 +269,15 @@ export function createHcCli(env: NodeJS.ProcessEnv = process.env, options: HcOpt
 	const named = async (name: string, signal?: AbortSignal, timeout?: number) =>
 		(await list({ labels: { [HC_AGENT_LABEL]: name } }, signal, timeout)).find((terminal) => terminal.state === "live");
 	let hostId: Promise<string> | undefined;
+	// A running local Core may still resolve claude to its updater-owned native link.
+	// Never send the caller's home directory to a saved machine.
+	const claudeProgram = (): string => {
+		if (!machine && process.platform === "linux" && env.HOME && isAbsolute(env.HOME)) {
+			const launcher = join(env.HOME, ".local/agent-bin/claude");
+			if (fs.statSync(launcher, { throwIfNoEntry: false })) return launcher;
+		}
+		return "claude";
+	};
 	const unsupported = (operation: string) => async (): Promise<never> => {
 		throw new Error(`hc terminals start with their program; ${operation} is not available. Use launch.`);
 	};
@@ -280,19 +289,14 @@ export function createHcCli(env: NodeJS.ProcessEnv = process.env, options: HcOpt
 			if (!found) throw new HcError(`hc machine ${machine} is not listed`, "machine_unknown");
 			return found.id;
 		})().catch((error) => { hostId = undefined; throw error; }),
+		claudeProgram,
 		split: unsupported("split"),
 		createTab: unsupported("tab create"),
 		startPi: unsupported("starting Pi in a pane"),
 		startClaude: unsupported("starting Claude Code in a pane"),
 		async launch(launch, signal) {
 			const base = hcTerminalName(launch.role, machine);
-			// A running local Core may still resolve claude to its updater-owned native link.
-			// Never send the caller's home directory to a saved machine.
-			let program: string = launch.kind;
-			if (!machine && launch.kind === "claude" && process.platform === "linux" && env.HOME && isAbsolute(env.HOME)) {
-				const launcher = join(env.HOME, ".local/agent-bin/claude");
-				if (fs.statSync(launcher, { throwIfNoEntry: false })) program = launcher;
-			}
+			const program = launch.kind === "claude" ? claudeProgram() : launch.kind;
 			// Another parent's subagent may hold a name. Only that refusal proves nothing started; any other failure may hide a
 			// started terminal, which a retry would duplicate on the same session.
 			for (const name of [base, ...Array.from({ length: 8 }, (_, index) => `${base}-${index + 2}`), undefined]) {

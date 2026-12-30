@@ -10,7 +10,7 @@ export interface HerdrBackendMessage { messageId: string; agentId: string; runId
 export interface HerdrBackendHandle {
 	/** Saved-machine selectors and host-specific launch guidance for the orchestrator's Agent tool. */
 	readonly machineGuidance?: string;
-	spawn(request: HerdrBackendRequest, ctx: ExtensionContext, signal?: AbortSignal): Promise<{ agentId: string; runId: string; text: string }>;
+	spawn(request: HerdrBackendRequest, ctx: ExtensionContext, signal?: AbortSignal): Promise<{ agentId: string; runId: string; text: string; warning?: string }>;
 	read(agentId: string, options: { runId?: string; wait?: boolean; signal?: AbortSignal }): Promise<{ status: string; phase: RunPhase; resultText: string; text: string; runId?: string; selectedModel?: string; thinking?: string }>;
 	steer(agentId: string, message: string, options?: { runId?: string }): Promise<{ ok: boolean; message: string }>;
 	resume(agentId: string, prompt: string, ctx: ExtensionContext): Promise<{ runId: string; text: string }>;
@@ -68,15 +68,14 @@ export function createBackendController(host: BackendHost) {
 			await resolve(agentId);
 			const record = await launched.runner.resolve(launched.agentId);
 			const snapshot = await launched.runner.read({ agentId: launched.agentId, runId: launched.runId });
-			const status = formatStatus(record, snapshot, launched.runner.machine);
-			return { agentId, runId: launched.runId, text: launched.warning ? `${launched.warning}\n\n${status}` : status };
+			return { agentId, runId: launched.runId, text: formatStatus(record, snapshot, launched.runner.machine), ...(launched.warning ? { warning: launched.warning } : {}) };
 		},
 		async read(agentId, options) {
 			const { id, runner, record } = await resolve(agentId);
 			const ref = { agentId: id, runId: options.runId ?? record.currentRunId };
 			const snapshot = options.wait ? await runner.wait(ref, options.signal) : await runner.read(ref);
 			const runtime = record.currentRunId === snapshot.runId && record.selectedModel ? { selectedModel: record.selectedModel, thinking: record.thinking } : {};
-			return { ...runtime, status: snapshot.phase, phase: snapshot.phase, resultText: snapshot.result ?? snapshot.error ?? "", runId: snapshot.runId, text: formatStatus(record, snapshot, runner.machine) };
+			return { ...runtime, status: snapshot.phase, phase: snapshot.phase, resultText: [snapshot.result ?? snapshot.error, snapshot.warning].filter(Boolean).join("\n\n"), runId: snapshot.runId, text: formatStatus(record, snapshot, runner.machine) };
 		},
 		async steer(agentId, message, options) {
 			const { id, runner, record } = await resolve(agentId);
@@ -87,8 +86,7 @@ export function createBackendController(host: BackendHost) {
 			const { id, runner, record } = await resolve(agentId);
 			const caller = await host.caller?.(ctx, runner, record.cwd ?? ctx.cwd);
 			const ref = await runner.resume(id, prompt, undefined, true, caller);
-			const status = formatStatus(await runner.resolve(id), await runner.read(ref), runner.machine);
-			return { runId: ref.runId, text: ref.warning ? `${ref.warning}\n\n${status}` : status };
+			return { runId: ref.runId, text: formatStatus(await runner.resolve(id), await runner.read(ref), runner.machine) };
 		},
 		async cancel(agentId, options) {
 			const { id, runner, record } = await resolve(agentId);

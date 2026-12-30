@@ -30,6 +30,7 @@ class FakeHerdr implements HerdrBackendHandle {
 	spawnGate?: Promise<void>;
 	autoCancel = true;
 	completeBeforeSpawnReturns = false;
+	warning?: string;
 	child = false;
 	rootHasNotice: () => boolean = () => false;
 	private sequence = 0;
@@ -40,7 +41,7 @@ class FakeHerdr implements HerdrBackendHandle {
 		const run = this.begin(agentId, request.runtime ?? "pi");
 		if (this.completeBeforeSpawnReturns) this.notice(agentId, "completed", "Early pane result");
 		if (this.spawnGate) await this.spawnGate;
-		return { agentId, runId: run.runId, text: "Herdr pane launched" };
+		return { agentId, runId: run.runId, text: "Herdr pane launched", warning: this.warning };
 	}
 	async read(agentId: string, options: { runId?: string; wait?: boolean; signal?: AbortSignal }) {
 		this.reads.push({ agentId, runId: options.runId, wait: options.wait });
@@ -125,6 +126,17 @@ async function setup(t: TestContext, parent: Script, options: { attach?: boolean
 }
 const assignment = { backend: "pane", description: "Inspect pane code", prompt: "Inspect pane routing", name: "worker" };
 const launchScript: Script = ({ index }) => index === 0 ? { tools: [{ name: "Agent", args: assignment }] } : { text: "Parent useful work" };
+
+test("a background launch tells its caller what the pane backend warns about", { timeout: 20_000 }, async (t) => {
+	const requests: string[] = [];
+	const { harness, fake } = await setup(t, ({ index, messages }) => {
+		requests.push(JSON.stringify(messages));
+		return index === 0 ? { tools: [{ name: "Agent", args: assignment }] } : { text: "Done" };
+	});
+	fake.warning = "Agent worker did not start in auto mode";
+	await harness.parent.prompt("Launch one pane", { source: "extension" });
+	assert.ok(requests.some((request) => request.includes(fake.warning!)));
+});
 
 test("busy root answers questions and receives direct messages without collecting other pane reports until yield", { timeout: 20_000 }, async t => {
 	let finishWork!: () => void, yieldNow!: () => void;

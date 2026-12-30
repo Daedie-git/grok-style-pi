@@ -342,8 +342,8 @@ export class HerdrStore {
 	finishMaintenance(token: string, observations: MaintenanceObservation[], now: number) { return this.call("finishMaintenance", token, observations, now); }
 	listAgents() { return this.call("listAgents"); }
 	read(ref: RunRef) { return this.call("read", ref); }
-	beginRun(agentId: string, previousRunId: string, prompt: string, notify: boolean, now: number, ownership?: AgentOwnership, startTimeoutMs?: number, parentInbox?: string) { return this.call("beginRun", agentId, previousRunId, prompt, notify, now, ownership, startTimeoutMs, parentInbox); }
-	publish(ref: RunRef, prompt: string, notify: boolean, now: number, startTimeoutMs?: number) { return this.call("publish", ref, prompt, notify, now, startTimeoutMs); }
+	beginRun(agentId: string, previousRunId: string, prompt: string, notify: boolean, now: number, ownership?: AgentOwnership, startTimeoutMs?: number, parentInbox?: string, warning?: string) { return this.call("beginRun", agentId, previousRunId, prompt, notify, now, ownership, startTimeoutMs, parentInbox, warning); }
+	publish(ref: RunRef, prompt: string, notify: boolean, now: number, startTimeoutMs?: number, warning?: string) { return this.call("publish", ref, prompt, notify, now, startTimeoutMs, warning); }
 	steer(ref: RunRef, text: string) { return this.call("steer", ref, text); }
 	async steerClaude(ref: RunRef, text: string): Promise<void> {
 		try { await this.call("steerClaude", ref, text); }

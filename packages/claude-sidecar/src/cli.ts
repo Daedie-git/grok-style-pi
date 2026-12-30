@@ -453,7 +453,8 @@ export class SidecarCli {
 			slot.write({ ...record, inflight: hash, ...(kind === "diff" ? { review: options.review } : {}) });
 			const path = slot.reportPath(id);
 			this.io.stdout(`# Sidecar report (${path})\n`);
-			if (ref.warning) this.io.stdout(`${ref.warning}\n`);
+			// Shown at once too: a run that blocks on a prompt never gets as far as its report.
+			if (ref.warning) this.io.stderr(`sidecar: ${ref.warning}\n`);
 			slot.beginRequest(id, Math.floor(Date.now() / 1000), record.machine);
 			if (kind === "answer") slot.pending(slot.pendingId(), id, options.review);
 			try {
@@ -666,6 +667,9 @@ export class SidecarCli {
 			this.io.stderr("sidecar: running launcher checks\n");
 			({ body, failed: validationFailed } = await validation.checks.run(body, slot.reportPath(id), validation.seconds, this.options.acceptGraceMs));
 		}
+		// Last, so the report keeps its first line, which carries the verdict. An older machine's store saves no warning.
+		const warning = snapshot.warning ?? ref.warning;
+		if (warning) body = `${body.trimEnd()}\n\n${warning}\n`;
 		const saved = slot.runReport(ref.runId);
 		if (!readOnly) {
 			slot.saveReport(id, body);

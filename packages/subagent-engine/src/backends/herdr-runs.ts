@@ -17,7 +17,7 @@ export interface PaneRequest {
 /** Structural engine-owned port; no dependency on Herdr's unpublished package layout. */
 export interface HerdrRunsPort {
 	proxy(meta: AgentMeta, ref: { agentId: string; runId: string; machine?: string }): AgentMeta;
-	spawn(request: PaneRequest, ctx: ExtensionContext, meta: AgentMeta, signal?: AbortSignal): Promise<{ agentId: string; runId: string; text: string; meta: AgentMeta }>;
+	spawn(request: PaneRequest, ctx: ExtensionContext, meta: AgentMeta, signal?: AbortSignal): Promise<{ agentId: string; runId: string; text: string; meta: AgentMeta; warning?: string }>;
 	resume(meta: AgentMeta, prompt: string, ctx: ExtensionContext): Promise<{ runId: string; text: string; meta: AgentMeta }>;
 	read(meta: AgentMeta, options?: { runId?: string; wait?: boolean; signal?: AbortSignal }): Promise<PaneRead>;
 	deliver(meta: AgentMeta, envelope: Envelope): Promise<DeliveryResult>;
@@ -270,7 +270,7 @@ export class HerdrRuns {
 			await this.host.forwardPendingStop(meta.agentId, runId, run.handle);
 			this.host.emit({ type: "spawned", agentId: meta.agentId, runId, meta });
 			void this.retryPending();
-			if (options.background) return { text: launchResultText({ agentId: meta.agentId, name: meta.name, description: meta.description, background: true }), details: { agentId: meta.agentId, runId, status: "running", background: true, herdr: meta.herdr } };
+			if (options.background) return { text: [launchResultText({ agentId: meta.agentId, name: meta.name, description: meta.description, background: true }), launched.warning].filter(Boolean).join("\n\n"), details: { agentId: meta.agentId, runId, status: "running", background: true, herdr: meta.herdr } };
 			const read = await this.readCaptured(run, { wait: true, signal: options.signal });
 			if (terminal(read.phase)) await this.finish(run, read.phase, read.resultText);
 			else {

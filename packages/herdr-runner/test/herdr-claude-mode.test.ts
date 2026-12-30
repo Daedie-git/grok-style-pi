@@ -6,7 +6,8 @@ import { fileURLToPath } from "node:url";
 import test, { type TestContext } from "node:test";
 import { claudeAutoModeProblem, handleClaudeHook } from "../src/claude.ts";
 import type { HerdrClient } from "../src/client.ts";
-import { HerdrRunner, type SpawnRequest } from "../src/runner.ts";
+import { createHcCli } from "../src/hc.ts";
+import { completionNotice, formatStatus, HerdrRunner, type SpawnRequest } from "../src/runner.ts";
 import { sshChannel, workerChannel, type StoreChannelFactory } from "../src/store.ts";
 
 const posix = { skip: process.platform === "win32" && "the fake claude is a shell script" };
@@ -37,15 +38,18 @@ function script(path: string, body: string) {
 	chmodSync(path, 0o755);
 }
 
-/** A home whose installed launcher is a `claude` that prints this help. */
+/** A home whose `bin/claude` prints this help; setEnv puts it on PATH. */
 function home(t: TestContext, text: string): string {
 	const dir = mkdtempSync(join(tmpdir(), "claude-home-"));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
-	mkdirSync(join(dir, ".local", "agent-bin"), { recursive: true });
+	mkdirSync(join(dir, "bin"));
 	writeFileSync(join(dir, "help.txt"), text);
-	script(join(dir, ".local", "agent-bin", "claude"), `[ "$1" = --help ] && exec cat '${join(dir, "help.txt")}'; exit 1`);
+	script(join(dir, "bin", "claude"), `[ "$1" = --help ] && exec cat '${join(dir, "help.txt")}'; exit 1`);
 	return dir;
 }
+
+const path = (...dirs: string[]) => [...dirs, process.env.PATH].join(delimiter);
+const useClaude = (t: TestContext, dir: string) => setEnv(t, { HOME: dir, PATH: path(join(dir, "bin")) });
 
 function setEnv(t: TestContext, values: Record<string, string>) {
 	const saved = Object.fromEntries(Object.keys(values).map((name) => [name, process.env[name]]));
@@ -55,7 +59,7 @@ function setEnv(t: TestContext, values: Record<string, string>) {
 	});
 }
 
-function fixture(t: TestContext, options: { machine?: string; channel?: StoreChannelFactory } = {}) {
+function fixture(t: TestContext, options: { machine?: string; channel?: StoreChannelFactory; client?: Partial<HerdrClient> } = {}) {
 	const root = mkdtempSync(join(tmpdir(), "herdr-claude-mode-"));
 	const live = new Map<string, string>();
 	const prompts: string[] = [];
@@ -74,12 +78,13 @@ function fixture(t: TestContext, options: { machine?: string; channel?: StoreCha
 		// A lost pane is an empty shell again, which proves the conversation left it.
 		getPane: async (paneId: string) => ({ paneId, plainShell: true }),
 		showLabel: async () => {},
+		...options.client,
 	} as unknown as HerdrClient;
 	const runner = new HerdrRunner({ root, client, machine: options.machine, channel: options.channel });
 	t.after(async () => { await runner.close(); rmSync(root, { recursive: true, force: true }); });
 	const request = (subagentType: string): SpawnRequest => ({ runtime: "claude-code", prompt: "Task", description: "Task", subagentType, cwd: root, paneId: "w1:p1", runInBackground: true });
 	/** Ends the first run with a saved conversation, loses its pane and reopens it. */
-	const reopen = async (agentId: string) => {
+	const reopen = async (agentId: string, before?: () => void, signal?: AbortSignal) => {
 		const record = await runner.resolve(agentId);
 		const transcript = join(root, `${record.sessionId}.jsonl`);
 		writeFileSync(transcript, JSON.stringify({ sessionId: record.sessionId, cwd: root, uuid: "u1", type: "assistant", message: { role: "assistant", content: "done" } }) + "\n");
@@ -87,7 +92,8 @@ function fixture(t: TestContext, options: { machine?: string; channel?: StoreCha
 		await hook("UserPromptSubmit", { prompt: prompts.at(-1), transcript_path: transcript });
 		await hook("Stop", { last_assistant_message: "done" });
 		live.clear();
-		return runner.resume(record.id, "Follow up");
+		before?.();
+		return runner.resume(record.id, "Follow up", signal);
 	};
 	return { root, runner, request, starts, reopen };
 }
@@ -95,7 +101,7 @@ function fixture(t: TestContext, options: { machine?: string; channel?: StoreCha
 const mode = (args: string[]) => args.includes("--permission-mode") ? args.slice(args.indexOf("--permission-mode"), args.indexOf("--permission-mode") + 2) : [];
 
 test("Claude children start and reopen in auto mode, limited and unlimited roles alike, and never with a bypass", posix, async (t) => {
-	setEnv(t, { HOME: home(t, CURRENT) });
+	useClaude(t, home(t, CURRENT));
 	for (const [role, resolved] of [["reviewer", { allowedTools: ["read"] }], ["implementer", undefined]] as [string, SpawnRequest["resolved"]][]) {
 		await t.test(role, async (t) => {
 			const f = fixture(t);
@@ -115,7 +121,7 @@ test("Claude children start and reopen in auto mode, limited and unlimited roles
 });
 
 test("a Claude CLI without auto mode starts and reopens as before, with a warning", posix, async (t) => {
-	setEnv(t, { HOME: home(t, OLD) });
+	useClaude(t, home(t, OLD));
 	const f = fixture(t);
 	const first = await f.runner.spawn(f.request("reviewer"));
 	const second = await f.reopen(first.agentId);
@@ -124,26 +130,71 @@ test("a Claude CLI without auto mode starts and reopens as before, with a warnin
 });
 
 test("the CLI that cannot be asked is not given the option", posix, async (t) => {
-	const broken = home(t, CURRENT);
-	script(join(broken, ".local", "agent-bin", "claude"), "echo nope >&2; exit 2");
-	assert.match((await claudeAutoModeProblem({ HOME: broken }))!, /`claude --help` failed: .*nope/s);
-	const empty = mkdtempSync(join(tmpdir(), "claude-none-"));
-	t.after(() => rmSync(empty, { recursive: true, force: true }));
-	assert.match((await claudeAutoModeProblem({ HOME: empty, PATH: empty }))!, /no claude program was found/);
-	// Without the launcher, `claude` on PATH is the program a pane starts.
-	script(join(empty, "claude"), `cat '${join(broken, "help.txt")}'`);
-	assert.equal(await claudeAutoModeProblem({ HOME: empty, PATH: [empty, process.env.PATH].join(delimiter) }), undefined);
+	const dir = home(t, CURRENT);
+	const claude = join(dir, "bin", "claude");
+	assert.equal(await claudeAutoModeProblem(claude), undefined);
+	assert.match((await claudeAutoModeProblem("claude", { PATH: join(dir, "none") }))!, /`claude --help` failed: .*ENOENT/);
+	script(claude, "echo nope >&2; exit 2");
+	assert.match((await claudeAutoModeProblem(claude))!, /`claude --help` failed: .*nope/s);
+});
+
+test("the program that is asked is the one the terminal starts", posix, async (t) => {
+	const dir = home(t, OLD);
+	const launcher = join(dir, ".local", "agent-bin", "claude");
+	mkdirSync(join(dir, ".local", "agent-bin"), { recursive: true });
+	writeFileSync(launcher, "");
+	const env = { HOME: dir };
+	assert.equal(createHcCli(env).claudeProgram!(), process.platform === "linux" ? launcher : "claude");
+	// A saved machine's terminals start `claude` from their own PATH.
+	assert.equal(createHcCli(env, { machine: "laptop" }).claudeProgram!(), "claude");
+	useClaude(t, dir);
+	const f = fixture(t, { client: { claudeProgram: () => launcher } });
+	script(launcher, `cat '${join(home(t, CURRENT), "help.txt")}'`);
+	await f.runner.spawn(f.request("reviewer"));
+	assert.deepEqual(f.starts.map(mode), [["--permission-mode", "auto"]]);
+});
+
+test("the warning stays with its run wherever the run is read", posix, async (t) => {
+	useClaude(t, home(t, OLD));
+	const f = fixture(t);
+	const first = await f.runner.spawn(f.request("reviewer"));
+	const second = await f.reopen(first.agentId);
+	for (const ref of [first, second]) {
+		const snapshot = await f.runner.read(ref);
+		assert.equal(snapshot.warning, ref.warning);
+		assert.ok(formatStatus(await f.runner.resolve(ref.agentId), snapshot).includes(ref.warning!));
+	}
+	const notices = await f.runner.store.notices("w1:p1");
+	assert.ok(notices.length && notices.every((notice) => completionNotice(notice).includes("did not start in auto mode")));
+});
+
+test("a resume cancelled while the CLI is asked reserves no launch", posix, async (t) => {
+	const dir = home(t, CURRENT);
+	useClaude(t, dir);
+	const abort = new AbortController();
+	let armed = false;
+	const f = fixture(t, { client: { claudeProgram: () => { if (armed) abort.abort(); return "claude"; } } });
+	const first = await f.runner.spawn(f.request("reviewer"));
+	await assert.rejects(f.reopen(first.agentId, () => { armed = true; }, abort.signal), /Stopped/);
+	assert.equal(f.starts.length, 1);
+	armed = false;
+	await f.runner.resume(first.agentId, "Again");
+	assert.equal(f.starts.length, 2);
 });
 
 test("a machine's own CLI decides, not the starter's", posix, async (t) => {
 	for (const [label, starter, machine, expected] of [["old machine", CURRENT, OLD, []], ["current machine", OLD, CURRENT, ["--permission-mode", "auto"]]] as const) {
 		await t.test(label, async (t) => {
 			const remote = home(t, machine);
+			// A launcher that no remote terminal starts.
+			mkdirSync(join(remote, ".local", "agent-bin"), { recursive: true });
+			script(join(remote, ".local", "agent-bin", "claude"), "exit 9");
 			const bin = mkdtempSync(join(tmpdir(), "fake-ssh-"));
 			t.after(() => rmSync(bin, { recursive: true, force: true }));
 			// Runs the command line it is given, as that machine's account would.
-			script(join(bin, "ssh"), `for command; do :; done\nHOME='${remote}' exec sh -c "$command"`);
-			setEnv(t, { HOME: home(t, starter), PATH: [bin, process.env.PATH].join(delimiter) });
+			script(join(bin, "ssh"), `for command; do :; done\nHOME='${remote}' PATH='${join(remote, "bin")}':"$PATH" exec sh -c "$command"`);
+			const local = home(t, starter);
+			setEnv(t, { HOME: local, PATH: path(bin, join(local, "bin")) });
 			const root = mkdtempSync(join(tmpdir(), "machine-store-"));
 			t.after(() => rmSync(root, { recursive: true, force: true }));
 			const channel = sshChannel({ target: "laptop", node: process.execPath, entry: fileURLToPath(new URL("../src/worker-entry.mjs", import.meta.url)), root });
@@ -156,7 +207,7 @@ test("a machine's own CLI decides, not the starter's", posix, async (t) => {
 });
 
 test("a machine whose runner cannot check is named in the warning", posix, async (t) => {
-	setEnv(t, { HOME: home(t, CURRENT) });
+	useClaude(t, home(t, CURRENT));
 	const root = mkdtempSync(join(tmpdir(), "old-worker-"));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
 	const older: StoreChannelFactory = (events) => {

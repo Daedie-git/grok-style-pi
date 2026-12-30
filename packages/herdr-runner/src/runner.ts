@@ -97,8 +97,8 @@ export interface ToolText {
 	details: Record<string, unknown>;
 }
 
-function autoWarning(ref: RunRef, problem: string | undefined): RunRef {
-	return problem ? { ...ref, warning: `Agent ${ref.agentId} did not start in auto mode, so it may stop and ask in its own window: ${problem}.` } : ref;
+function autoWarning(agentId: string, problem: string | undefined): string | undefined {
+	return problem && `Agent ${agentId} did not start in auto mode, so it may stop and ask in its own window: ${problem}.`;
 }
 
 export function needsNewTab(agentsOnTab: number, limit = MAX_AGENTS_PER_TAB): boolean {
@@ -347,7 +347,7 @@ export class HerdrRunner {
 					parentTabId: caller.tabId, parentWorkspaceId: caller.workspaceId, parentMachine: this.machine ? MACHINE : undefined,
 				} : undefined;
 				// Adoption and the previous-run CAS must commit together, including against legacy callers.
-				return this.store.beginRun(record.id, previous, prompt, notify, this.now(), ownership, this.startTimeoutMs(record.runtime), caller?.inbox);
+				return this.store.beginRun(record.id, previous, prompt, notify, this.now(), ownership, this.startTimeoutMs(record.runtime), caller?.inbox, autoWarning(record.id, autoProblem));
 			}, combined);
 			const record = await this.resolve(ref.agentId);
 			try {
@@ -357,7 +357,8 @@ export class HerdrRunner {
 				if (combined.aborted) await this.cancel(ref);
 				throw error;
 			}
-			return autoWarning(ref, autoProblem);
+			const warning = autoWarning(ref.agentId, autoProblem);
+			return warning ? { ...ref, warning } : ref;
 		})());
 	}
 
@@ -636,7 +637,7 @@ export class HerdrRunner {
 
 	/** Why Claude cannot start in auto mode where its terminal runs. It then starts as that CLI is set up. */
 	private async claudeAutoModeProblem(): Promise<string | undefined> {
-		if (!this.machine) return claudeAutoModeProblem();
+		if (!this.machine) return claudeAutoModeProblem(this.deps.client.claudeProgram?.());
 		return this.store.claudeAutoModeProblem().catch((error: Error) => /Unknown Herdr control operation/.test(error.message)
 			? `${this.machine} runs a Herdr runner too old to check for it. Update it there (sidecar sync-machine)`
 			: `it could not be checked on ${this.machine}: ${error.message}`);
@@ -761,13 +762,14 @@ export class HerdrRunner {
 				if (!launch) await this.deps.client.startClaude!({ name: task.id, paneId: paneId!, args }, signal);
 			} else if (!launch) await this.deps.client.startPi({ name: task.id, paneId: paneId!, args }, signal);
 			check(signal);
-			await this.store.publish(ref, taskMessage(task), request.runInBackground, this.now(), this.startTimeoutMs(request.runtime));
+			const warning = autoWarning(ref.agentId, autoProblem);
+			await this.store.publish(ref, taskMessage(task), request.runInBackground, this.now(), this.startTimeoutMs(request.runtime), warning);
 			published = true;
 			if (claude && !signal.aborted) await this.serviceClaude(task.id, signal);
 			if (signal.aborted) { await this.cancel(ref); return ref; }
 			await this.labelPane(paneId!, task);
 			if (signal.aborted) await this.cancel(ref);
-			return autoWarning(ref, autoProblem);
+			return warning ? { ...ref, warning } : ref;
 		} catch (error) {
 			if (published) { await this.cancel(ref); throw error; }
 			if (!paneId && paneCreationRejected(error)) creationIssued = false;
@@ -831,6 +833,8 @@ export class HerdrRunner {
 		const autoProblem = claude ? await this.claudeAutoModeProblem() : undefined;
 		const args = claude ? claudeArgs(record, record.sessionId!, await this.claudeHook(), !autoProblem) : piArgs(record, record.sessionFile);
 		if (claude) args[0] = "--resume";
+		// Asking the CLI takes a while; a resume cancelled meanwhile must not reserve a launch.
+		check(signal);
 		try {
 			// The original launch retains this fleet's grid history across all of its runs.
 			if (launch) {
@@ -1443,8 +1447,7 @@ export async function spawnHerdrAgent(request: SpawnRequest, deps: RunnerDeps): 
 			`Agent ${request.resume ? "resumed" : "started"} in a Herdr pane.\nAgent ID: ${shown.agentId}\nRun ID: ${ref.runId}\nPane: ${paneText(record.paneId, runner.machine)}\nRuntime: ${record.runtime ?? "pi"}\nType: ${record.type}\nDescription: ${record.description}\n\nYou will be notified when this run completes.\nUse get_subagent_result for full results. Use steer_subagent to send messages.\nDo not duplicate this agent's work.${ref.warning ? `\n\n${ref.warning}` : ""}`,
 			{ ...shown, status: "background", paneId: record.paneId },
 		);
-		const result = await resultForRun(runner, record, ref, true, deps.signal);
-		return ref.warning ? { ...result, text: `${ref.warning}\n\n${result.text}` } : result;
+		return resultForRun(runner, record, ref, true, deps.signal);
 	});
 }
 
@@ -1471,7 +1474,7 @@ export function completionNotice(notice: CompletionNotice, machine?: string): st
 	const preview = (notice.run.result || notice.run.error || "No output.").slice(0, 500);
 	const agentId = qualifiedAgentId(notice.agentId, machine);
 	if (notice.run.phase === "needs-answer") return `${notice.run.result ?? ""}\n\nAgent ${agentId} needs answer. Reply with SendMessage to agent "${agentId}" to resume it with your answer (standalone: Agent with resume "${agentId}").\nRun ID: ${notice.runId}`;
-	return `Background agent ${notice.run.phase}: ${notice.agent.description}\nAgent ID: ${agentId}\nRun ID: ${notice.runId}\nPane: ${paneText(notice.agent.paneId, machine)}\n\n${preview}\n\nUse get_subagent_result with agent_id "${agentId}" and run_id "${notice.runId}" for full output.`;
+	return `${notice.run.warning ? `${notice.run.warning}\n` : ""}Background agent ${notice.run.phase}: ${notice.agent.description}\nAgent ID: ${agentId}\nRun ID: ${notice.runId}\nPane: ${paneText(notice.agent.paneId, machine)}\n\n${preview}\n\nUse get_subagent_result with agent_id "${agentId}" and run_id "${notice.runId}" for full output.`;
 }
 
 async function resultForRun(runner: HerdrRunner, record: AgentRecord, ref: RunRef, wait: boolean, signal?: AbortSignal): Promise<ToolText> {
@@ -1531,7 +1534,7 @@ function loadAgent(request: SpawnRequest) {
 export function formatStatus(record: AgentRecord, snapshot: RunSnapshot, machine?: string): string {
 	const pane = paneText(record.paneId, machine);
 	if (snapshot.phase === "needs-answer") return `${snapshot.result ?? ""}\n\nAgent ${qualifiedAgentId(record.id, machine)} needs answer. Reply with SendMessage to agent "${qualifiedAgentId(record.id, machine)}" to resume it with your answer (standalone: Agent with resume "${qualifiedAgentId(record.id, machine)}").\nRun: ${snapshot.runId}\nPane: ${pane}`;
-	const header = `Agent: ${qualifiedAgentId(record.id, machine)}\nRun: ${snapshot.runId}\nRuntime: ${record.runtime ?? "pi"}\nType: ${record.type} | Status: ${snapshot.phase}\nDescription: ${record.description}\nPane: ${pane}\n`;
+	const header = `${snapshot.warning ? `${snapshot.warning}\n` : ""}Agent: ${qualifiedAgentId(record.id, machine)}\nRun: ${snapshot.runId}\nRuntime: ${record.runtime ?? "pi"}\nType: ${record.type} | Status: ${snapshot.phase}\nDescription: ${record.description}\nPane: ${pane}\n`;
 	if (snapshot.cancelRequested && !isTerminal(snapshot.phase)) return `${header}\nCancellation requested; waiting for the child to stop.`;
 	if (snapshot.phase === "blocked") return `${header}\nAgent is blocked in Herdr pane ${pane}. Answer the prompt there.`;
 	if (!isTerminal(snapshot.phase)) return `${header}\nAgent is still ${snapshot.phase}. Use wait: true or check back later.`;

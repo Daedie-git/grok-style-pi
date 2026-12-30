@@ -51,6 +51,8 @@ export interface HerdrClient {
 	forSession?(session: string): HerdrClient;
 	split(options: { paneId: string; direction: "right" | "down"; cwd: string }): Promise<{ paneId: string }>;
 	startPi(options: { name: string; paneId: string; args: string[] }, signal?: AbortSignal): Promise<void>;
+	/** The program this host starts for `claude`, where it is not the one on PATH. */
+	claudeProgram?(): string;
 	startClaude?(options: { name: string; paneId: string; args: string[] }, signal?: AbortSignal): Promise<void>;
 	/** Targets a live agent name or the pane ID hosting it. */
 	promptAgent?(target: string, text: string, signal?: AbortSignal): Promise<void>;

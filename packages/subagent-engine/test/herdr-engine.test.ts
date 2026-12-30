@@ -31,6 +31,8 @@ class FakeHerdr implements HerdrBackendHandle {
 	autoCancel = true;
 	completeBeforeSpawnReturns = false;
 	warning?: string;
+	resumeWarning?: string;
+	blockedText = "Approve this action in the Herdr pane";
 	child = false;
 	rootHasNotice: () => boolean = () => false;
 	private sequence = 0;
@@ -49,7 +51,7 @@ class FakeHerdr implements HerdrBackendHandle {
 		if (options.wait && run.status === "running") {
 			await this.readGate;
 			run.status = this.foreground;
-			run.text = this.foreground === "blocked" ? "Approve this action in the Herdr pane" : "Pane report: inspected src/panes.ts";
+			run.text = this.foreground === "blocked" ? this.blockedText : "Pane report: inspected src/panes.ts";
 		}
 		return { warning: this.warning, selectedModel: this.selectedModel, thinking: "medium", status: run.status, phase: run.status, resultText: run.text, text: run.text, runId: run.runId };
 	}
@@ -60,7 +62,7 @@ class FakeHerdr implements HerdrBackendHandle {
 	async resume(agentId: string, prompt: string) {
 		const run = this.begin(agentId, this.agents.get(agentId)!.runtime);
 		this.resumes.push({ agentId, prompt, runId: run.runId });
-		return { runId: run.runId, text: "Herdr pane resumed" , warning: this.warning };
+		return { runId: run.runId, text: "Herdr pane resumed" , warning: this.resumeWarning };
 	}
 	async cancel(agentId: string) {
 		this.cancellations.push(agentId);
@@ -148,15 +150,18 @@ test("a warned pane that blocks says both, at launch and when resumed", { timeou
 	});
 	fake.warning = "Agent worker did not start in auto mode";
 	fake.foreground = "blocked";
+	// A real blocked pane has no result yet, and its resume warns before any run of it can be read.
+	fake.blockedText = "";
 	await harness.parent.prompt("Launch one pane", { source: "extension" });
-	assert.ok(requests.some((request) => request.includes("Approve this action") && request.includes(fake.warning!)));
+	assert.ok(requests.some((request) => request.includes("needs attention") && request.includes(fake.warning!)));
 	fake.foreground = "completed";
-	fake.warning = "Resumed worker did not start in auto mode";
+	fake.warning = undefined;
+	fake.resumeWarning = "Resumed worker did not start in auto mode";
 	fake.notice("pane-1", "completed", "First report");
 	await until(() => requests.some((request) => request.includes("First report")));
 	await until(() => !harness.parent.isStreaming);
 	await harness.parent.prompt("Follow up", { source: "extension" });
-	await until(() => requests.some((request) => request.includes(fake.warning!)));
+	await until(() => requests.some((request) => request.includes(fake.resumeWarning!)));
 	assert.equal(fake.resumes.length, 1);
 });
 

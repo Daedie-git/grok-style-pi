@@ -1392,6 +1392,8 @@ test("unknown presence retains close intent and never becomes a false pane-death
 	delete f.panes.get(record.paneId)!.session;
 	f.named.set(record.herdrName, { paneId: "w1:p999" });
 	await f.runner.maintain();
+	await assert.rejects(f.runner.resume(record.id, "follow up"), (error: Error) =>
+		error.message.includes(record.paneId) && /no verified occupant session/.test(error.message));
 	assert.ok((await f.runner.resolve(record.id)).paneClose);
 	assert.equal((await f.runner.read(f.ref)).phase, "queued");
 	assert.deepEqual(f.closed, []);

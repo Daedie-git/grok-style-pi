@@ -139,7 +139,15 @@ export function hcSession(terminal: HcTerminal): string | undefined {
 		const session = published.slice(colon + 1);
 		if (colon <= 0 || !Number.isSafeInteger(pid) || pid <= 0 || !session) return undefined;
 		// Pi retitles itself, so its argv cannot tell; its PID ties the label to the process that wrote it.
-		if (pid === terminal.foreground.pid || furyBotSession(terminal, pid, session)) return session;
+		if (pid === terminal.foreground.pid) {
+			if (terminal.foreground.name === "furybot") return undefined;
+			if (process.platform === "linux" && !terminal.address.includes("/")
+				&& (terminal.status?.app === "claude-code" || terminal.foreground.name === "claude")) {
+				return currentClaudeSession(pid, session) ? session : undefined;
+			}
+			return session;
+		}
+		if (furyBotSession(terminal, pid, session)) return session;
 		// Windows reports the dedicated pi.cmd launcher's PID, not its Node child. Its one-shot command and
 		// unchanged root PID prove only the original launch session, never a label left by another conversation.
 		const launched = launchSession(terminal);
@@ -155,22 +163,42 @@ function furyBotSession(terminal: HcTerminal, pid: number, published: string): b
 	if (process.platform !== "linux" || terminal.address.includes("/")) return false;
 	const app = terminal.status?.app;
 	if (terminal.foreground?.name !== "furybot" || (app !== "pi" && app !== "claude-code")) return false;
-	if (!terminal.argv?.some(arg => basename(arg) === "furybot")) return false;
+	const argv = terminal.argv;
+	if (!argv || !terminal.pid) return false;
+	try {
+		if (terminal.pid === terminal.foreground.pid) {
+			if (basename(argv[0] ?? "") !== "furybot") return false;
+		} else {
+			// hc retains the launch argv after the wrapper execs an interactive shell. A manual join
+			// there can hide a suspended conversation, even with a perfectly valid new label.
+			if (basename(argv[4] ?? "") !== "furybot" || !["-ic", "-lic", "-c"].includes(argv[1])
+				|| !(argv[2]?.includes('"$@"; exec "$0"') || argv[2]?.startsWith("command $argv[2..]; exec $argv[1]"))) return false;
+			if (fs.readFileSync(`/proc/${terminal.pid}/cmdline`, "utf8") !== `${argv.join("\0")}\0`) return false;
+		}
+	} catch { return false; }
+	// Require a direct child in this terminal's session and foreground group, not a background survivor.
+	const fields = liveProcess(pid, app === "pi" ? "pi" : "claude");
+	if (!fields) return false;
+	const [, parent, group, session, tty, foreground] = fields;
+	return Number(tty) > 0 && Number(session) === terminal.pid && Number(parent) === terminal.foreground.pid
+		&& group === parent && foreground === group && (app === "pi" || currentClaudeSession(pid, published, fields));
+}
+
+/** proc_pid_stat(5), fields 3–22. The process name itself may contain spaces and parentheses. */
+function liveProcess(pid: number, program: string): string[] | undefined {
 	let stat: string;
 	try { stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8"); }
-	catch { return false; } // Exited or inaccessible: the label alone proves nothing.
-	// proc_pid_stat(5), fields 1–8: require a live agent in this terminal's session, directly under the
-	// reported supervisor and still in its foreground group. A surviving background child is not enough.
-	const end = stat.lastIndexOf(")"); // The process name itself may contain spaces and parentheses.
-	if (stat.slice(0, end + 1) !== `${pid} (${app === "pi" ? "pi" : "claude"})`) return false;
+	catch { return undefined; }
+	const end = stat.lastIndexOf(")");
+	if (stat.slice(0, end + 1) !== `${pid} (${program})`) return undefined;
 	const fields = stat.slice(end + 2).split(" ", 20);
-	const [state, parent, group, session, tty, foreground] = fields;
-	if (!/^[RSDTt]$/.test(state) || !(Number(tty) > 0) || Number(session) !== terminal.pid
-		|| Number(parent) !== terminal.foreground.pid || group !== parent || foreground !== group) return false;
-	if (app === "pi") return true;
-	// /clear can leave the old sidecar label on the same Claude process. Corroborate it with Claude's
-	// interactive session record, bound to this incarnation of the PID by /proc field 22 (starttime).
-	const start = fields[19];
+	return /^[RSDTt]$/.test(fields[0]) ? fields : undefined;
+}
+
+/** /clear can leave the old sidecar label on the same Claude process. Bind the interactive session
+ * record to this incarnation of the PID by /proc field 22 (starttime). */
+function currentClaudeSession(pid: number, published: string, fields = liveProcess(pid, "claude")): boolean {
+	const start = fields?.[19];
 	if (!start || !/^\d+$/.test(start)) return false;
 	const config = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
 	try {

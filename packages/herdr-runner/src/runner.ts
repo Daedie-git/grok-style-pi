@@ -308,12 +308,12 @@ export class HerdrRunner {
 				// Resuming adopts the caller as owner, and an owner in another session could not be checked from the child's.
 				if (sessionOf(record) !== this.herdrSession) throw new Error(`Agent ${record.id} belongs to ${isHcSessionTag(sessionOf(record)) ? "another Herdr app session" : `Herdr session ${sessionOf(record)}`}. Resume it from there.`);
 				if (record.paneClose) {
-					await this.recoverPaneClose(record, undefined, combined);
+					const recovery = await this.recoverPaneClose(record, undefined, combined);
 					record = await this.resolve(agentId);
 					check(combined);
 					if (record.paneClose) {
 						if (!(await this.store.lifecycleAllowed())) throw new Error(`Agent ${record.id} has a pending pane close while lifecycle is quarantined. After old workers drain, use lifecycle-upgrade.mjs before resuming.`);
-						throw new Error(`Agent ${record.id} has a pending pane close whose outcome Herdr cannot confirm. The pane will not be reopened without proof of its session's departure.`);
+						throw new Error(`Agent ${record.id} has a pending pane close whose outcome Herdr cannot confirm. The pane will not be reopened without proof of its session's departure.${recovery.reason ? ` ${recovery.reason}` : ""}`);
 					}
 				}
 				const parent = caller ? await this.managedCaller(caller) : undefined;
@@ -939,7 +939,7 @@ export class HerdrRunner {
 					const panes = await this.deps.client.listPanes({ signal: this.stopping.signal });
 					inventory = { items: complete([...agents, ...panes]), panes };
 				}
-				if (agent.paneClose && !(await this.recoverPaneClose(agent, token))) continue;
+				if (agent.paneClose && !(await this.recoverPaneClose(agent, token)).live) continue;
 				const closeWhenDone = agent.closeWhenDone ?? (agent.idleCloseSeconds !== 0 && (this.deps.closeWhenDone ?? true));
 				if (agent.paneState || !agent.cwd) continue;
 				// A pane is closed only on proof it hosts this session, so a record absent from the inventory costs no calls.
@@ -1075,11 +1075,11 @@ export class HerdrRunner {
 		check(signal);
 		const inventory = [...(pane ? [pane] : []), ...agents, ...panes];
 		const live = inventory.find((item) => item.paneId && item.session !== undefined && sameSession(item.session, record));
-		if (live) return { state: "alive", reason: `Terminal ${live.paneId} still reports the original session.` };
+		if (live) return { state: "alive", reason: `Terminal ${paneText(live.paneId, this.machine)} still reports the original session.` };
 		const uncertain = inventory.find(uncertainSession);
 		if (!uncertain) return { state: "dead" };
 		return { state: "unknown", reason: uncertain.paneId
-			? `Terminal ${uncertain.paneId}: ${uncertain.sessionIssue ?? "no verified occupant session"}.`
+			? `Terminal ${paneText(uncertain.paneId, this.machine)}: ${uncertain.sessionIssue ?? "no verified occupant session"}.`
 			: "Herdr returned a session without a terminal ID." };
 	}
 
@@ -1114,9 +1114,10 @@ export class HerdrRunner {
 		// The maintenance rules: no close issued, the intent is withdrawn (abortPaneClose; a quarantined database keeps it for
 		// explicit upgrade recovery, like every quarantined intent). A close issued: park on proven departure, roll back on a
 		// surviving session, keep the intent while the outcome is unknown. A failing cleanup is kept as a cause too.
+		let reason: string | undefined;
 		try {
 			if (!closed) await this.store.abortPaneClose(ref, record.paneId);
-			else await this.recoverPaneClose(await this.resolve(record.id), undefined, signal);
+			else reason = (await this.recoverPaneClose(await this.resolve(record.id), undefined, signal)).reason;
 		} catch (error) {
 			failure = failure === undefined ? error : new AggregateError([failure, error], "The stale pane close and its recovery both failed");
 		}
@@ -1126,7 +1127,7 @@ export class HerdrRunner {
 		if (current.paneClose) {
 			const cause = failure === undefined ? undefined : { cause: failure };
 			if (!(await this.store.lifecycleAllowed())) throw new Error(`Agent ${record.id} has a pending pane close while lifecycle is quarantined. After old workers drain, use lifecycle-upgrade.mjs before resuming.`, cause);
-			throw new Error(`Agent ${record.id}'s stale Claude pane is closing, but Herdr cannot yet confirm its session's departure. Retry the resume shortly.`, cause);
+			throw new Error(`Agent ${record.id}'s stale Claude pane is closing, but Herdr cannot yet confirm its session's departure.${reason ? ` ${reason}` : ""} Retry the resume shortly.`, cause);
 		}
 		if (failure !== undefined) throw failure;
 		if (verdict?.identity === "pane-disagrees") throw new Error(`Herdr reports agent ${record.id}'s pane ${named.paneId} running another session. Retry the resume once Herdr settles.`);
@@ -1136,27 +1137,27 @@ export class HerdrRunner {
 		return true;
 	}
 
-	/** Returns true only when an interrupted close was rolled back with positive live-session evidence. */
-	private async recoverPaneClose(agent: AgentRecord, token?: string, signal = this.stopping.signal): Promise<boolean> {
+	/** Only a proven live session lets maintenance continue after an interrupted close. */
+	private async recoverPaneClose(agent: AgentRecord, token?: string, signal = this.stopping.signal): Promise<{ live: boolean; reason?: string }> {
 		const intent = agent.paneClose;
-		if (!intent) return true;
-		if (!(await this.store.lifecycleAllowed())) return false;
-		if (intent.runId !== agent.currentRunId) return false;
+		if (!intent) return { live: true };
+		if (!(await this.store.lifecycleAllowed())) return { live: false };
+		if (intent.runId !== agent.currentRunId) return { live: false };
 		const named = await this.deps.client.getAgent(agent.herdrName, signal);
 		check(signal);
 		const namedLive = named?.paneId && named.session !== undefined && agentPresence(agent, named) === "alive";
-		const presence = namedLive ? "alive" : (await this.sessionPresence(agent, signal)).state;
-		if (presence === "unknown") return false;
-		if (token && !(await this.store.maintenanceValid(token, this.now()))) return false;
-		if (!(await this.store.lifecycleAllowed())) return false;
+		const presence = namedLive ? { state: "alive" as const } : await this.sessionPresence(agent, signal);
+		if (presence.state === "unknown") return { live: false, reason: presence.reason };
+		if (token && !(await this.store.maintenanceValid(token, this.now()))) return { live: false };
+		if (!(await this.store.lifecycleAllowed())) return { live: false };
 		const ref = { agentId: agent.id, runId: intent.runId };
-		if (presence === "alive") {
+		if (presence.state === "alive") {
 			await this.store.abortPaneClose(ref, intent.paneId);
-			return true;
+			return { live: true };
 		}
 		if (intent.ownerGone) await this.store.closeOwnedAgent(ref, intent.paneId, this.now());
 		else await this.store.parkAgent(ref, intent.paneId, this.now());
-		return false;
+		return { live: false };
 	}
 
 	/** Claims each prompt durably before terminal submission; an uncertain dispatch is never replayed. */

@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
 import fs, { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
@@ -507,7 +507,7 @@ test("a manual FuryBot join cannot hide a suspended Pi from maintenance or cold 
 			terminal.status = { app: "pi", state: "working" };
 			terminal.labels[HC_SESSION_LABEL] = `${child}:other.jsonl`;
 		}
-		assert.equal(hcSession({ ...manual, argv: ["furybot"] }), "other.jsonl");
+		assert.equal(hcSession({ ...manual, argv: ["bash", "-ic", '"$@"; exec "$0" -i', "bash", "furybot", "join"] }), undefined);
 		assert.equal(hcSession(manual), undefined);
 		await owner.runner.maintain();
 		assert.equal((await owner.runner.read(owner.ref)).phase, "running");
@@ -534,6 +534,7 @@ test("a parked session reopens only when FuryBot's Pi provably runs another conv
 	const live = "140433 (pi) S 140298 140298 140245 34847 140298 4194304";
 	let stat = live;
 	t.mock.method(fs, "readFileSync", (path: string, encoding: BufferEncoding) => {
+		if (path === "/proc/140245/cmdline") return `${supervisor.argv.join("\0")}\0`;
 		if (path !== "/proc/140433/stat") return readFileSync(path, encoding);
 		return stat;
 	});
@@ -593,13 +594,24 @@ test("a FuryBot Claude caller needs a current, process-bound conversation before
 	caller.labels[HC_SESSION_LABEL] = label;
 	const live = "1896409 (claude) S 1896378 1896378 1896297 34878 1896378 4194304 0 0 0 0 0 0 0 0 20 0 12 0 567918 4096";
 	let stat = live;
+	const wrapper = `${caller.argv.join("\0")}\0`;
+	let cmdline = wrapper;
+	const config = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
 	let registry = JSON.stringify(current);
 	t.mock.method(fs, "readFileSync", (path: string, encoding: BufferEncoding) => {
+		if (path === "/proc/1896297/cmdline") return cmdline;
 		if (path === "/proc/1896409/stat") return stat;
-		if (path.endsWith("/sessions/1896409.json")) return registry;
+		if (path === join(config, "sessions", "1896409.json")) return registry;
 		return readFileSync(path, encoding);
 	});
 	assert.equal(hcSession(caller), `${current.sessionId}.jsonl`);
+	const direct = { ...caller, foreground: { name: "claude", pid: current.pid } };
+	assert.equal(hcSession(direct), `${current.sessionId}.jsonl`);
+	cmdline = "bash\0-i\0"; // A later manual join in the same terminal cannot account for suspended jobs.
+	await assert.rejects(f.runner.resume(record.id, "continue"), /does not prove departure/);
+	cmdline = wrapper;
+	stat = live.replace("1896297", "1896378");
+	assert.equal(hcSession({ ...caller, pid: 1896378, argv: ["/bin/furybot", "open", "work"] }), `${current.sessionId}.jsonl`);
 	assert.equal(hcSession({ ...caller, address: "hermes/t1" }), undefined);
 	for (stat of [live.replace(" S ", " Z "), live.replace("1896378", "2"), live.replace("(claude)", "(pi)"), live.replace("1896297", "2"), live.replace("34878 1896378", "34878 2")]) {
 		assert.equal(hcSession(caller), undefined);
@@ -608,6 +620,7 @@ test("a FuryBot Claude caller needs a current, process-bound conversation before
 	for (const stale of [{ pid: 42 }, { procStart: "567917" }, { kind: "background" }, { sessionId: "after-clear" }]) {
 		registry = JSON.stringify({ ...current, ...stale });
 		assert.equal(hcSession(caller), undefined);
+		assert.equal(hcSession(direct), undefined);
 	}
 	registry = "{";
 	await assert.rejects(f.runner.resume(record.id, "continue"), new RegExp(`Terminal ${caller.address}: .*FuryBot.*claude-code`));

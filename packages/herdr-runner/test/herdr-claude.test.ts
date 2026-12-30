@@ -565,6 +565,15 @@ test("an expired prompt that was never claimed keeps its healthy pane", async (t
 	assert.equal(f.prompts.length, 2);
 });
 
+test("an uncertain terminal explains why a stale Claude pane cannot be replaced", async (t) => {
+	const f = sessionFixture(t);
+	const first = await unconfirmedFollowUp(f);
+	f.client.listPanes = async () => [{ paneId: "t17", sessionIssue: "unverified label" }];
+	await assert.rejects(f.runner.resume(first.agentId, "Follow up again"), /t17.*unverified label/);
+	assert.equal(f.closes(), 1);
+	assert.equal(f.starts.length, 1);
+});
+
 test("a Claude pane whose last prompt was never confirmed is replaced, not reused", async (t) => {
 	const f = sessionFixture(t);
 	const first = await unconfirmedFollowUp(f);

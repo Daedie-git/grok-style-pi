@@ -10,7 +10,7 @@ import { claudeArgs, claudeTools, handleClaudeHook, localClaudeHook } from "../s
 import { childContextLimit } from "../src/child-policy.ts";
 import type { HerdrClient } from "../src/client.ts";
 import { HerdrRunner, paneVerdict, type SpawnRequest } from "../src/runner.ts";
-import { createHcCli, HC_AGENT_LABEL, HcError } from "../src/hc.ts";
+import { createHcCli, HC_AGENT_LABEL, HC_SESSION_LABEL, HcError, hcRef } from "../src/hc.ts";
 
 function fixture(t: TestContext, extra: Partial<HerdrClient> = {}, now = Date.now, sleep?: (ms: number) => Promise<void>) {
 	const root = mkdtempSync(join(tmpdir(), "herdr-claude space-'$`&-é-"));
@@ -184,6 +184,25 @@ test("cancellation leaves a pane the pane lookup says runs another session", asy
 	assert.equal(f.closes(), 0);
 	assert.notEqual((await f.runner.read(ref)).phase, "stopped", "cancellation stays pending rather than closing another conversation");
 });
+
+for (const lookup of ["getAgent", "getPane"] as const) {
+	test(`a rejected Claude label at ${lookup} cannot authorize cancellation by pane ID`, { skip: process.platform !== "linux" }, async (t) => {
+		const f = sessionFixture(t);
+		const ref = await f.runner.spawn(f.request);
+		await f.hook("UserPromptSubmit", { prompt: f.prompts[0] });
+		await f.hook("PermissionRequest");
+		const { paneId, herdrName } = await f.runner.resolve(ref.agentId);
+		const rejected = hcRef({
+			address: paneId, state: "live", pid: process.pid, foreground: { pid: process.pid, name: "claude" },
+			status: { app: "claude-code" }, labels: { [HC_AGENT_LABEL]: herdrName, [HC_SESSION_LABEL]: `${process.pid}:other.jsonl` },
+		}, paneId);
+		assert.ok(rejected.sessionIssue);
+		f.client[lookup] = async () => rejected;
+		await f.runner.cancel(ref).catch(() => undefined);
+		assert.equal(f.closes(), 0);
+		assert.notEqual((await f.runner.read(ref)).phase, "stopped");
+	});
+}
 
 test("a kept quarantined intent is reported before any pane diagnostics", async (t) => {
 	let status = "idle";
@@ -917,6 +936,12 @@ test("readiness follows a moved agent, survives a failed lookup, and never outli
 		const time = clock();
 		const f = fixture(t, { getPane: async (paneId) => ({ paneId, session: "someone-elses-session", status: "idle" }) }, time.now, time.sleep);
 		await f.runner.spawn(f.request).catch(() => undefined);
+		assert.equal(f.prompts.length, 0);
+	});
+	await t.test("a rejected label on the expected pane cannot authorize prompt delivery", async (t) => {
+		const time = clock();
+		const f = fixture(t, { getPane: async (paneId) => ({ paneId, sessionIssue: "stale label", status: "idle" }) }, time.now, time.sleep);
+		await f.runner.spawn(f.request);
 		assert.equal(f.prompts.length, 0);
 	});
 	await t.test("a final lookup that outlasts the start window types nothing", async (t) => {

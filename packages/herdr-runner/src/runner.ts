@@ -163,6 +163,7 @@ export type Presence = "alive" | "dead" | "unknown";
  */
 export function agentPresence(record: Pick<AgentRecord, "herdrName" | "paneId" | "sessionFile" | "sessionId">, named: HerdrAgentRef | undefined): Presence {
 	if (!named) return "dead";
+	if (named.sessionIssue) return "unknown";
 	if (named.session !== undefined) return sameSession(named.session, record) ? "alive" : "dead";
 	return named.paneId === record.paneId ? "alive" : "unknown";
 }
@@ -1176,10 +1177,12 @@ export class HerdrRunner {
 				// Cancellation needs no idleness, but the pane itself must not positively name another session.
 				if (presence === "alive" && client.getPane) {
 					const pane = await client.getPane(named!.paneId!, signal);
+					if (pane?.sessionIssue) throw new Error(`Cannot cancel ${agentId}: terminal ${paneText(named!.paneId!, this.machine)}: ${pane.sessionIssue}.`);
 					if (pane?.session !== undefined && !exactSession(pane.session, binding.agent)) {
 						throw new Error(`Cannot cancel ${agentId}: Herdr reports pane ${named!.paneId} running another session. Retry once Herdr settles.`);
 					}
 				}
+				if (named?.sessionIssue) throw new Error(`Cannot cancel ${agentId}: terminal ${paneText(named.paneId!, this.machine)}: ${named.sessionIssue}.`);
 				if (presence === "unknown") throw new Error(`Cannot cancel ${agentId}: Herdr agent ${binding.agent.herdrName} is in pane ${named!.paneId}, not ${binding.agent.paneId}, and reports no session to confirm it.`);
 				if (presence === "alive") await client.closePane(named!.paneId!);
 				await this.store.recordPaneClosed(binding.run, this.now());
@@ -1260,6 +1263,7 @@ export class HerdrRunner {
 			try {
 				pane = await client.getPane?.(paneId, signal) ?? await client.getAgent(record.herdrName, signal);
 			} catch (error) { if (signal?.aborted) throw error; }
+			if (pane?.sessionIssue) return undefined;
 			if (pane?.session !== undefined && !exactSession(pane.session, record)) {
 				await this.store.notePaneConflict(run, pane.paneId ?? paneId);
 				return undefined;
@@ -1290,6 +1294,7 @@ export class HerdrRunner {
 		const named = await this.hostOf(record).getAgent(record.herdrName, signal);
 		const presence = agentPresence(record, named);
 		if (presence === "dead") throw new Error(`Agent ${record.id} is no longer running in Herdr pane ${record.paneId}.`);
+		if (named?.sessionIssue) throw new Error(`Terminal ${paneText(named.paneId!, this.machine)}: ${named.sessionIssue}.`);
 		if (presence === "unknown") throw new Error(`Herdr agent ${record.herdrName} is now in pane ${named!.paneId}, not ${record.paneId}, and Herdr reports no session to confirm it is the same agent.`);
 		return named!.paneId!;
 	}

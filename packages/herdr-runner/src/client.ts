@@ -12,7 +12,7 @@ export interface HerdrAgentRef {
 	status?: string;
 	/** Herdr's session identity for the agent, such as Pi's session file. */
 	session?: string;
-	/** Why this terminal could not establish its occupant's session. */
+	/** A rejected session claim is not an absent one: never infer ownership from this pane's ID. */
 	sessionIssue?: string;
 	/** Positive native shell evidence; absent means the occupant's classification is not established. */
 	plainShell?: true;

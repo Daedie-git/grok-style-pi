@@ -275,9 +275,9 @@ export function hcRef(terminal: HcTerminal, paneId: string, focus?: string | nul
 		...(focus !== undefined ? { focused: focus === terminal.address } : {}),
 		...(live ? { status: terminal.status?.state ?? "unknown" } : {}),
 		...(session ? { session } : {}),
-		...(live && !session && !plainShell ? { sessionIssue: program === "furybot"
+		...(live && !session && !plainShell && terminal.labels?.[HC_SESSION_LABEL] ? { sessionIssue: program === "furybot"
 			? `cannot verify FuryBot's ${terminal.status?.app ?? "agent"} process and current session against the label`
-			: "no verified session for the foreground process" } : {}),
+			: "the published label cannot be verified against the current process and session" } : {}),
 		...(plainShell ? { plainShell: true as const } : {}),
 	};
 }

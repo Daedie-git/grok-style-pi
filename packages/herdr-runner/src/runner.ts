@@ -8,7 +8,7 @@ import { isHcSessionTag } from "./hc.ts";
 import { HerdrStore, numberedAgentName, type StoreChannelFactory, type AgentRecord, type LaunchRecord, type CompletionNotice, type HerdrTask, type MaintenanceObservation } from "./store.ts";
 import { isTerminal, type RunRef, type RunSnapshot } from "./state.ts";
 import { taskMessage } from "./child.ts";
-import { claudeArgs, claudeEnforceable, claudePrompt, claudeTools, localClaudeHook, type ClaudeHookCommand } from "./claude.ts";
+import { claudeArgs, claudeAutoModeProblem, claudeEnforceable, claudePrompt, claudeTools, localClaudeHook, type ClaudeHookCommand } from "./claude.ts";
 
 export const HERDR_MAX_DEPTH = 3;
 export const BUILTIN_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
@@ -95,6 +95,10 @@ export interface RunnerDeps {
 export interface ToolText {
 	text: string;
 	details: Record<string, unknown>;
+}
+
+function autoWarning(ref: RunRef, problem: string | undefined): RunRef {
+	return problem ? { ...ref, warning: `Agent ${ref.agentId} did not start in auto mode, so it may stop and ask in its own window: ${problem}.` } : ref;
 }
 
 export function needsNewTab(agentsOnTab: number, limit = MAX_AGENTS_PER_TAB): boolean {
@@ -297,6 +301,7 @@ export class HerdrRunner {
 			check(combined);
 			await this.store.assertProtocolReady();
 			check(combined);
+			let autoProblem: string | undefined;
 			const ref = await this.withPlacement(async () => {
 				let record = await this.resolve(agentId);
 				check(combined);
@@ -334,7 +339,7 @@ export class HerdrRunner {
 				if (presence === "dead") {
 					await this.assertColdResumeAllowed(record.id);
 					await this.assertDeparted(record, combined);
-					await this.coldResume(record, combined, caller);
+					autoProblem = await this.coldResume(record, combined, caller);
 				}
 				check(combined);
 				const ownership = caller ? {
@@ -352,7 +357,7 @@ export class HerdrRunner {
 				if (combined.aborted) await this.cancel(ref);
 				throw error;
 			}
-			return ref;
+			return autoWarning(ref, autoProblem);
 		})());
 	}
 
@@ -629,6 +634,14 @@ export class HerdrRunner {
 		return hook;
 	}
 
+	/** Why Claude cannot start in auto mode where its terminal runs. It then starts as that CLI is set up. */
+	private async claudeAutoModeProblem(): Promise<string | undefined> {
+		if (!this.machine) return claudeAutoModeProblem();
+		return this.store.claudeAutoModeProblem().catch((error: Error) => /Unknown Herdr control operation/.test(error.message)
+			? `${this.machine} runs a Herdr runner too old to check for it. Update it there (sidecar sync-machine)`
+			: `it could not be checked on ${this.machine}: ${error.message}`);
+	}
+
 	/** Checked before a pane opens or a run is published: a refused request must leave nothing that could run later. */
 	private async assertClaudePrompts(): Promise<void> {
 		if (this.machine && !(await this.store.claimPromptSupported())) throw new Error(`${this.machine} runs a Herdr runner too old to send Claude Code prompts safely. Update it there (sidecar sync-machine), then retry.`);
@@ -708,7 +721,8 @@ export class HerdrRunner {
 		let published = false;
 		let creationIssued = false;
 		const launch = this.deps.client.launch;
-		const args = claude ? claudeArgs(task, sessionId, await this.claudeHook()) : piArgs(task, sessionFile!);
+		const autoProblem = claude ? await this.claudeAutoModeProblem() : undefined;
+		const args = claude ? claudeArgs(task, sessionId, await this.claudeHook(), !autoProblem) : piArgs(task, sessionFile!);
 		try {
 			check(signal);
 			await this.withPlacement(async () => {
@@ -753,7 +767,7 @@ export class HerdrRunner {
 			if (signal.aborted) { await this.cancel(ref); return ref; }
 			await this.labelPane(paneId!, task);
 			if (signal.aborted) await this.cancel(ref);
-			return ref;
+			return autoWarning(ref, autoProblem);
 		} catch (error) {
 			if (published) { await this.cancel(ref); throw error; }
 			if (!paneId && paneCreationRejected(error)) creationIssued = false;
@@ -783,7 +797,8 @@ export class HerdrRunner {
 	}
 
 	/** Placement lock covers the terminal-run CAS, pane effects, and publication of the follow-up run. */
-	private async coldResume(record: AgentRecord, signal: AbortSignal, caller?: ResumeCaller): Promise<void> {
+	/** Resolves with why the reopened Claude is not in auto mode, if it is not. */
+	private async coldResume(record: AgentRecord, signal: AbortSignal, caller?: ResumeCaller): Promise<string | undefined> {
 		await this.assertColdResumeAllowed(record.id);
 		if (!(await this.store.coldResumeReady(record.id))) throw new Error(`Agent ${record.id} is no longer running and cannot resume cold: its saved session or working directory is unavailable, or this conversation was stopped.`);
 		if (record.runtime === "claude-code" && !this.deps.client.startClaude) throw new Error("The Herdr client does not support Claude Code launches.");
@@ -813,7 +828,8 @@ export class HerdrRunner {
 		let creationIssued = false;
 		let startupIssued = false;
 		const claude = record.runtime === "claude-code";
-		const args = claude ? claudeArgs(record, record.sessionId!, await this.claudeHook()) : piArgs(record, record.sessionFile);
+		const autoProblem = claude ? await this.claudeAutoModeProblem() : undefined;
+		const args = claude ? claudeArgs(record, record.sessionId!, await this.claudeHook(), !autoProblem) : piArgs(record, record.sessionFile);
 		if (claude) args[0] = "--resume";
 		try {
 			// The original launch retains this fleet's grid history across all of its runs.
@@ -835,7 +851,7 @@ export class HerdrRunner {
 				if (launch) await this.store.recordLaunch(launch, launch.owner, "pane-created", { paneId }, this.now());
 				if (claude) await this.store.attach(paneId, record.sessionFile, record.sessionId!);
 				if (launch) await this.store.recordLaunch(launch, launch.owner, "published", {}, this.now());
-				return;
+				return autoProblem;
 			}
 			const created = target.newTab
 				? await this.deps.client.createTab({ cwd: request.cwd, label: record.description, workspaceId: request.workspaceId })
@@ -860,6 +876,7 @@ export class HerdrRunner {
 			check(signal);
 			if (launch) await this.store.recordLaunch(launch, launch.owner, "published", {}, this.now());
 			await this.labelPane(paneId, record);
+			return autoProblem;
 		} catch (error) {
 			if (paneId) {
 				// A live cold-start process may accept legacy work after any run-ID check. Only a proven empty
@@ -1423,10 +1440,11 @@ export async function spawnHerdrAgent(request: SpawnRequest, deps: RunnerDeps): 
 		const shown = { ...ref, agentId: qualifiedAgentId(ref.agentId, runner.machine) };
 		if (deps.signal?.aborted) return text(formatStatus(record, snapshot, runner.machine), { ...shown, paneId: record.paneId, status: snapshot.phase });
 		if (request.runInBackground) return text(
-			`Agent ${request.resume ? "resumed" : "started"} in a Herdr pane.\nAgent ID: ${shown.agentId}\nRun ID: ${ref.runId}\nPane: ${paneText(record.paneId, runner.machine)}\nRuntime: ${record.runtime ?? "pi"}\nType: ${record.type}\nDescription: ${record.description}\n\nYou will be notified when this run completes.\nUse get_subagent_result for full results. Use steer_subagent to send messages.\nDo not duplicate this agent's work.`,
+			`Agent ${request.resume ? "resumed" : "started"} in a Herdr pane.\nAgent ID: ${shown.agentId}\nRun ID: ${ref.runId}\nPane: ${paneText(record.paneId, runner.machine)}\nRuntime: ${record.runtime ?? "pi"}\nType: ${record.type}\nDescription: ${record.description}\n\nYou will be notified when this run completes.\nUse get_subagent_result for full results. Use steer_subagent to send messages.\nDo not duplicate this agent's work.${ref.warning ? `\n\n${ref.warning}` : ""}`,
 			{ ...shown, status: "background", paneId: record.paneId },
 		);
-		return resultForRun(runner, record, ref, true, deps.signal);
+		const result = await resultForRun(runner, record, ref, true, deps.signal);
+		return ref.warning ? { ...result, text: `${ref.warning}\n\n${result.text}` } : result;
 	});
 }
 

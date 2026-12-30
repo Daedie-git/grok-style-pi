@@ -7,6 +7,8 @@ export type ActivePaneScope = [machine: string, rows: ActivePane[]];
 export interface RunRef {
 	agentId: string;
 	runId: string;
+	/** What the starter should tell the user about this start. Only the call that started a terminal returns it. */
+	warning?: string;
 }
 
 export type RunPhase = "queued" | "starting" | "running" | "blocked" | "completed" | "failed" | "stopped" | "needs-answer";

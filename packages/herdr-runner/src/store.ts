@@ -395,6 +395,7 @@ export class HerdrStore {
 	messages(owner: string) { return this.call("messages", owner); }
 	acknowledgeMessage(id: string) { return this.call("acknowledgeMessage", id); }
 	claudeHookCommand() { return this.call("claudeHookCommand"); }
+	claudeAutoModeProblem() { return this.call("claudeAutoModeProblem"); }
 	setKeep(agentId: string, keep: boolean) { return this.call("setKeep", agentId, keep); }
 	transferOwnership(parentPaneId: string, fromSessionFile: string, toSessionFile: string) { return this.call("transferOwnership", parentPaneId, fromSessionFile, toSessionFile); }
 	acknowledgeNotice(runId: string) { return this.call("acknowledgeNotice", runId); }

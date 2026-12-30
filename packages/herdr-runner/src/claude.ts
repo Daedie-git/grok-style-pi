@@ -1,5 +1,9 @@
-import { fileURLToPath } from "node:url";
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { childContextLimit } from "./child-policy.ts";
 import type { HerdrStore, HerdrTask, Command } from "./store.ts";
 
@@ -66,8 +70,43 @@ export function localClaudeHook(root: string): ClaudeHookCommand {
 	return { node: process.execPath, entry: fileURLToPath(new URL("./claude-hook-entry.mjs", import.meta.url)), root, exitPlugin };
 }
 
-/** Native interactive Claude; no permission bypass, print-mode subprocess, or transcript scraping. */
-export function claudeArgs(task: HerdrTask, sessionId: string, hook: ClaudeHookCommand): string[] {
+/** Runs `--help` on the program a terminal of this machine starts for `claude`; undefined when none is found. */
+async function claudeHelp(env: NodeJS.ProcessEnv): Promise<string | undefined> {
+	const home = env.HOME || homedir();
+	const launcher = join(home, ".local", "agent-bin", "claude");
+	// The launcher as in createHcCli; a worker reached over SSH may lack the PATH entry of the official installer.
+	const programs = process.platform !== "win32" && existsSync(launcher)
+		? [launcher] : ["claude", join(home, ".local", "bin", process.platform === "win32" ? "claude.exe" : "claude")];
+	for (const program of programs) {
+		try {
+			return await new Promise<string>((resolve, reject) => {
+				const child = execFile(program, ["--help"], { env, timeout: 15_000, killSignal: "SIGKILL", windowsHide: true },
+					(error, stdout) => error ? reject(error) : resolve(stdout));
+				child.stdin?.end();
+			});
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		}
+	}
+	return undefined;
+}
+
+/**
+ * Why the Claude CLI of this machine cannot be started in auto mode, or undefined when it can. An unknown option or mode
+ * ends Claude at startup, so it is passed only to a CLI that lists it.
+ */
+export async function claudeAutoModeProblem(env: NodeJS.ProcessEnv = process.env): Promise<string | undefined> {
+	let help: string | undefined;
+	try { help = await claudeHelp(env); }
+	catch (error) { return `\`claude --help\` failed: ${error instanceof Error ? error.message.trim() : String(error)}`; }
+	if (help === undefined) return "no claude program was found to check for --permission-mode";
+	// The option's own entry, up to the next option: other entries may name it or the word "auto".
+	const entry = help.split(/\n(?=\s*-)/).find((part) => /^\s*--permission-mode\s/.test(part));
+	return entry?.includes('"auto"') ? undefined : "this Claude Code does not offer --permission-mode auto";
+}
+
+/** Native interactive Claude; auto permission mode, never a bypass, print-mode subprocess, or transcript scraping. */
+export function claudeArgs(task: HerdrTask, sessionId: string, hook: ClaudeHookCommand, autoMode: boolean): string[] {
 	// Exec-form hooks bypass Bash/PowerShell and preserve native paths, spaces, and shell metacharacters.
 	const hookArgs = [hook.entry, hook.root, task.id];
 	const hooks = Object.fromEntries([
@@ -76,7 +115,7 @@ export function claudeArgs(task: HerdrTask, sessionId: string, hook: ClaudeHookC
 	// Here the top-level key also overrides the per-model windows in the user's own settings file.
 	const limit = childContextLimit(task.type);
 	const settings = { hooks, ...(limit && { autoCompactWindow: limit + COMPACT_BUFFER }) };
-	const args = ["--session-id", sessionId, "--settings", JSON.stringify(settings), "--name", task.id];
+	const args = ["--session-id", sessionId, ...(autoMode ? ["--permission-mode", "auto"] : []), "--settings", JSON.stringify(settings), "--name", task.id];
 	// Older remote runners have no plugin. Never send them a path on the starter's machine.
 	if (hook.exitPlugin) args.push("--plugin-dir", hook.exitPlugin);
 	if (task.model) args.push("--model", task.model);

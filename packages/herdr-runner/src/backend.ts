@@ -29,7 +29,7 @@ export interface HerdrBackendHandle {
 interface BackendHost {
 	machineGuidance?: string;
 	route(agentId: string): Promise<{ id: string; runner: HerdrRunner }>;
-	spawn(request: HerdrBackendRequest, ctx: ExtensionContext, signal?: AbortSignal): Promise<{ runner: HerdrRunner; agentId: string; runId: string }>;
+	spawn(request: HerdrBackendRequest, ctx: ExtensionContext, signal?: AbortSignal): Promise<{ runner: HerdrRunner; agentId: string; runId: string; warning?: string }>;
 	caller?(ctx: ExtensionContext, runner: HerdrRunner, cwd: string): Promise<ResumeCaller>;
 	content(notice: CompletionNotice, machine?: string): string;
 	assertActive(): void;
@@ -68,7 +68,8 @@ export function createBackendController(host: BackendHost) {
 			await resolve(agentId);
 			const record = await launched.runner.resolve(launched.agentId);
 			const snapshot = await launched.runner.read({ agentId: launched.agentId, runId: launched.runId });
-			return { agentId, runId: launched.runId, text: formatStatus(record, snapshot, launched.runner.machine) };
+			const status = formatStatus(record, snapshot, launched.runner.machine);
+			return { agentId, runId: launched.runId, text: launched.warning ? `${launched.warning}\n\n${status}` : status };
 		},
 		async read(agentId, options) {
 			const { id, runner, record } = await resolve(agentId);
@@ -86,7 +87,8 @@ export function createBackendController(host: BackendHost) {
 			const { id, runner, record } = await resolve(agentId);
 			const caller = await host.caller?.(ctx, runner, record.cwd ?? ctx.cwd);
 			const ref = await runner.resume(id, prompt, undefined, true, caller);
-			return { runId: ref.runId, text: formatStatus(await runner.resolve(id), await runner.read(ref), runner.machine) };
+			const status = formatStatus(await runner.resolve(id), await runner.read(ref), runner.machine);
+			return { runId: ref.runId, text: ref.warning ? `${ref.warning}\n\n${status}` : status };
 		},
 		async cancel(agentId, options) {
 			const { id, runner, record } = await resolve(agentId);

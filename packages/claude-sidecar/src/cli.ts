@@ -453,6 +453,7 @@ export class SidecarCli {
 			slot.write({ ...record, inflight: hash, ...(kind === "diff" ? { review: options.review } : {}) });
 			const path = slot.reportPath(id);
 			this.io.stdout(`# Sidecar report (${path})\n`);
+			if (ref.warning) this.io.stdout(`${ref.warning}\n`);
 			slot.beginRequest(id, Math.floor(Date.now() / 1000), record.machine);
 			if (kind === "answer") slot.pending(slot.pendingId(), id, options.review);
 			try {

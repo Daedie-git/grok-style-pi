@@ -114,4 +114,4 @@ Set `tooling.nix` to the absolute path of an existing nix checkout to fast-forwa
 
 ## Safety
 
-Sidecars inspect by default but can edit, commit, push and write to GitLab/GitHub when asked. Pi runs with all its tools; Claude Code uses its configured permissions. Claude remains responsible for verifying findings.
+Sidecars inspect by default but can edit, commit, push and write to GitLab/GitHub when asked. Pi runs with all its tools; Claude Code starts and resumes in auto permission mode (`--permission-mode auto`), with its configured rules and hooks; where the machine's CLI does not offer that mode, it starts as configured and the report says so. Claude remains responsible for verifying findings.

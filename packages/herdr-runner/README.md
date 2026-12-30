@@ -22,7 +22,7 @@ Behavior, configuration and upgrade rules are documented in the herdr-subagents 
 | `session-ready.ts` | Read-only Pi session validation |
 | `load-ts.mjs` | Loads TypeScript through jiti when installed, else Node's type stripping |
 
-Claude Code children may run on saved machines: that machine's worker names the Node, hook entry and store their hooks use. herdr-subagents' Pi tools still launch Claude Code locally only.
+Claude Code children may run on saved machines: that machine's worker names the Node, hook entry and store their hooks use, and checks its own `claude --help` for `--permission-mode auto`, which every Claude child starts and resumes with where it is offered. herdr-subagents' Pi tools still launch Claude Code locally only.
 
 Pi pane children and runner-launched Claude Code sessions ask `furybot exit` about failed Bash commands. If it recognizes an answer, the result keeps its output and exit code without the error flag. Already successful results (including no-match results Claude handles itself) are unchanged. The classifier is optional: helpers use `FURYBOT_EXE` or `furybot` on `PATH`, and keep the original error on failure or timeout.
 

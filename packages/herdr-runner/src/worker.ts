@@ -8,7 +8,7 @@ import { basename, isAbsolute, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { START_TIMEOUT_MS, expireUnaccepted, isTerminal, transition, type RunRef, type RunSnapshot, type ExecutionEvent, type ActivePane } from "./state.ts";
 import { HERDR_REMOTE_PROTOCOL, agentNamePrefix, agentNumbers, herdrSubagentRoot, type MaintenanceObservation } from "./store.ts";
-import { CLAUDE_MARKER, CLAUDE_START_TIMEOUT_MS, claudeActorPrefix, claudePermissionKey, localClaudeHook, type ClaudeHookCommand, type ClaudeHookInput } from "./claude.ts";
+import { CLAUDE_MARKER, CLAUDE_START_TIMEOUT_MS, claudeActorPrefix, claudeAutoModeProblem, claudePermissionKey, localClaudeHook, type ClaudeHookCommand, type ClaudeHookInput } from "./claude.ts";
 import type { AgentRecord, AgentOwnership, HerdrTask, LaunchFacts, LaunchRecord, LaunchStage, Command, ChildBinding, ChildMessage, CompletionNotice } from "./store.ts";
 import { loadPiSessionApi, piSessionReady } from "./session-ready.ts";
 
@@ -397,6 +397,8 @@ const operations = {
 	},
 	/** This machine's hook command for Claude children, whose hooks must reach this store. */
 	claudeHookCommand(): ClaudeHookCommand { return localClaudeHook(root); },
+	/** Asked of the machine whose terminals start Claude, which may have another CLI version than the starter's. */
+	claudeAutoModeProblem(): Promise<string | undefined> { return claudeAutoModeProblem(); },
 	/** Pins or unpins a pane against completion closing; owner-gone cleanup still applies. */
 	setKeep(agentId: string, keep: boolean): boolean {
 		return transaction(() => {
@@ -828,14 +830,18 @@ function fullyQualified(path: string): boolean {
 
 export type StoreOperations = typeof operations;
 
-function serve(request: { id: number; operation: keyof StoreOperations; args: unknown[] }) {
+/** A slow operation replies when it is done, without holding the store calls behind it. */
+function serve(request: { id: number; operation: keyof StoreOperations; args: unknown[] }, reply: (value: object) => void) {
+	const failed = (error: unknown) => reply({ id: request.id, error: error instanceof Error ? error.message : String(error) });
 	try {
 		if (!Array.isArray(request.args)) throw new Error("Malformed Herdr control request");
 		const operation = operations[request.operation] as (...args: unknown[]) => unknown;
 		if (typeof operation !== "function") throw new Error("Unknown Herdr control operation");
-		return { id: request.id, value: databaseDiagnostics(request.operation, () => operation(...request.args)) };
+		const value = databaseDiagnostics(request.operation, () => operation(...request.args));
+		if (value instanceof Promise) value.then((settled) => reply({ id: request.id, value: settled }), failed);
+		else reply({ id: request.id, value });
 	} catch (error) {
-		return { id: request.id, error: error instanceof Error ? error.message : String(error) };
+		failed(error);
 	}
 }
 
@@ -862,7 +868,7 @@ function runHerdr(request: { id: number; args: unknown[] }, children: Set<ChildP
 	});
 }
 
-if (parentPort) parentPort.on("message", (request) => parentPort!.postMessage(serve(request)));
+if (parentPort) parentPort.on("message", (request) => serve(request, (reply) => parentPort!.postMessage(reply)));
 else {
 	// A remote parent's PID cannot be probed here, so this channel's lifetime stands in for the parent's.
 	// Ending the channel, including by a parent crash, retires every launch owner seen on it.
@@ -892,7 +898,7 @@ else {
 		const index = ownerArgument[request.operation];
 		const owner = index === undefined || !Array.isArray(request.args) ? undefined : request.args[index];
 		if (typeof owner === "string") owners.add(owner);
-		process.stdout.write(JSON.stringify(serve(request)) + "\n");
+		serve(request, (reply) => process.stdout.write(JSON.stringify(reply) + "\n"));
 	}).on("close", finish);
 	// A reply written after the connection closed fails with EPIPE; that is the end of the channel too.
 	process.stdout.on("error", finish);

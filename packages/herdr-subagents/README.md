@@ -88,7 +88,7 @@ The innermost host wins: a herdr TUI started inside an app terminal uses herdr p
 
 ## Claude Code
 
-When explicitly requested, `Agent` accepts `runtime: "claude-code"`; Pi remains the default. It opens a native interactive `claude` instance using the same placement rules. Claude Code must be installed, authenticated, and have the project trusted. No permission bypass is enabled. Startup failures clean up the owned pane. Tool-approval requests return `blocked`; answer in the pane and read the result again.
+When explicitly requested, `Agent` accepts `runtime: "claude-code"`; Pi remains the default. It opens a native interactive `claude` instance using the same placement rules. Claude Code must be installed, authenticated, and have the project trusted. It starts and resumes with `--permission-mode auto`; no permission bypass is enabled. A CLI whose `--help` does not list that mode on the machine that runs it starts as that CLI is set up, and the launch says so. Startup failures clean up the owned pane. Tool-approval requests return `blocked`; answer in the pane and read the result again.
 
 `needs_answer` is currently Pi-only. Claude Code runs in its native interactive process; this bridge has command hooks, not a custom child-tool host. Hooks can report tool permissions and final responses but cannot expose a Pi tool or reliably distinguish a clarification from an ordinary final answer. A Claude child can ask in its final response, then be resumed with the answer, but that run remains `completed`, not `needs-answer`.
 

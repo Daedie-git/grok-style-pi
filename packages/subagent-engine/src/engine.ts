@@ -1099,6 +1099,7 @@ export class Engine {
 		includeEnvelopes: (agentId, runId, ids) => { for (const id of ids) this.inbox(agentId).setState(id, "included", { runId }); },
 		emit: (event) => this.emit(event),
 		diagnostic: (message) => this.emit({ type: "diagnostics", agentId: "herdr", messages: [message] }),
+		warn: (agentId, runId, text) => { this.acceptPaneMessage({ messageId: `warning:${runId}`, agentId, runId, text }); },
 	});
 
 	/** Attach (or, after a reload, re-attach) the Herdr transport; identity routing is restored before notices flow. */

@@ -4,7 +4,7 @@ import { launchResultText } from "../policy/text.ts";
 
 export type PanePhase = "queued" | "starting" | "running" | "blocked" | "completed" | "failed" | "stopped" | "needs-answer";
 export type PaneTerminalPhase = Extract<PanePhase, "completed" | "failed" | "stopped" | "needs-answer">;
-export interface PaneRead { phase: PanePhase; resultText: string; text: string; status: string; runId?: string; selectedModel?: string; thinking?: string }
+export interface PaneRead { phase: PanePhase; resultText: string; text: string; status: string; warning?: string; runId?: string; selectedModel?: string; thinking?: string }
 export interface PaneNotice { noticeId: string; agentId: string; herdrAgentId: string; runId: string; phase: PaneTerminalPhase; text: string; machine?: string }
 export interface PaneMessage { messageId: string; agentId: string; runId: string; text: string }
 export interface PaneRequest {
@@ -18,7 +18,7 @@ export interface PaneRequest {
 export interface HerdrRunsPort {
 	proxy(meta: AgentMeta, ref: { agentId: string; runId: string; machine?: string }): AgentMeta;
 	spawn(request: PaneRequest, ctx: ExtensionContext, meta: AgentMeta, signal?: AbortSignal): Promise<{ agentId: string; runId: string; text: string; meta: AgentMeta; warning?: string }>;
-	resume(meta: AgentMeta, prompt: string, ctx: ExtensionContext): Promise<{ runId: string; text: string; meta: AgentMeta }>;
+	resume(meta: AgentMeta, prompt: string, ctx: ExtensionContext): Promise<{ runId: string; text: string; meta: AgentMeta; warning?: string }>;
 	read(meta: AgentMeta, options?: { runId?: string; wait?: boolean; signal?: AbortSignal }): Promise<PaneRead>;
 	deliver(meta: AgentMeta, envelope: Envelope): Promise<DeliveryResult>;
 	cancel(meta: AgentMeta): Promise<{ acknowledged: boolean; message: string }>;
@@ -57,6 +57,8 @@ export interface HerdrRunsHost {
 	includeEnvelopes(agentId: string, runId: string, ids: string[]): void;
 	emit(event: { type: "spawned"; agentId: string; runId: string; meta: AgentMeta } | { type: "run-event"; agentId: string; runId: string; event: BackendEvent }): void;
 	diagnostic(message: string): void;
+	/** Something the coordinating conversation must hear now: a run that blocks sends no completion notice. */
+	warn(agentId: string, runId: string, text: string): void;
 }
 export interface HerdrRunsOptions {
 	now?: () => number;
@@ -272,7 +274,7 @@ export class HerdrRuns {
 			void this.retryPending();
 			if (options.background) return { text: [launchResultText({ agentId: meta.agentId, name: meta.name, description: meta.description, background: true }), launched.warning].filter(Boolean).join("\n\n"), details: { agentId: meta.agentId, runId, status: "running", background: true, herdr: meta.herdr } };
 			const read = await this.readCaptured(run, { wait: true, signal: options.signal });
-			if (terminal(read.phase)) await this.finish(run, read.phase, read.resultText);
+			if (terminal(read.phase)) await this.finish(run, read.phase, withWarning(read));
 			else {
 				this.host.backgroundRun(meta.agentId, runId);
 				this.emit(run, { type: read.phase === "blocked" ? "blocked" : "started" });
@@ -300,6 +302,7 @@ export class HerdrRuns {
 			await this.host.forwardPendingStop(meta.agentId, runId, run.handle);
 			this.host.includeEnvelopes(meta.agentId, runId, envelopeIds);
 			this.emit(run, { type: "started" });
+			if (resumed.warning) this.host.warn(meta.agentId, runId, resumed.warning);
 			void this.retryPending();
 		} catch (error) {
 			if (registered) { this.host.diagnostic(`Pane continuation control failed: ${errorText(error)}`); throw error; }
@@ -429,7 +432,7 @@ export class HerdrRuns {
 					live.settling = true;
 					const captured = await this.readCaptured(live);
 					if (!terminal(captured.phase)) throw new Error(`Terminal pane notice has nonterminal captured result: ${captured.phase}`);
-					await this.finish(live, captured.phase, captured.resultText);
+					await this.finish(live, captured.phase, withWarning(captured));
 				}
 				const { agentId, runId } = run.identity;
 				this.acks.set(pending.notice.noticeId, { agentId, runId, committed: this.committed.has(key(agentId, runId)), attempts: 0, next: this.now() });
@@ -497,7 +500,11 @@ export class HerdrRuns {
 	}
 	private emit(run: LiveRun, event: BackendEvent): void { this.host.emit({ type: "run-event", agentId: run.identity.agentId, runId: run.identity.runId, event }); }
 	private render(agentId: string, read: PaneRead): string {
-		if (read.phase === "needs-answer") return `${read.resultText}\n\nAgent needs answer. Reply with SendMessage to ${agentId} to resume the same child with your answer.`;
-		return `${read.resultText || (read.phase === "blocked" ? "The pane needs attention before it can continue." : "No report text.")}\n\nagentId: ${agentId}; use SendMessage to continue this agent. ${terminal(read.phase) ? "Verify actual changes before reporting completion." : "You will be notified when it finishes."}`;
+		if (read.phase === "needs-answer") return `${withWarning(read)}\n\nAgent needs answer. Reply with SendMessage to ${agentId} to resume the same child with your answer.`;
+		const body = read.resultText || (read.phase === "blocked" ? "The pane needs attention before it can continue." : "No report text.");
+		return `${withWarning({ ...read, resultText: body })}\n\nagentId: ${agentId}; use SendMessage to continue this agent. ${terminal(read.phase) ? "Verify actual changes before reporting completion." : "You will be notified when it finishes."}`;
 	}
 }
+
+/** The result with why its pane did not start as asked, which is no part of what the child reported. */
+function withWarning(read: PaneRead): string { return [read.resultText, read.warning].filter(Boolean).join("\n\n"); }

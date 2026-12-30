@@ -51,7 +51,7 @@ class FakeHerdr implements HerdrBackendHandle {
 			run.status = this.foreground;
 			run.text = this.foreground === "blocked" ? "Approve this action in the Herdr pane" : "Pane report: inspected src/panes.ts";
 		}
-		return { selectedModel: this.selectedModel, thinking: "medium", status: run.status, phase: run.status, resultText: run.text, text: run.text, runId: run.runId };
+		return { warning: this.warning, selectedModel: this.selectedModel, thinking: "medium", status: run.status, phase: run.status, resultText: run.text, text: run.text, runId: run.runId };
 	}
 	async steer(agentId: string, message: string) {
 		this.steering.push({ agentId, message });
@@ -60,7 +60,7 @@ class FakeHerdr implements HerdrBackendHandle {
 	async resume(agentId: string, prompt: string) {
 		const run = this.begin(agentId, this.agents.get(agentId)!.runtime);
 		this.resumes.push({ agentId, prompt, runId: run.runId });
-		return { runId: run.runId, text: "Herdr pane resumed" };
+		return { runId: run.runId, text: "Herdr pane resumed" , warning: this.warning };
 	}
 	async cancel(agentId: string) {
 		this.cancellations.push(agentId);
@@ -136,6 +136,28 @@ test("a background launch tells its caller what the pane backend warns about", {
 	fake.warning = "Agent worker did not start in auto mode";
 	await harness.parent.prompt("Launch one pane", { source: "extension" });
 	assert.ok(requests.some((request) => request.includes(fake.warning!)));
+});
+
+test("a warned pane that blocks says both, at launch and when resumed", { timeout: 20_000 }, async (t) => {
+	const requests: string[] = [];
+	const { harness, fake } = await setup(t, ({ index, messages }) => {
+		requests.push(JSON.stringify(messages));
+		if (index === 0) return { tools: [{ name: "Agent", args: { ...assignment, name: "worker", run_in_background: false } }] };
+		if (index === 2) return { tools: [{ name: "SendMessage", args: { to: "worker", message: "Go on" } }] };
+		return { text: "Done" };
+	});
+	fake.warning = "Agent worker did not start in auto mode";
+	fake.foreground = "blocked";
+	await harness.parent.prompt("Launch one pane", { source: "extension" });
+	assert.ok(requests.some((request) => request.includes("Approve this action") && request.includes(fake.warning!)));
+	fake.foreground = "completed";
+	fake.warning = "Resumed worker did not start in auto mode";
+	fake.notice("pane-1", "completed", "First report");
+	await until(() => requests.some((request) => request.includes("First report")));
+	await until(() => !harness.parent.isStreaming);
+	await harness.parent.prompt("Follow up", { source: "extension" });
+	await until(() => requests.some((request) => request.includes(fake.warning!)));
+	assert.equal(fake.resumes.length, 1);
 });
 
 test("busy root answers questions and receives direct messages without collecting other pane reports until yield", { timeout: 20_000 }, async t => {

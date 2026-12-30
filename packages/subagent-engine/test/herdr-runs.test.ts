@@ -69,7 +69,7 @@ function fixture() {
 		backgroundRun(agentId, runId) { control.setBackground(agentId, runId); },
 		async forwardPendingStop(agentId, runId, handle) { const active = control.get(agentId)?.active; if (active?.runId === runId && active.cancelRequested) await handle.cancel(active.cancelRequested); },
 		includeEnvelopes(_agentId, _runId, ids) { for (const id of ids) { const entry = inbox.get(id); if (entry) entry.state = "included"; } },
-		emit(event) { events.push(event); }, diagnostic(message) { diagnostics.push(message); },
+		emit(event) { events.push(event); }, diagnostic(message) { diagnostics.push(message); }, warn() {},
 	};
 	const runs = new HerdrRuns(host, { now: () => clock, backoffMs: 10, maxBackoffMs: 20, maxAttempts: 3, schedule: () => ({ cancel() {} }) });
 	const transport = new Transport(); runs.rebind(new HerdrBackendAdapter(transport));
@@ -138,7 +138,7 @@ for (const order of ["before", "after"] as const) test(`restore reconstructs a s
 		},
 		settle(_agentId, runId, value) { settled.set(runId, value); },
 		persist() {}, forwardPendingStop() {}, backgroundRun() {}, includeEnvelopes() {}, emit() {},
-		diagnostic(message) { diagnostics.push(message); },
+		diagnostic(message) { diagnostics.push(message); }, warn() {},
 	};
 	const restored = new HerdrRuns(host, { schedule: () => ({ cancel() {} }) });
 	t.after(() => restored.dispose());
@@ -327,7 +327,7 @@ for (const order of ["before", "after"] as const) test(`terminal receipt recover
 	const noExecution = () => assert.fail("terminal receipt recovery must not reserve, track, settle, or emit execution");
 	const diagnostics: string[] = [];
 	const host: HerdrRunsHost = { trackRun: noExecution, settle: noExecution, forwardPendingStop: noExecution,
-		backgroundRun: noExecution, includeEnvelopes: noExecution, emit: noExecution,
+		backgroundRun: noExecution, includeEnvelopes: noExecution, emit: noExecution, warn: noExecution,
 		persist(meta) { writeMeta(file, meta); }, diagnostic(message) { diagnostics.push(message); } };
 	const recovered = new HerdrRuns(host, { schedule: () => ({ cancel() {} }) });
 	t.after(() => recovered.dispose());

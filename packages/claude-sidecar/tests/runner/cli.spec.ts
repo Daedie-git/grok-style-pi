@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { EXIT } from "../../src/cli.ts";
+import { QUEUED_STEER } from "../../hooks/receipt.ts";
 import { handleClaudeHook } from "../../herdr-runner/src/claude.ts";
 import { Checks } from "../../src/checks.ts";
 import { claudeQuestion, roleInstructions } from "../../src/prompts.ts";
@@ -30,6 +31,26 @@ test("ask starts a Pi sidecar owned by the Claude session and prints its report"
 	assert.match(status.stdout, /^slot 2: adversarial-reviewer · pi · sidecar-2-adversarial-reviewer · completed/m);
 	const report = await f.run("--slot", "2", "report");
 	assert.match(report.stdout, /## Verdict\nship/);
+});
+
+test("only steering a live run returns a bare queue receipt; the original report still follows", { timeout: 10000 }, async (t) => {
+	let started!: () => void, release!: () => void;
+	const live = new Promise<void>((resolve) => { started = resolve; });
+	const finish = new Promise<void>((resolve) => { release = resolve; });
+	const f = fixture(t, async () => {
+		started();
+		await finish;
+		return { type: "completed", result: "actual report" };
+	});
+	const original = f.run("ask", "start");
+	await live;
+	try {
+		assert.deepEqual(await f.run("steer", "redirect"), { code: 0, stdout: QUEUED_STEER, stderr: "" });
+	} finally {
+		release();
+	}
+	assert.match((await original).stdout, /actual report/);
+	assert.match((await f.run("steer", "more")).stdout, /actual report/);
 });
 
 test("follow-ups resume the same conversation; a question exits 3 and answer continues it", async (t) => {

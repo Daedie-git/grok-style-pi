@@ -7,6 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { readGlobalOption, ROLES } from "../hooks/global-options.ts";
+import { QUEUED_STEER } from "../hooks/receipt.ts";
 import { claudeEffort, DEFAULT_CLAUDE_MODELS } from "../herdr-runner/src/child-policy.ts";
 import { HerdrParent, RemoteProtocolError, type ParentOptions } from "../herdr-runner/src/parent.ts";
 import { MachineSelectionError } from "../herdr-runner/src/client.ts";
@@ -376,7 +377,7 @@ export class SidecarCli {
 			const snapshot = await runner.read({ agentId: id, runId: agent.currentRunId });
 			if (!isTerminal(snapshot.phase)) {
 				await runner.steer({ agentId: id, runId: agent.currentRunId }, text);
-				this.io.stdout("steered: queued for the sidecar's next tool round\n");
+				this.io.stdout(QUEUED_STEER);
 				return EXIT.report;
 			}
 		}

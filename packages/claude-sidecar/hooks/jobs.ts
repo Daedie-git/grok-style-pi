@@ -1,8 +1,9 @@
 import { lex } from './shell'
+import { QUEUED_STEER } from './receipt.ts'
 import { readGlobalOption } from './global-options.ts'
 
 // The sidecar tool: the model drives sidecars through it. Requests run as detached jobs (scripts/sidecar-job) that
-// outlive plugin reloads; each result comes back as a message, so no request goes unobserved. band.tsx serves it.
+// outlive plugin reloads. Only explicitly quiet queue receipts can skip delivery. band.tsx serves it.
 
 export const TOOL_NAME = 'sidecar'
 export const TOOL = 'mcp__claude-sidecar__sidecar'
@@ -32,12 +33,13 @@ const EXIT_MEANING: Record<number, string> = {
 // Progress lines while a request runs say nothing once it has finished.
 const PROGRESS = /^sidecar: \S+ still working \(/
 
-export const DESCRIPTION = `Runs the claude-sidecar launcher (follow the claude-sidecar:sidecar-review skill). args are the launcher's words after "sidecar", e.g. ["--slot", "2", "--role", "implementer", "ask", "Fix the parser"] or ["--slot", "2", "answer", "Keep the old API"]. status, report, keep, unkeep, stop and unreviewed return their output. For plan review, use ["plan", "path/to/plan.md", "Review context"]: FILE must be a real path, never "-", and context goes in args, not input. Every other command starts a job and returns at once; its output and exit code arrive later as a message (exit 3: the sidecar asks a question; exit 6: launcher checks failed). Start parallel sidecars with one call per slot.`
+export const DESCRIPTION = `Runs the claude-sidecar launcher (follow the claude-sidecar:sidecar-review skill). args are the launcher's words after "sidecar", e.g. ["--slot", "2", "--role", "implementer", "ask", "Fix the parser"] or ["--slot", "2", "answer", "Keep the old API"]. status, report, keep, unkeep, stop and unreviewed return their output. For plan review, use ["plan", "path/to/plan.md", "Review context"]: FILE must be a real path, never "-", and context goes in args, not input. Every other command starts a job and returns at once; unless a quiet queue receipt is requested and enabled, its output and exit code arrive later as a message (exit 3: the sidecar asks a question; exit 6: launcher checks failed). Start parallel sidecars with one call per slot.`
 
 export const INPUT_SCHEMA = {
   type: 'object',
   properties: {
     args: { type: 'array', items: { type: 'string' }, minItems: 1, description: 'Launcher arguments: options, command, command arguments.' },
+    quietQueued: { type: 'boolean', description: 'Steer only. Set true only when queue acceptance needs no follow-up, tool call or decision. In opted-in sessions only that acknowledgement is recorded without a message. Reports, questions and failures still arrive.' },
     cwd: { type: 'string', description: "Directory to run in (the checkout the request concerns); the session's by default." },
     input: { type: 'string', description: 'Standard input for ask, note, answer, steer or reject with "-" in place of TEXT. Not supported by plan: use args ["plan", "FILE", "CONTEXT"].' },
   },
@@ -47,9 +49,9 @@ export const INPUT_SCHEMA = {
 
 // beats: the worker touches .alive (0.20.1+); a job from an older worker has none, and only .done ends it.
 // messages: the plugin that started it delivers the sidecar's messages from files beside the job.
-export type Job = { argv: string[]; cwd?: string; started: number; beats?: true; messages?: true }
+export type Job = { argv: string[]; cwd?: string; started: number; beats?: true; messages?: true; quietQueued?: true }
 export type Done = { code: number; finished: number }
-export type Request = { args: string[]; cwd?: string; input?: string; slot: string; command: string; inline: boolean }
+export type Request = { args: string[]; cwd?: string; input?: string; slot: string; command: string; inline: boolean; quietQueued?: true }
 
 // The command word and slot of launcher args; every global option takes a value.
 export function parseArgs(args: readonly string[]): { command: string; slot: string; commandIndex: number } {
@@ -79,7 +81,9 @@ export function parseRequest(e: Record<string, unknown>): Request | { deny: stri
   if (!INLINE.has(command) && !JOB_COMMANDS.has(command)) return { deny: `${command} is not a sidecar command` }
   if (command === 'plan' && (!args[commandIndex + 1] || args[commandIndex + 1] === '-' || input !== undefined))
     return { deny: 'usage: sidecar plan FILE [CONTEXT]. FILE must be a real path, not "-"; put the review context in args, not input.' }
-  return { args, cwd: typeof cwd === 'string' && cwd ? cwd : undefined, input, slot, command, inline: INLINE.has(command) }
+  if (e.quietQueued !== undefined && (command !== 'steer' || typeof e.quietQueued !== 'boolean'))
+    return { deny: 'quietQueued must be a boolean on a steer request' }
+  return { args, cwd: typeof cwd === 'string' && cwd ? cwd : undefined, input, slot, command, inline: INLINE.has(command), quietQueued: e.quietQueued === true ? true : undefined }
 }
 
 // Words that run the command after them: wrappers and shell control words.
@@ -127,12 +131,19 @@ const label = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, '-').r
 export const jobId = (ms: number, request: Request, random: string) =>
   `${new Date(ms).toISOString().replace(/\D/g, '').slice(0, 14)}-${label(request.slot)}-${label(request.command)}-${random.replace(/-/g, '').slice(0, 8)}`
 
+// Classify unfiltered streams. Even a progress line or an unreadable stderr disqualifies a receipt.
+export function queuedSteer(job: Job, done: Done, out: string | undefined, err: string | undefined): boolean {
+  if (done.code !== 0 || out !== QUEUED_STEER || err !== '' || !Number.isInteger(done.finished) || !Number.isInteger(job?.started)) return false
+  const request = parseRequest({ args: job.argv })
+  return !('deny' in request) && request.command === 'steer' && request.args.length > parseArgs(request.args).commandIndex + 1
+}
+
 // The message that hands a finished job to the model.
-export function jobMessage(dir: string, id: string, job: Job, done: Done, out: string, err: string): string {
-  const stderr = err.split('\n').filter(line => line.trim() && !PROGRESS.test(line)).join('\n')
+export function jobMessage(dir: string, id: string, queued: boolean, done: Done, out: string | undefined, err: string | undefined): string {
+  const stderr = err === undefined ? 'stderr unavailable' : err.split('\n').filter(line => line.trim() && !PROGRESS.test(line)).join('\n')
   return [
-    `Sidecar job ${id} exited ${done.code}: ${EXIT_MEANING[done.code] ?? 'failed'}.`,
-    out.trimEnd() && `Output (${dir}/${id}.out):\n${out.trimEnd()}`,
+    `Sidecar job ${id} exited ${done.code}: ${queued ? 'steer queued; receipt only, not a report' : EXIT_MEANING[done.code] ?? 'failed'}.`,
+    out === undefined ? 'stdout unavailable' : out.trimEnd() && `Output (${dir}/${id}.out):\n${out.trimEnd()}`,
     stderr && `Stderr:\n${stderr}`,
   ].filter(Boolean).join('\n\n')
 }

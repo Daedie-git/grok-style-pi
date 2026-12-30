@@ -242,7 +242,9 @@ test("fresh helpers use the FuryBot choice before their starter; flags, bound sl
 	assert.deepEqual(f.starts[0].slice(2), ["--model", env.FURYBOT_HELPER_MODEL, "--thinking", "max"]);
 	const changed = { ...env, FURYBOT_HELPER_MODEL: "claude-sonnet-5-5", FURYBOT_HELPER_EFFORT: "low", FURYBOT_STARTER_EFFORT: "xhigh" };
 	assert.equal((await f.runWith({ env: changed }, "ask", "again")).code, EXIT.report);
-	assert.equal(f.starts.length, 1);
+	// A completed pane may close between requests, and reopening it starts the program again with the bound choice.
+	for (const args of f.starts) assert.deepEqual(args.slice(2), ["--model", env.FURYBOT_HELPER_MODEL, "--thinking", "max"]);
+	const bound = f.starts.length;
 	const explicit = fixture(t, () => ({ type: "completed", result: "done" }));
 	assert.equal((await explicit.runWith({ env: changed }, "--role", "researcher", "--model", "other/model", "ask", "x")).code, EXIT.report);
 	assert.deepEqual(explicit.starts[0].slice(2), ["--model", "other/model", "--thinking", "xhigh"]);
@@ -253,7 +255,7 @@ test("fresh helpers use the FuryBot choice before their starter; flags, bound sl
 	assert.match(conflict.stderr, /claude-sonnet-5-5.*incompatible with pi/);
 	const invalid = await f.runWith({ env: { FURYBOT_HELPER_EFFORT: "high" } }, "--slot", "4", "--role", "explorer", "ask", "x");
 	assert.match(invalid.stderr, /FURYBOT_HELPER_MODEL.*FURYBOT_HELPER_EFFORT/);
-	assert.equal(f.starts.length, 1);
+	assert.equal(f.starts.length, bound);
 });
 
 test("Pi starters pass the live provider, model and effort to helpers unless thinking is explicit", async (t) => {

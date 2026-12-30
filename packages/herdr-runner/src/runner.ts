@@ -1076,7 +1076,7 @@ export class HerdrRunner {
 		check(signal);
 		const inventory = [...(pane ? [pane] : []), ...agents, ...panes];
 		const live = inventory.find((item) => item.paneId && item.session !== undefined && sameSession(item.session, record));
-		if (live) return { state: "alive", reason: `Terminal ${paneText(live.paneId, this.machine)} still reports the original session.` };
+		if (live?.paneId) return { state: "alive", reason: `Terminal ${paneText(live.paneId, this.machine)} still reports the original session.` };
 		const uncertain = inventory.find(uncertainSession);
 		if (!uncertain) return { state: "dead" };
 		return { state: "unknown", reason: uncertain.paneId
